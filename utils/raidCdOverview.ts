@@ -654,6 +654,24 @@ export function resolveActivityCellMode(status: CdCellStatus): 'add' | 'view' | 
 }
 
 /**
+ * CD 概览的账号类型过滤：全部 / 仅本人账号 / 仅代清账号。
+ *
+ * 概览表里本人号与代清号混在一起，代清多的用户看自己号的时候容易被别人的号干扰，
+ * 因此单独提供一个按账号类型收窄的口径，与账号管理页的「全部 / 本人 / 代清」一致。
+ */
+export type CdAccountTypeFilter = 'all' | 'own' | 'client';
+
+/** 判断某行是否落在当前「本人 / 代清」过滤范围内（'all' 恒为 true）。 */
+export function matchesCdAccountTypeFilter(
+  accountType: AccountType,
+  filter: CdAccountTypeFilter,
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'own') return accountType === AccountType.OWN;
+  return accountType === AccountType.CLIENT;
+}
+
+/**
  * 团队副本「待确认」单元格点击后要打开的记录范围。
  *
  * 用户点击某角色某副本列的「待确认」时，弹窗只应显示这一格对应的记录，

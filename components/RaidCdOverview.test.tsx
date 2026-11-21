@@ -94,6 +94,8 @@ interface RenderOptions {
   trialRecords?: TrialPlaceRecord[];
   baizhanRecords?: BaizhanRecord[];
   account?: Account | null;
+  /** 需要同时渲染本人号与代清号时使用，优先级高于 account */
+  accounts?: Account[];
   /** 'loading' 用来模拟「周期尚未就绪」，对应组件收到 undefined 的场景 */
   trialProgressPeriod?: TrialProgressPeriod | null | 'loading';
   /** 单副本级别的角色禁用配置 */
@@ -113,6 +115,7 @@ const renderOverview = ({
   trialRecords = [],
   baizhanRecords = [],
   account = ACCOUNT,
+  accounts,
   trialProgressPeriod = TRIAL_PERIOD,
   raidRoleVisibility,
   versionFilter,
@@ -123,10 +126,11 @@ const renderOverview = ({
 }: RenderOptions = {}): string => {
   // 注意：解构默认值会把显式传入的 undefined 也替换掉，所以「加载中」用哨兵值区分
   const resolvedPeriod = trialProgressPeriod === 'loading' ? undefined : trialProgressPeriod;
+  const resolvedAccounts = accounts ?? (account ? [account] : []);
   return renderToStaticMarkup(
     <RaidCdOverview
       raids={raids}
-      accounts={account ? [account] : []}
+      accounts={resolvedAccounts}
       records={records}
       trialRecords={trialRecords}
       baizhanRecords={baizhanRecords}
@@ -442,6 +446,46 @@ describe('RaidCdOverview', () => {
       const markup = renderOverview();
 
       expect(markup).toContain('aria-busy="false"');
+    });
+  });
+
+  describe('本人 / 代清过滤', () => {
+    const CLIENT_ROLE = { id: 'role-2', name: '李四', server: '天鹅坪', region: '电信五区' };
+    const CLIENT_ACCOUNT: Account = {
+      id: 'account-2',
+      accountName: '老板号',
+      type: AccountType.CLIENT,
+      roles: [CLIENT_ROLE],
+    };
+
+    it('同时存在本人与代清账号时展示按账号类型过滤的控件', () => {
+      const markup = renderOverview({ accounts: [ACCOUNT, CLIENT_ACCOUNT] });
+
+      expect(markup).toContain('按账号类型过滤角色');
+      expect(markup).toContain('本人');
+      expect(markup).toContain('代清');
+    });
+
+    it('只有本人账号时不展示该控件，避免出现点了没效果的筛选项', () => {
+      const markup = renderOverview();
+
+      expect(markup).not.toContain('按账号类型过滤角色');
+    });
+
+    it('只有代清账号时同样不展示该控件', () => {
+      const markup = renderOverview({ accounts: [CLIENT_ACCOUNT] });
+
+      expect(markup).not.toContain('按账号类型过滤角色');
+    });
+
+    it('默认停在「全部」，两类角色都出现在表里', () => {
+      const markup = renderOverview({ accounts: [ACCOUNT, CLIENT_ACCOUNT] });
+
+      // 三个按钮里只有「全部」处于选中态
+      expect(markup.split('aria-pressed="true"').length - 1).toBe(1);
+      expect(markup.split('aria-pressed="false"').length - 1).toBe(2);
+      expect(markup).toContain('张三');
+      expect(markup).toContain('李四');
     });
   });
 });

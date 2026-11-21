@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { Account, AccountType, Raid, RaidRecord } from '../types';
 import { injectDefaultBosses } from '../data/raidBosses';
-import { buildRaidCdOverview, matchesPendingRecordScope, PendingRecordScope, resolveActivityCellMode, resolveCdCellClickTarget } from './raidCdOverview';
+import { buildRaidCdOverview, matchesCdAccountTypeFilter, matchesPendingRecordScope, PendingRecordScope, resolveActivityCellMode, resolveCdCellClickTarget } from './raidCdOverview';
 import { buildRaidRoleVisibilityMap } from './raidRoleUtils';
 
 /** 2026-11-09 是周一，21:00 仍在当周窗口内（周界为周一 07:00） */
@@ -1109,3 +1109,54 @@ describe('buildRaidCdOverview - 按版本过滤', () => {
     expect(result.columns.map(column => column.source)).toEqual(['weekly', 'favorite']);
   });
 });
+
+describe('matchesCdAccountTypeFilter - 本人 / 代清过滤口径', () => {
+  it('「全部」不排除任何账号', () => {
+    expect(matchesCdAccountTypeFilter(AccountType.OWN, 'all')).toBe(true);
+    expect(matchesCdAccountTypeFilter(AccountType.CLIENT, 'all')).toBe(true);
+  });
+
+  it('「本人」只保留本人账号', () => {
+    expect(matchesCdAccountTypeFilter(AccountType.OWN, 'own')).toBe(true);
+    expect(matchesCdAccountTypeFilter(AccountType.CLIENT, 'own')).toBe(false);
+  });
+
+  it('「代清」只保留代清账号', () => {
+    expect(matchesCdAccountTypeFilter(AccountType.CLIENT, 'client')).toBe(true);
+    expect(matchesCdAccountTypeFilter(AccountType.OWN, 'client')).toBe(false);
+  });
+});
+
+describe('buildRaidCdOverview - 行上的账号类型', () => {
+  /** 概览的「本人 / 代清」过滤完全依赖行上的 accountType，这里锁住它确实按账号类型写入 */
+  it('本人账号与代清账号的行分别带上各自的账号类型', () => {
+    const raid = makeRaid(25);
+    const ownAccount = makeAccount({
+      id: 'account-own',
+      accountName: '大号',
+      type: AccountType.OWN,
+      roles: [makeRole('role-own', '本人角色')],
+    });
+    const clientAccount = makeAccount({
+      id: 'account-client',
+      accountName: '老板号',
+      type: AccountType.CLIENT,
+      roles: [makeRole('role-client', '代清角色')],
+    });
+
+    const result = buildRaidCdOverview({
+      raids: [raid],
+      accounts: [ownAccount, clientAccount],
+      records: [],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(),
+      seasonContext: SEASON_CONTEXT,
+      now: NOW,
+    });
+
+    const byRole = new Map(result.rows.map(row => [row.roleName, row.accountType]));
+    expect(byRole.get('本人角色')).toBe(AccountType.OWN);
+    expect(byRole.get('代清角色')).toBe(AccountType.CLIENT);
+  });
+});
+
