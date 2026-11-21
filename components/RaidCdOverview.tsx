@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Copy, KeyRound, Loader2, Star, X } from 'lucide-react';
-import { Account, BaizhanRecord, Raid, RaidRecord, TrialPlaceRecord } from '../types';
-import { CdActivityCell, CdCell, CdCellStatus, CdOverviewRow, buildRaidCdOverview, resolveCdCellClickTarget } from '../utils/raidCdOverview';
+import { Account, AccountType, BaizhanRecord, Raid, RaidRecord, TrialPlaceRecord } from '../types';
+import { CdAccountTypeFilter, CdActivityCell, CdCell, CdCellStatus, CdOverviewRow, buildRaidCdOverview, matchesCdAccountTypeFilter, resolveCdCellClickTarget } from '../utils/raidCdOverview';
 import { RaidRoleVisibilityMap } from '../utils/raidRoleUtils';
 import { TrialInProgressWithAccount } from '../services/dropScanner';
 import { SeasonContext } from '../utils/weeklyRaids';
@@ -138,6 +138,21 @@ const COPY_ICON_BUTTON_CLASS =
 /** 列头里可点击的标题按钮：文字靠左、整块可点 */
 const HEADER_BUTTON_CLASS = 'flex flex-col items-center gap-0.5 w-full group';
 
+/** 「全部 / 本人 / 代清」分段控件的选项：与账号管理页同一套叫法 */
+const ACCOUNT_TYPE_FILTER_OPTIONS: { value: CdAccountTypeFilter; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'own', label: '本人' },
+  { value: 'client', label: '代清' },
+];
+
+/** 分段控件里每个按钮的选中 / 未选中样式（激活色统一走 ds-success 系） */
+const SEGMENT_BUTTON_CLASS = (active: boolean): string =>
+  `px-2.5 py-1 rounded-tag text-ds-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong ${
+    active
+      ? 'bg-ds-success-soft text-ds-success-strong'
+      : 'text-muted hover:bg-surface hover:text-main'
+  }`;
+
 export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
   raids,
   accounts,
@@ -170,6 +185,8 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
   // 心法 / 账号过滤：空字符串 = 不过滤（全部）。选项由当前行数据去重推导，不展示已无角色的心法或账号
   const [martialFilter, setMartialFilter] = useState('');
   const [accountFilter, setAccountFilter] = useState('');
+  // 本人 / 代清过滤：默认「全部」；只在行数据里两种账号都存在时才展示该控件
+  const [accountTypeFilter, setAccountTypeFilter] = useState<CdAccountTypeFilter>('all');
 
   const overview = useMemo(
     () => buildRaidCdOverview({
@@ -243,6 +260,11 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
     return Array.from(seen);
   }, [rows]);
 
+  // 是否存在本人账号与代清账号：两者都有时才值得提供「本人 / 代清」过滤
+  const hasOwnAccountRows = useMemo(() => rows.some(row => row.accountType === AccountType.OWN), [rows]);
+  const hasClientAccountRows = useMemo(() => rows.some(row => row.accountType === AccountType.CLIENT), [rows]);
+  const canFilterByAccountType = hasOwnAccountRows && hasClientAccountRows;
+
   // 过滤条件变化时，若所选心法 / 账号已不存在于数据中则自动重置，避免筛选永远为空
   const martialFilterValid = martialFilter === '' || martialOptions.includes(martialFilter);
   const accountFilterValid = accountFilter === '' || accountOptions.includes(accountFilter);
@@ -252,6 +274,12 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
   useEffect(() => {
     if (!accountFilterValid) setAccountFilter('');
   }, [accountFilterValid]);
+  // 账号类型过滤失效（例如代清号被删或禁用）时回到「全部」，避免整表永远为空
+  const accountTypeFilterValid = accountTypeFilter === 'all'
+    || (accountTypeFilter === 'own' ? hasOwnAccountRows : hasClientAccountRows);
+  useEffect(() => {
+    if (!accountTypeFilterValid) setAccountTypeFilter('all');
+  }, [accountTypeFilterValid]);
 
   const visibleRows = useMemo(() => {
     let filtered = rows;
@@ -261,15 +289,34 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
     if (accountFilter) {
       filtered = filtered.filter(row => row.accountName === accountFilter);
     }
+    if (accountTypeFilter !== 'all') {
+      filtered = filtered.filter(row => matchesCdAccountTypeFilter(row.accountType, accountTypeFilter));
+    }
     if (onlyUncleared) {
       filtered = filtered.filter(
         row => row.noneClearedCount > 0 || row.partialClearedCount > 0 || row.pendingClearedCount > 0,
       );
     }
     return filtered;
-  }, [rows, martialFilter, accountFilter, onlyUncleared]);
+  }, [rows, martialFilter, accountFilter, accountTypeFilter, onlyUncleared]);
 
-  const hasActiveFilters = martialFilter !== '' || accountFilter !== '';
+  const hasActiveFilters = martialFilter !== '' || accountFilter !== '' || accountTypeFilter !== 'all';
+
+  /** 一键回到「不做任何筛选」，提示条与空结果提示块共用 */
+  const clearFilters = () => {
+    setMartialFilter('');
+    setAccountFilter('');
+    setAccountTypeFilter('all');
+  };
+
+  /** 已选筛选的展示文案：账号类型用中文短标签，与控件按钮一致 */
+  const activeFilterLabels = [
+    ...(accountTypeFilter === 'all'
+      ? []
+      : [ACCOUNT_TYPE_FILTER_OPTIONS.find(option => option.value === accountTypeFilter)?.label ?? '']),
+    martialFilter,
+    accountFilter,
+  ].filter(Boolean);
 
   const totals = useMemo(() => {
     let none = 0;
@@ -388,6 +435,25 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
       <div className="px-4 pb-4 space-y-3">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 shrink-0">
+            {canFilterByAccountType && (
+              <div
+                className="flex items-center gap-1 bg-base rounded-lg p-0.5 border border-base"
+                role="group"
+                aria-label="按账号类型过滤角色"
+              >
+                {ACCOUNT_TYPE_FILTER_OPTIONS.map(option => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={accountTypeFilter === option.value}
+                    onClick={() => setAccountTypeFilter(option.value)}
+                    className={SEGMENT_BUTTON_CLASS(accountTypeFilter === option.value)}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            )}
             {martialOptions.length > 0 && (
               <FilterSelect
                 value={martialFilter}
@@ -418,13 +484,10 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
 
         {hasActiveFilters && visibleRows.length > 0 && (
           <div className="flex items-center gap-2 text-ds-xs text-muted">
-            <span>当前筛选：{[martialFilter, accountFilter].filter(Boolean).join(' · ')}</span>
+            <span>当前筛选：{activeFilterLabels.join(' · ')}</span>
             <button
               type="button"
-              onClick={() => {
-                setMartialFilter('');
-                setAccountFilter('');
-              }}
+              onClick={clearFilters}
               className="inline-flex items-center gap-0.5 text-muted hover:text-main transition-colors"
               title="清除全部筛选"
             >
@@ -653,10 +716,7 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
               <span>当前筛选条件下没有角色。</span>
               <button
                 type="button"
-                onClick={() => {
-                  setMartialFilter('');
-                  setAccountFilter('');
-                }}
+                onClick={clearFilters}
                 className="inline-flex items-center gap-0.5 text-muted hover:text-main transition-colors"
               >
                 <X size={12} />
