@@ -4326,22 +4326,46 @@ const ROLE_ONLINE_THRESHOLD_MS: i64 = 5 * 60 * 1000; // 5 分钟
 /// 6 小时足以覆盖绝大多数副本时长（含多次拉托），超过此时间说明副本早已结束
 const RAID_STALE_THRESHOLD_MS: i64 = 6 * 60 * 60 * 1000; // 6 小时
 
-/// 判断该副本在本次扫描的 CD 窗口内是否已被手工记录覆盖。
+/// 手工记录对某个副本的覆盖情况，粒度到 BOSS。
 ///
-/// 用于在补漏与结算补强之前做预判：同一角色同一副本同一 CD 周期只要已有
-/// confirmed 手工记录，无论补强能否找到新击杀，最终写入都会被 CD 检查丢弃。
-/// 实测一个账号 5 个实例全部命中该情形时，settlement 仍会花 20~50 秒重读
-/// 全部 JCL 并逐候选查 chatlog，产出 4 条补强击杀后又被全部丢弃。
+/// 历史实现是「整副本粒度」：同一角色同一副本同一 CD 周期只要已有 confirmed 手工记录，
+/// 就认为整个副本已被覆盖。实测 25 人英雄洛阳之战踩到这个坑：两条手工记录分别只确认了
+/// 前三号和四号首领，都没有史朝义；整副本被判覆盖后，史朝义的伤害补漏与结算奖励补强
+/// 从头就不会启动，于是它永远识别不出来。
+///
+/// 现在只有「这个首领本身被某条手工记录确认过」才跳过它。两条保守规则：
+/// 1. 老记录既没有 `bossNames` 也没有可换算的 `bossIds` 时，无法判断具体首领，
+///    退回整副本覆盖，避免升级后把历史记录全部重扫成重复待确认；
+/// 2. 配置里找不到某个 `bossIds` 时同理退回整副本覆盖。
+#[derive(Debug, Default, Clone)]
+pub(super) struct RaidBossCoverage {
+    /// 无法定位具体首领，整副本视为已覆盖
+    raid_level: bool,
+    /// 已被手工记录确认击杀的 BOSS 显示名
+    bosses: HashSet<String>,
+}
+
+impl RaidBossCoverage {
+    /// 该首领是否已被手工记录确认（`boss_name` 为 JCL 里的 BOSS 显示名）
+    pub(super) fn covers(&self, boss_name: &str) -> bool {
+        self.raid_level || self.bosses.contains(boss_name)
+    }
+}
+
+/// 查同 CD 窗口内该账号+角色的 confirmed 手工记录，解析 data JSON 的
+/// bossNames（或可换算的 bossIds）汇总为已确认首领并集。
 ///
 /// `raid_full_name` 是 `match_raid_name` 得到的完整副本名（如 "10人普通洛阳之战"），
 /// 与手工记录 `data.raidName` 同一格式；`role_filter` 为空串时不按角色过滤。
-fn is_cd_window_covered_by_manual_record(
+fn manual_record_boss_coverage(
     conn: &Connection,
     account_id: &str,
     raid_full_name: &str,
+    raid_bosses: &[(String, String)],
     record_time_ms: i64,
     role_filter: &str,
-) -> bool {
+) -> RaidBossCoverage {
+    let mut coverage = RaidBossCoverage::default();
     let is_ten_person = raid_full_name.contains("10人");
     let (window_start, window_end) = calculate_cd_window(record_time_ms, is_ten_person);
     let Ok(mut stmt) = conn.prepare(
@@ -4352,61 +4376,98 @@ fn is_cd_window_covered_by_manual_record(
            AND status = 'confirmed'
            AND (?4 = '' OR role_id = ?4)",
     ) else {
-        return false;
+        return coverage;
     };
     let Ok(rows) = stmt.query_map(
         params![account_id, window_start, window_end, role_filter],
         |row| row.get::<_, String>(0),
     ) else {
-        return false;
+        return coverage;
     };
     for row in rows.flatten() {
         let Ok(json) = serde_json::from_str::<serde_json::Value>(&row) else {
             continue;
         };
-        if json["raidName"].as_str() == Some(raid_full_name) {
-            return true;
+        if json["raidName"].as_str() != Some(raid_full_name) {
+            continue;
+        }
+        let mut names: Vec<String> = json["bossNames"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str())
+                    .map(|name| name.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if names.is_empty() {
+            // 老记录只存了配置 BOSS id（如 "luoyangzhizhan_5"），按本副本配置换算成显示名。
+            let ids: Vec<String> = json["bossIds"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str())
+                        .map(|id| id.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for id in &ids {
+                match raid_bosses.iter().find(|(boss_id, _)| boss_id == id) {
+                    Some((_, name)) => names.push(name.clone()),
+                    // 配置里没有这个 id：无法定位具体首领，保守退回整副本覆盖。
+                    None => coverage.raid_level = true,
+                }
+            }
+        }
+        if names.is_empty() {
+            // 既没有 bossNames 也没有可换算的 bossIds：历史记录，退回整副本覆盖。
+            coverage.raid_level = true;
+        } else {
+            coverage.bosses.extend(names);
         }
     }
-    false
+    coverage
 }
 
-/// 预判本轮哪些副本实例的 CD 已被手工记录覆盖。
+/// 预判本轮每个副本已被手工记录确认到哪些 BOSS。
 ///
-/// 返回被完全覆盖的完整副本名。调用方据此跳过伤害补漏与结算补强，
-/// 避免做完全部重读后才发现结果会被 CD 检查丢弃。
+/// 返回「完整副本名 → 覆盖情况」。调用方据此按 BOSS 粒度跳过补漏与结算补强，
+/// 避免做完全部重读后才发现结果会被 CD 检查丢弃；同时保证「只确认了部分首领」
+/// 的副本里，没被确认的首领仍然会被补。
 ///
-/// 判定刻意保守，只有同时满足以下条件才算覆盖：
+/// 判定刻意保守，只有同时满足以下条件才参与预判：
 /// 1. 该副本本轮的**所有** JCL 落在同一个 CD 窗口内（跨窗口即放弃预判）；
 /// 2. 该窗口内已存在同角色的 confirmed 手工记录。
 ///
 /// 第 1 条是为了与 `upsert_raid_drop_record` 的窗口基准对齐：那边用
 /// `instance.start_time`（本组最早 JCL）计算窗口，若本轮 JCL 跨了 CD 边界，
 /// 用任意单个 JCL 时间推出的窗口可能与写入时不同，此时宁可放弃优化。
-fn covered_raid_full_names(
+fn covered_raid_bosses(
     conn: &Connection,
     account_id: &str,
     jcl_files: &[JclFileInfo],
     raids: &[RaidEntry],
     role_filter: &str,
-) -> HashSet<String> {
-    // 副本名 → (最早 JCL 时间, 最晚 JCL 时间)
-    let mut anchors: HashMap<String, (i64, i64)> = HashMap::new();
+) -> HashMap<String, RaidBossCoverage> {
+    // 副本名 → (最早 JCL 时间, 最晚 JCL 时间, 配置 BOSS 列表)
+    let mut anchors: HashMap<String, (i64, i64, Vec<(String, String)>)> = HashMap::new();
     for jcl in jcl_files {
         let Some(raid) = match_raid_name(&jcl.raid_display_name, raids) else {
             continue;
         };
         anchors
             .entry(raid.raid_id.clone())
-            .and_modify(|(min_ts, max_ts)| {
+            .and_modify(|(min_ts, max_ts, _)| {
                 *min_ts = (*min_ts).min(jcl.timestamp);
                 *max_ts = (*max_ts).max(jcl.timestamp);
             })
-            .or_insert((jcl.timestamp, jcl.timestamp));
+            .or_insert((jcl.timestamp, jcl.timestamp, raid.bosses.clone()));
     }
 
-    let mut covered: HashSet<String> = HashSet::new();
-    for (raid_full_name, (min_ts, max_ts)) in anchors {
+    let mut covered: HashMap<String, RaidBossCoverage> = HashMap::new();
+    for (raid_full_name, (min_ts, max_ts, raid_bosses)) in anchors {
         let is_ten_person = raid_full_name.contains("10人");
         let (min_window, _) = calculate_cd_window(min_ts, is_ten_person);
         let (max_window, _) = calculate_cd_window(max_ts, is_ten_person);
@@ -4414,14 +4475,16 @@ fn covered_raid_full_names(
         if min_window != max_window {
             continue;
         }
-        if is_cd_window_covered_by_manual_record(
+        let coverage = manual_record_boss_coverage(
             conn,
             account_id,
             &raid_full_name,
+            &raid_bosses,
             min_ts,
             role_filter,
-        ) {
-            covered.insert(raid_full_name);
+        );
+        if coverage.raid_level || !coverage.bosses.is_empty() {
+            covered.insert(raid_full_name, coverage);
         }
     }
     covered
@@ -4529,17 +4592,28 @@ fn is_raid_complete(
     // 条件 1：配置中的 BOSS 全部击杀
     // 只统计 bosses_killed 中属于 raid_bosses 配置列表的 BOSS，避免非配置 BOSS（如小怪、特殊 NPC）
     // 的击杀 JCL 被误计入，导致 boss_kill_count 虚高误判副本完成。
+    // 必须按「不同的首领」去重：同一个首领重复击杀（复活再打、分段重进）会产生多条
+    // 同名击杀记录，按条数累加会让只清了 3 个首领的副本凑够 5 条而误判全通。
     if !raid_bosses.is_empty() {
-        let configured_boss_names: std::collections::HashSet<&str> =
-            raid_bosses.iter().map(|(_, name)| name.as_str()).collect();
-        let killed_configured_count = instance
+        let killed_configured: std::collections::HashSet<&str> = instance
             .bosses_killed
             .iter()
-            .filter(|name| configured_boss_names.contains(name.as_str()))
-            .count() as u32;
-        if killed_configured_count >= raid_bosses.len() as u32 {
+            .filter(|name| raid_bosses.iter().any(|(_, boss_name)| boss_name == *name))
+            .map(|name| name.as_str())
+            .collect();
+        let all_configured_killed = raid_bosses
+            .iter()
+            .all(|(_, boss_name)| killed_configured.contains(boss_name.as_str()));
+        if all_configured_killed {
             return true;
         }
+        log::debug!(
+            "[DropScanner] 首领未全清: 副本 '{}' 已击杀 {}/{} 个首领（{:?}），不按全通计算",
+            instance.raid_display_name,
+            killed_configured.len(),
+            raid_bosses.len(),
+            instance.bosses_killed
+        );
     }
     // 条件 2：出现底薪结算消息
     if has_salary {
@@ -4630,7 +4704,7 @@ fn upsert_raid_drop_record(
     // 按角色过滤：不同角色在同一账号下有独立的 CD
     let role_filter = role_id.as_ref().map(|rid| rid.as_str()).unwrap_or("");
 
-    let existing: Option<(String, String)> = conn
+    let mut existing: Option<(String, String)> = conn
         .query_row(
             "SELECT id, status FROM records
              WHERE account_id = ?1 AND raid_name = ?2
@@ -4711,6 +4785,12 @@ fn upsert_raid_drop_record(
 
     let mut manual_count = 0;
     let mut matched = false;
+    // 本 CD 周期内该副本所有已确认记录覆盖到的首领（并集）：用来判断本轮自动打到的首领
+    // 里还有哪些是「没记录过的新击杀」。按击杀识别分条，而不是按 JCL 条数。
+    let mut confirmed_bosses: Vec<String> = Vec::new();
+    // 手工记录里是否带首领信息：老记录的 data 没有 bossNames 时无从判断，
+    // 此时退回「零星证据」口径（单 JCL + 无收入 → 合并），避免把每条都当成新首领。
+    let mut confirmed_bosses_known = false;
     // 逐条手工记录合并成一行 debug，避免单实例刷屏（此前每条记录打一行 info）
     let mut manual_lines: Vec<String> = Vec::new();
     for row in rows {
@@ -4732,6 +4812,31 @@ fn upsert_raid_drop_record(
             ));
             if is_match {
                 matched = true;
+                let manual_bosses: Vec<String> = json["bossNames"]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.as_str())
+                            .map(|name| name.to_string())
+                            .collect::<Vec<String>>()
+                    })
+                    .unwrap_or_default();
+                if manual_bosses.is_empty() {
+                    // 这条手工记录没记首领（升级前的老记录），无法判断哪些首领已确认，
+                    // 后续只能退回「零星证据」口径。
+                    log::debug!(
+                        "[DropScanner] 手工记录无首领信息，分条退回零星证据口径: raidName='{}'",
+                        manual_raid_name
+                    );
+                } else {
+                    confirmed_bosses_known = true;
+                    for name in manual_bosses {
+                        if !confirmed_bosses.iter().any(|kept| kept == &name) {
+                            confirmed_bosses.push(name);
+                        }
+                    }
+                }
             }
         }
     }
@@ -4745,10 +4850,83 @@ fn upsert_raid_drop_record(
     }
 
     if matched {
-        // 若存在 pending/scanning auto_scan 记录但已有手工记录，删除多余的自动记录。
-        // 注意：此前只匹配 status = 'pending'，而上面的 existing 查询按
-        // CASE status WHEN 'scanning' THEN 0 ... 会优先返回 scanning，
-        // 导致 scanning 记录命中手工记录后既没被删除也没有其它翻转路径，一直卡在「扫描中」。
+        // 分条粒度按「连续击杀」而不是「每个首领一条」，也不按 JCL 条数：
+        // 一段（两次结算之间的连续战斗）里打掉几个首领就是一条记录；
+        // 上一段已经确认过的首领在这一段又被击杀，属于重复击杀，不算新内容。
+        //
+        // 判据只看「本段还有没有手工记录里没出现过的首领」：
+        // - 有 → 这一段补上了新首领，必须单独建档；
+        // - 没有（全是重复击杀已确认的首领）但有到账收入 → 又打了一遍并且分了钱，
+        //   同样单独建档，否则这笔收入会跟着被合并掉；
+        // - 没有且没有收入 → 纯零碎证据，合并进手工记录，跳过建档。
+        //
+        // 手工记录不带首领信息（升级前的老记录）时无法按首领判断，退回旧口径：
+        // 单 JCL 且无收入才合并。
+        let new_boss_count = boss_names
+            .iter()
+            .filter(|name| !confirmed_bosses.iter().any(|kept| kept == *name))
+            .count();
+        let only_fragment = if confirmed_bosses_known {
+            new_boss_count == 0 && gold_income <= 0
+        } else {
+            filtered_jcl_files.len() <= 1 && gold_income <= 0
+        };
+        if only_fragment {
+            // 若存在 pending/scanning auto_scan 记录但已有手工记录，删除多余的自动记录。
+            // 注意：此前只匹配 status = 'pending'，而上面的 existing 查询按
+            // CASE status WHEN 'scanning' THEN 0 ... 会优先返回 scanning，
+            // 导致 scanning 记录命中手工记录后既没被删除也没有其它翻转路径，一直卡在「扫描中」。
+            if let Some((existing_id, existing_status)) = &existing {
+                let deleted = conn
+                    .execute(
+                        "DELETE FROM records
+                         WHERE id = ?1 AND status IN ('pending', 'scanning') AND source = 'auto_scan'",
+                        params![existing_id],
+                    )
+                    .map_err(|e| format!("删除重复 pending 记录失败: {}", e))?;
+                if deleted > 0 {
+                    log::info!(
+                        "[DropScanner] CD 窗口内已存在手工记录，清除多余 {} 记录: {} (window: {}~{}, pending_id={})",
+                        existing_status,
+                        instance.raid_display_name,
+                        window_start,
+                        window_end,
+                        existing_id
+                    );
+                } else {
+                    log::warn!(
+                        "[DropScanner] CD 窗口内已存在手工记录，但未能清除自动记录 {}（状态 {}）: {}",
+                        existing_id,
+                        existing_status,
+                        instance.raid_display_name
+                    );
+                }
+            } else {
+                log::info!(
+                    "[DropScanner] CD 窗口内已存在手工记录，跳过 pending: {} (window: {}~{}, 共 {} 条手工记录)",
+                    instance.raid_display_name,
+                    window_start,
+                    window_end,
+                    manual_count
+                );
+            }
+            return Ok(());
+        }
+        // 单独建档与手工记录并存：先清掉与手工记录重叠的历史 pending/scanning
+        // （它们是建档前的重复证据，留着会重复占用 CD），再插入新记录。
+        log::info!(
+            "[DropScanner] 先手动后自动，本段新增 {} 个未记录首领、收入 {} 金，单独建档与手工记录并存: {} (本段 {} 个JCL/{} 个首领={:?}, 已确认首领={:?}, 首领判据可用={}, window: {}~{})",
+            new_boss_count,
+            gold_income,
+            instance.raid_display_name,
+            filtered_jcl_files.len(),
+            boss_names.len(),
+            boss_names,
+            confirmed_bosses,
+            confirmed_bosses_known,
+            window_start,
+            window_end
+        );
         if let Some((existing_id, existing_status)) = &existing {
             let deleted = conn
                 .execute(
@@ -4759,37 +4937,23 @@ fn upsert_raid_drop_record(
                 .map_err(|e| format!("删除重复 pending 记录失败: {}", e))?;
             if deleted > 0 {
                 log::info!(
-                    "[DropScanner] CD 窗口内已存在手工记录，清除多余 {} 记录: {} (window: {}~{}, pending_id={})",
+                    "[DropScanner] 单独建档前清除与手工记录重叠的 {} 记录: {} (pending_id={})",
                     existing_status,
                     instance.raid_display_name,
-                    window_start,
-                    window_end,
                     existing_id
                 );
-            } else {
-                log::warn!(
-                    "[DropScanner] CD 窗口内已存在手工记录，但未能清除自动记录 {}（状态 {}）: {}",
-                    existing_id,
-                    existing_status,
-                    instance.raid_display_name
-                );
             }
-        } else {
-            log::info!(
-                "[DropScanner] CD 窗口内已存在手工记录，跳过 pending: {} (window: {}~{}, 共 {} 条手工记录)",
-                instance.raid_display_name,
-                window_start,
-                window_end,
-                manual_count
-            );
+            // 该 pending 已被删除，强制走「插入新记录」路径，避免 UPDATE 已删行。
+            existing = None;
         }
-        return Ok(());
     }
 
-    log::info!(
-        "[DropScanner] CD 检查: 未找到匹配手工记录（共 {} 条），将创建/更新 pending",
-        manual_count
-    );
+    if !matched {
+        log::info!(
+            "[DropScanner] CD 检查: 未找到匹配手工记录（共 {} 条），将创建/更新 pending",
+            manual_count
+        );
+    }
 
     // 使用 existing_id（更新）或新生成的 UUID（插入）作为记录 ID。
     let record_id = existing
@@ -5678,10 +5842,11 @@ pub fn scan_raid_drops_with_raids(
     let mut damage_candidates: HashMap<String, DamageCompletionCandidate> = HashMap::new();
     // 本轮账号扫描共享的证据包缓存：伤害补漏、结算补强、尝试结束锚三者复用同一次解析。
     let evidence = EvidenceCache::new();
-    // CD 预判：先算出本轮哪些副本的 CD 周期已被手工记录覆盖。
-    // 被覆盖的副本即使补漏找到新击杀，写入时也会被 CD 检查丢弃，
-    // 因此提前剔除，省掉几十分钟级的 JCL 重读与 chatlog 逐候选查询。
-    let covered_raids = covered_raid_full_names(
+    // CD 预判：先算出本轮每个副本已被手工记录确认到哪些 BOSS。
+    // 已被确认的首领不必再补（补漏找到的新击杀写入时也会被 CD 检查丢弃），
+    // 但同一副本里尚未被确认的首领仍然要补——否则「只确认了前几个首领」的副本
+    // 会永久漏掉后面的首领（实测 25 人英雄洛阳之战的史朝义就是这样一直识别不出来）。
+    let covered_raids = covered_raid_bosses(
         &conn,
         &db_identity.account_id,
         &jcl_files,
@@ -5689,15 +5854,33 @@ pub fn scan_raid_drops_with_raids(
         &db_identity.role_id,
     );
     if !covered_raids.is_empty() {
-        let mut names: Vec<&str> = covered_raids.iter().map(|name| name.as_str()).collect();
-        names.sort_unstable();
+        let mut lines: Vec<String> = covered_raids
+            .iter()
+            .map(|(raid_full_name, coverage)| {
+                if coverage.raid_level {
+                    format!("{}（整副本）", raid_full_name)
+                } else {
+                    let mut bosses: Vec<&str> =
+                        coverage.bosses.iter().map(|name| name.as_str()).collect();
+                    bosses.sort_unstable();
+                    format!("{}（{}）", raid_full_name, bosses.join("/"))
+                }
+            })
+            .collect();
+        lines.sort_unstable();
         log::info!(
-            "[DropScanner] CD 预判: {} 个副本本周期已有手工记录，跳过其补漏与结算补强: {}",
+            "[DropScanner] CD 预判: {} 个副本本周期已有手工记录，已确认的首领跳过补漏与结算补强: {}",
             covered_raids.len(),
-            names.join(", ")
+            lines.join(", ")
         );
     }
-    let is_covered = |raid_full_name: &str| covered_raids.contains(raid_full_name);
+    // 该首领是否已被手工记录确认：只有确认过才跳过，未确认的首领照常补强。
+    let is_boss_covered = |raid_full_name: &str, boss_name: &str| -> bool {
+        covered_raids
+            .get(raid_full_name)
+            .map(|coverage| coverage.covers(boss_name))
+            .unwrap_or(false)
+    };
     for jcl in &configured_jcl_files {
         // 查找 JCL 对应的 raid_entry，获取 raid_bosses 配置
         let raid_entry = match match_raid_name(&jcl.raid_display_name, &raids) {
@@ -5732,8 +5915,12 @@ pub fn scan_raid_drops_with_raids(
         );
         // 强证据已足够时不需要金币；否则只为满足完整通用门槛的直接配置首领建立候选。
         // 候选走共享证据包，确保 SQLite 缓存命中时也能拿到本轮补漏所需的 type=21 证据。
-        // CD 已被手工记录覆盖的副本不再建候选：补强结果最后一定会被 CD 检查丢弃。
-        if !analysis.is_kill && !is_covered(&raid_entry.raid_id) {
+        // 只有「这个首领」已被手工记录确认过才不建候选：同副本其他未确认首领照常补漏。
+        let effective_boss_name = analysis
+            .boss_name
+            .clone()
+            .unwrap_or_else(|| jcl.boss_name.clone());
+        if !analysis.is_kill && !is_boss_covered(&raid_entry.raid_id, &effective_boss_name) {
             if let Some(candidate) = analyze_completion_candidate_cached(
                 &evidence,
                 &jcl_path,
@@ -9171,9 +9358,9 @@ mod tests {
         );
     }
 
-    /// 验证 CD 预判：只有「同一 CD 窗口内已有手工记录」的副本才会被跳过。
+    /// 验证 CD 预判：按 BOSS 粒度，只跳过「已被手工记录确认过的那个首领」。
     #[test]
-    fn cd_preview_skips_only_raids_covered_by_manual_record() {
+    fn cd_preview_skips_only_bosses_covered_by_manual_record() {
         let (conn, _temp_dir) = create_scan_test_db();
         let (account_id, role_id) = create_test_account_role(&conn);
 
@@ -9181,7 +9368,10 @@ mod tests {
             RaidEntry {
                 name: "洛阳之战".to_string(),
                 raid_id: "10人普通洛阳之战".to_string(),
-                bosses: vec![("luoyangzhizhan_3".to_string(), "伊曼·寂夜".to_string())],
+                bosses: vec![
+                    ("luoyangzhizhan_4".to_string(), "阿史那承庆".to_string()),
+                    ("luoyangzhizhan_5".to_string(), "史朝义".to_string()),
+                ],
             },
             RaidEntry {
                 name: "范阳夜变".to_string(),
@@ -9190,7 +9380,8 @@ mod tests {
             },
         ];
 
-        // 手工记录：10人普通洛阳之战，日期落在本周 CD 窗口内
+        // 手工记录只确认了 4 号首领阿史那承庆，5 号史朝义没有确认。
+        // 这正是实测的坑：整副本粒度下史朝义会被永久跳过，BOSS 粒度下它必须继续补。
         let now_ms = chrono::Local::now().timestamp_millis();
         let record_id = Uuid::new_v4().to_string();
         let now = chrono::Local::now().to_rfc3339();
@@ -9205,6 +9396,8 @@ mod tests {
             "type": "raid",
             "source": "manual",
             "status": "confirmed",
+            "bossIds": ["luoyangzhizhan_4"],
+            "bossNames": ["阿史那承庆"],
         })
         .to_string();
         conn.execute(
@@ -9214,43 +9407,102 @@ mod tests {
         )
         .expect("should insert manual record");
 
-        let jcl_of = |raid_full_name: &str| JclFileInfo {
-            file_name: format!("{}.jcl", raid_full_name),
+        let jcl_of = |raid_full_name: &str, boss_name: &str| JclFileInfo {
+            file_name: format!("{}-{}.jcl", raid_full_name, boss_name),
             timestamp: now_ms,
             raid_display_name: raid_full_name.to_string(),
             raid_id: 0,
-            boss_name: "伊曼·寂夜".to_string(),
+            boss_name: boss_name.to_string(),
             boss_id: 0,
         };
 
-        // 只有洛阳之战有手工记录；范阳夜变不在 covered 里
-        let covered = covered_raid_full_names(
+        let covered = covered_raid_bosses(
             &conn,
             &account_id,
-            &[jcl_of("10人普通洛阳之战"), jcl_of("10人普通范阳夜变")],
+            &[
+                jcl_of("10人普通洛阳之战", "阿史那承庆"),
+                jcl_of("10人普通洛阳之战", "史朝义"),
+                jcl_of("10人普通范阳夜变", "史朝义"),
+            ],
             &raids,
             &role_id,
         );
+        let luoyang = covered
+            .get("10人普通洛阳之战")
+            .expect("本周已有手工记录的副本应被预判命中");
+        assert!(luoyang.covers("阿史那承庆"), "手工记录已确认的首领应被跳过");
         assert!(
-            covered.contains("10人普通洛阳之战"),
-            "本周已有手工记录的副本应被预判命中"
+            !luoyang.covers("史朝义"),
+            "同副本里未被手工记录确认的首领不能被跳过，否则永久漏记"
         );
         assert!(
-            !covered.contains("10人普通范阳夜变"),
+            !covered.contains_key("10人普通范阳夜变"),
             "没有手工记录的副本不能被跳过"
         );
 
         // 换一个角色 ID 查询：CD 按角色隔离，不应命中
-        let other_covered = covered_raid_full_names(
+        let other_covered = covered_raid_bosses(
             &conn,
             &account_id,
-            &[jcl_of("10人普通洛阳之战")],
+            &[jcl_of("10人普通洛阳之战", "阿史那承庆")],
             &raids,
             "another-role-id",
         );
         assert!(
             other_covered.is_empty(),
             "CD 按角色隔离，其他角色的手工记录不应影响本角色"
+        );
+    }
+
+    /// 老手工记录（无 bossNames/bossIds）无法定位具体首领：退回整副本覆盖，
+    /// 避免升级后把历史记录全部重扫成重复待确认。
+    #[test]
+    fn cd_preview_falls_back_to_raid_level_for_legacy_records() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+
+        let raids = vec![RaidEntry {
+            name: "洛阳之战".to_string(),
+            raid_id: "10人普通洛阳之战".to_string(),
+            bosses: vec![("luoyangzhizhan_5".to_string(), "史朝义".to_string())],
+        }];
+
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let record_id = Uuid::new_v4().to_string();
+        let now = chrono::Local::now().to_rfc3339();
+        let data = serde_json::json!({
+            "id": record_id,
+            "accountId": account_id,
+            "roleId": role_id,
+            "raidName": "10人普通洛阳之战",
+            "date": now_ms,
+            "type": "raid",
+            "source": "manual",
+            "status": "confirmed",
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO records (id, data, raid_name, account_id, role_id, record_date, record_type, source, status, drops, created_at, updated_at)
+             VALUES (?1, ?2, '洛阳之战', ?3, ?4, ?5, 'raid', 'manual', 'confirmed', '[]', ?6, ?6)",
+            sql_params![record_id, data, account_id, role_id, now_ms, now],
+        )
+        .expect("should insert legacy manual record");
+
+        let jcl = JclFileInfo {
+            file_name: "legacy.jcl".to_string(),
+            timestamp: now_ms,
+            raid_display_name: "10人普通洛阳之战".to_string(),
+            raid_id: 0,
+            boss_name: "史朝义".to_string(),
+            boss_id: 0,
+        };
+        let covered = covered_raid_bosses(&conn, &account_id, &[jcl], &raids, &role_id);
+        let luoyang = covered
+            .get("10人普通洛阳之战")
+            .expect("老记录副本应参与预判");
+        assert!(
+            luoyang.covers("史朝义"),
+            "无首领信息的老记录应退回整副本覆盖"
         );
     }
 
@@ -15676,5 +15928,340 @@ mod tests {
             false, // income_matched = false
             false, // has_drops = false
         ));
+    }
+
+    /// 同一个首领被重复击杀时，条数够多也不等于全通。
+    ///
+    /// 回归来源：历史上按「击杀条数 ≥ 配置首领数」判定，只清了 3 个首领的副本
+    /// 因为重复击打同一个首领凑够 5 条也被判成整场完成。
+    #[test]
+    fn test_is_raid_complete_ignores_duplicate_boss_kills() {
+        let mut instance = build_incomplete_scan_raid_instance();
+        // 配置 3 个首领，实际只打了 2 个，但其中第一个被反复打了 4 次
+        instance.bosses_killed = vec![
+            "首领甲".to_string(),
+            "首领甲".to_string(),
+            "首领甲".to_string(),
+            "首领甲".to_string(),
+            "首领乙".to_string(),
+        ];
+        let raid_bosses = vec![
+            ("boss_1".to_string(), "首领甲".to_string()),
+            ("boss_2".to_string(), "首领乙".to_string()),
+            ("boss_3".to_string(), "首领丙".to_string()),
+        ];
+        assert!(
+            !is_raid_complete(
+                &instance,
+                &raid_bosses,
+                false, // 无底薪
+                true,  // jx3_running
+                true,  // role_online
+                false, // has_next_jcl
+                false, // income_matched
+                false, // has_drops
+            ),
+            "还有首领没清，不能因为重复击杀凑够条数就算全通"
+        );
+    }
+
+    /// 同一个首领重复击杀但配置首领确实全清 → 仍然判定完成。
+    #[test]
+    fn test_is_raid_complete_when_all_bosses_killed_with_duplicates() {
+        let mut instance = build_incomplete_scan_raid_instance();
+        instance.bosses_killed = vec![
+            "首领甲".to_string(),
+            "首领甲".to_string(),
+            "首领乙".to_string(),
+            "首领丙".to_string(),
+        ];
+        let raid_bosses = vec![
+            ("boss_1".to_string(), "首领甲".to_string()),
+            ("boss_2".to_string(), "首领乙".to_string()),
+            ("boss_3".to_string(), "首领丙".to_string()),
+        ];
+        assert!(is_raid_complete(
+            &instance,
+            &raid_bosses,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+        ));
+    }
+
+    // ---- upsert_raid_drop_record 手工守卫分条回归测试 ----
+
+    /// 构造 upsert 测试用的副本实例：map_id=0 跳过掉落分类网络请求。
+    fn build_upsert_test_instance(
+        account_id: &str,
+        raid_display_name: &str,
+        start_time: i64,
+    ) -> RaidInstance {
+        RaidInstance {
+            account_id: account_id.to_string(),
+            raid_display_name: raid_display_name.to_string(),
+            map_id: 0,
+            start_time,
+            end_time: start_time + 1_800_000,
+            last_jcl_time: start_time + 1_800_000,
+            bosses_killed: vec![],
+            jcl_files: vec![],
+            jcl_boss_names: vec![],
+            boss_kill_count: 0,
+            first_gold_time: start_time,
+        }
+    }
+
+    /// 插入一条 confirmed 手工记录；`boss_names` 为 None 时模拟无首领信息的老记录。
+    fn insert_confirmed_manual_record(
+        conn: &rusqlite::Connection,
+        account_id: &str,
+        role_id: &str,
+        record_id: &str,
+        raid_full_name: &str,
+        record_date: i64,
+        boss_names: Option<&[&str]>,
+    ) {
+        let now = chrono::Local::now().to_rfc3339();
+        let bosses: Vec<String> = boss_names
+            .map(|names| names.iter().map(|n| n.to_string()).collect())
+            .unwrap_or_default();
+        let data = serde_json::json!({
+            "id": record_id,
+            "accountId": account_id,
+            "roleId": role_id,
+            "roleName": "少年白了发",
+            "server": "测试服",
+            "raidName": raid_full_name,
+            "date": record_date,
+            "type": "raid",
+            "source": "manual",
+            "status": "confirmed",
+            "goldIncome": 0,
+            "bossNames": bosses,
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO records (id, data, raid_name, account_id, role_id, record_date, record_type, source, status, drops, jcl_files, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'raid', 'manual', 'confirmed', '[]', '[]', ?7, ?7)",
+            sql_params![record_id, data, raid_full_name, account_id, role_id, record_date, now],
+        )
+        .expect("应写入 confirmed 手工记录");
+    }
+
+    /// 以固定参数直调 `upsert_raid_drop_record`，可变项仅收入 / 首领 / JCL 列表。
+    #[allow(clippy::too_many_arguments)]
+    fn run_upsert_with(
+        conn: &rusqlite::Connection,
+        instance: &RaidInstance,
+        role_id: &str,
+        jcl_files: &[String],
+        gold_income: i64,
+        boss_names: &[String],
+    ) {
+        let raid_full_name = &instance.raid_display_name;
+        let raid_name = raid_full_name
+            .trim_start_matches("10人普通")
+            .trim_start_matches("25人普通")
+            .trim_start_matches("25人英雄")
+            .to_string();
+        upsert_raid_drop_record(
+            conn,
+            instance,
+            &[],
+            &HashMap::new(),
+            &[],
+            boss_names,
+            &Some(role_id.to_string()),
+            "少年白了发",
+            "测试服",
+            "电信区",
+            &raid_name,
+            raid_full_name,
+            gold_income,
+            &[],
+            0,
+            jcl_files,
+            "pending",
+        )
+        .expect("upsert 应成功");
+    }
+
+    fn record_count(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM records", [], |row| row.get(0))
+            .expect("records 计数查询应成功")
+    }
+
+    fn pending_count(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM records WHERE status = 'pending' AND source = 'auto_scan'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("pending 计数查询应成功")
+    }
+
+    /// 已有手工确认记录（1-5 打完）+ 单 JCL 重复打 5 且有 12000 金分账 → 单独建一条 pending。
+    ///
+    /// 回归来源：重复打同一个首领只会产生一场战斗日志，旧守卫无条件把整段并进手工记录，
+    /// 那一场分到的金就丢了。
+    #[test]
+    fn test_upsert_builds_record_for_repeated_boss_kill_with_income() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        let start_time = 1_700_000_000_000_i64;
+        insert_confirmed_manual_record(
+            &conn,
+            &account_id,
+            &role_id,
+            "manual-1",
+            "10人普通洛阳之战",
+            start_time,
+            Some(&["突利和顺", "田承嗣", "伊曼·寂夜", "阿史那承庆", "史朝义"]),
+        );
+        let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", start_time);
+        let jcl_files = vec!["boss-1-again.jcl".to_string()];
+
+        run_upsert_with(
+            &conn,
+            &instance,
+            &role_id,
+            &jcl_files,
+            12_000,
+            &["史朝义".to_string()],
+        );
+
+        assert_eq!(
+            record_count(&conn),
+            2,
+            "重复击杀但有收入时应单独建档，否则这笔收入会跟着被合并掉"
+        );
+        assert_eq!(
+            pending_count(&conn),
+            1,
+            "单独建档的记录应为 pending 状态"
+        );
+    }
+
+    /// 同场景但无收入 → 合并跳过，不建多余待确认。
+    #[test]
+    fn test_upsert_merges_repeated_boss_kill_without_income() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        let start_time = 1_700_000_000_000_i64;
+        insert_confirmed_manual_record(
+            &conn,
+            &account_id,
+            &role_id,
+            "manual-1",
+            "10人普通洛阳之战",
+            start_time,
+            Some(&["突利和顺", "田承嗣", "伊曼·寂夜", "阿史那承庆", "史朝义"]),
+        );
+        let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", start_time);
+        let jcl_files = vec!["boss-1-again.jcl".to_string()];
+
+        run_upsert_with(&conn, &instance, &role_id, &jcl_files, 0, &["史朝义".to_string()]);
+
+        assert_eq!(
+            record_count(&conn),
+            1,
+            "重复击杀已确认首领且无收入时应合并，不再新增记录"
+        );
+    }
+
+    /// 老手工记录无首领信息时退回旧口径：单 JCL 且无收入才合并；
+    /// 有到账收入时同样单独建档，收入不丢。
+    #[test]
+    fn test_upsert_builds_record_when_legacy_manual_record_has_income() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        let start_time = 1_700_000_000_000_i64;
+        insert_confirmed_manual_record(
+            &conn,
+            &account_id,
+            &role_id,
+            "manual-1",
+            "10人普通洛阳之战",
+            start_time,
+            None,
+        );
+        let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", start_time);
+        let jcl_files = vec!["repeat-kill.jcl".to_string()];
+
+        run_upsert_with(
+            &conn,
+            &instance,
+            &role_id,
+            &jcl_files,
+            12_000,
+            &["突利和顺".to_string()],
+        );
+
+        assert_eq!(
+            record_count(&conn),
+            2,
+            "本段有到账收入，说明是独立的一场，必须单独建档"
+        );
+    }
+
+    /// 老手工记录无首领信息 + 单 JCL 无收入：退回旧口径合并，不刷待确认。
+    #[test]
+    fn test_upsert_merges_single_jcl_without_income_for_legacy_records() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        let start_time = 1_700_000_000_000_i64;
+        insert_confirmed_manual_record(
+            &conn,
+            &account_id,
+            &role_id,
+            "manual-1",
+            "10人普通洛阳之战",
+            start_time,
+            None,
+        );
+        let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", start_time);
+        let jcl_files = vec!["repeat-kill.jcl".to_string()];
+
+        run_upsert_with(&conn, &instance, &role_id, &jcl_files, 0, &["突利和顺".to_string()]);
+
+        assert_eq!(record_count(&conn), 1, "无收入的单 JCL 段应合并进手工记录");
+    }
+
+    /// JCL 时间与手工记录不在同一个 CD 窗口的真正另一场 → 自动记录与手工记录并存。
+    #[test]
+    fn test_upsert_creates_record_for_new_raid_in_different_cd_window() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        // 手工记录落在 4 个 CD 周（28 天）之前
+        let manual_time = 1_700_000_000_000_i64;
+        let start_time = manual_time + 28 * 24 * 3600 * 1000;
+        insert_confirmed_manual_record(
+            &conn,
+            &account_id,
+            &role_id,
+            "manual-old",
+            "10人普通洛阳之战",
+            manual_time,
+            Some(&["突利和顺", "史朝义"]),
+        );
+        let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", start_time);
+        let jcl_files = vec!["new-raid.jcl".to_string()];
+
+        run_upsert_with(&conn, &instance, &role_id, &jcl_files, 0, &["突利和顺".to_string()]);
+
+        assert_eq!(
+            record_count(&conn),
+            2,
+            "不同 CD 周期的新一场应正常建档，与手工记录并存"
+        );
+        assert_eq!(
+            pending_count(&conn),
+            1,
+            "新周期的自动记录应为 pending 状态"
+        );
     }
 }
