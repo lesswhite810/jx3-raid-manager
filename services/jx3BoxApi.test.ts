@@ -15,7 +15,7 @@ vi.mock('@tauri-apps/plugin-http', () => ({
   fetch: fetchMock,
 }));
 
-import { getEquip, getTrialEquipments } from './jx3BoxApi';
+import { getEquip, getEquipIconIds, getTrialEquipments } from './jx3BoxApi';
 
 const oldCachedEquipment = { ID: 1, Name: '旧赛季无修', Level: 25500 };
 const currentSeasonEquipment = { ID: 2, Name: '当前赛季无修', Level: 900 };
@@ -287,5 +287,57 @@ describe('getEquip 本地缓存与远端优先语义', () => {
 
     await expect(getTrialEquipments({ name: '苍生铸世' }, { minLevel: 900 })).resolves.toEqual([]);
     expect(getEquipmentsMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('getEquipIconIds 装备图标反查', () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+  });
+
+  it('按类别分组请求并回填图标 ID', async () => {
+    fetchMock.mockImplementation((url: string) => {
+      const request = new URL(url);
+      const equipType = request.pathname.split('/').pop();
+      const list = equipType === 'weapon'
+        ? [{ ID: 47529, Name: '冥关孤渡·匿机弩', _IconID: 10387 }]
+        : [{ ID: 112108, Name: '苍黎·敛星衣', _IconID: 28536 }];
+      return Promise.resolve(remoteResponse(list));
+    });
+
+    const iconIds = await getEquipIconIds([
+      { id: 47529, type: 'weapon' },
+      { id: 112108, type: 'armor' },
+    ]);
+
+    expect(iconIds.get(47529)).toBe(10387);
+    expect(iconIds.get(112108)).toBe(28536);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('重复 ID 只请求一次', async () => {
+    fetchMock.mockResolvedValue(
+      remoteResponse([{ ID: 50008, Name: '日分戒', _IconID: 1227 }])
+    );
+
+    const iconIds = await getEquipIconIds([
+      { id: 50008, type: 'trinket' },
+      { id: 50008, type: 'trinket' },
+    ]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(iconIds.get(50008)).toBe(1227);
+  });
+
+  it('接口失败时返回已拿到的部分结果，不抛错', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 500, json: async () => ({}) });
+
+    await expect(getEquipIconIds([{ id: 47529, type: 'weapon' }])).resolves.toEqual(new Map());
+  });
+
+  it('无有效入参时不发起请求', async () => {
+    await expect(getEquipIconIds([])).resolves.toEqual(new Map());
+    await expect(getEquipIconIds([{ id: 0, type: 'weapon' }])).resolves.toEqual(new Map());
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

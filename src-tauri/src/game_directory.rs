@@ -21,6 +21,10 @@ const GAME_RUNTIME_SUFFIX: [&str; 4] = ["Game", "JX3", "bin", "zhcn_hd"];
 /// 茗伊账号目录基础路径（pub 以供 mingyi::active_detector 复用）
 pub const MINGYI_ACCOUNTS_BASE_PATH: &str = GKP_BASE_PATH;
 
+/// 茗伊全局统计目录（pub 以供 mingyi::equipment_library 复用）
+pub const MINGYI_ROLE_STATISTICS_DIR: &str =
+    r"Interface\MY#DATA\!all-users@zhcn_hd\userdata\role_statistics";
+
 // 茗伊数据库路径常量
 const MING_YI_DB_PATH: &str =
     r"Interface\MY#DATA\!all-users@zhcn_hd\userdata\role_statistics\equip_stat.v4.db";

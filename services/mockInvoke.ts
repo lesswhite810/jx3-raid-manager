@@ -388,6 +388,10 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         case 'scan_jx3_clients':
           result = { success: true, clients: [] };
           break;
+        // 茗伊装备库查询（浏览器环境返回空，弹窗显示无数据提示）
+        case 'get_role_equipment':
+          result = null;
+          break;
         // 角色预览 / 选择性导入（浏览器环境返回空列表，UI 显示空状态）
         case 'preview_importable_roles':
           result = { success: true, accounts: [], error: null };

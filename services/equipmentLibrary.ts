@@ -1,0 +1,185 @@
+import { invokeCommand } from './invoke';
+import { getEquipIconIds, EquipType } from './jx3BoxApi';
+
+/** 单条装备属性（基础值 + 精炼/镶嵌加成） */
+export interface EquipmentAttribute {
+  name: string;
+  base: number;
+  bonus: number;
+  /** 游戏内显示色：green=战斗属性（绿），white=基础属性（白） */
+  color: string;
+}
+
+/** 单颗镶嵌孔（含空孔），图标为游戏内五行石孔 frame ID */
+export interface EquipmentGemSocket {
+  /** 五行石孔图标 frame ID（7529），可直接拼 jx3box 图标 URL */
+  iconFrame: number;
+  /** 效果文本（已镶嵌如「外功会心等级提高26」，空孔如「力道提高？」） */
+  text: string;
+  /** 是否为空孔（未镶嵌） */
+  isEmpty: boolean;
+}
+
+/** 单件装备 */
+export interface EquipmentItem {
+  slotIndex: number;
+  slotName: string;
+  itemId: number;
+  name: string;
+  /** jx3box 装备 ID（茗伊 tabindex），用于反查装备图标 */
+  jx3Id: number;
+  /** 装备类别：weapon / armor / trinket，取不到时为空串 */
+  itemType: string;
+  /** 品质星级 0..=5 */
+  star: number;
+  qualityLevel: number | null;
+  strength: number;
+  baseScore: number;
+  refineBonus: number;
+  gemBonus: number;
+  totalScore: number;
+  attributes: EquipmentAttribute[];
+  /** 已镶嵌的五行石属性行（空孔不在此列表，见 gemSockets） */
+  gems: EquipmentAttribute[];
+  /** 全部镶嵌孔（含空孔），按游戏内顺序排列 */
+  gemSockets: EquipmentGemSocket[];
+  /** 五彩石图标 frame ID（2341；无五彩石为 0，需降级为纯文字） */
+  stoneIconFrame: number;
+  /** 未强化（限时）标记：大附魔存在但未强化时游戏内显示灰色状态行 */
+  notStrengthened: boolean;
+  /** 当前耐久度（饰品等无耐久装备为 0） */
+  durability: number;
+  /** 五彩石 ID（对应 jx3box /enchant/stone 表；无五彩石为 0） */
+  feaEnchant: number;
+  /** 五彩石效果文本行（与 feaEnchant 对应） */
+  feaEnchantLines: string[];
+  /** 需要等级 */
+  requireLevel: number | null;
+  /** 临时附魔（小附魔）效果文本，如「外功攻击提高39」 */
+  temporaryEnchantText: string | null;
+  /** 临时附魔（小附魔）物品 ID（jx3box 装备表，用于反查图标；无附魔为 0） */
+  temporaryEnchantItemId: number;
+  /** 大附魔效果文本，如「内功攻击提高849」 */
+  permanentEnchantText: string | null;
+  /** 大附魔物品 ID（jx3box 装备表，用于反查图标；无附魔为 0） */
+  permanentEnchantItemId: number;
+  /** 五行石数量（仅颗数；茗伊编码含义未破解，等级无法显示） */
+  diamondCount: number;
+  /** 获取途径（如「秘境掉落」「装备物资(侠行·兑换牌)」） */
+  sourceEntries: string[];
+  /** 精炼上限（武器 8、其余 6） */
+  maxStrength: number;
+  /** 装备额外说明（游戏内红字，如触发条件类效果） */
+  specialText: string | null;
+  /** 所属套装名称（非套装装备为空） */
+  setName: string | null;
+  /** 套装已激活件数 / 总件数，如 `4/5` */
+  setCount: string | null;
+  /** 套装已激活件数（套装标题 `(2/5)` 的 2；无套装为 null） */
+  setActive: number | null;
+  /** 套装包含的全部部件名称 */
+  setPieces: string[];
+  /** 套装效果（按件数档位） */
+  setEffects: EquipmentSetEffect[];
+  /** 推荐心法 */
+  recommendKungfu: string | null;
+  /** 外观名称 */
+  appearanceName: string | null;
+}
+
+/** 套装效果档位，如 `[2] 全会心等级提高381` */
+export interface EquipmentSetEffect {
+  tier: number;
+  text: string;
+}
+
+/** 一套装备 */
+export interface EquipmentSuit {
+  suitIndex: number;
+  /** 茗伊记录的权威装分 */
+  authoritativeScore: number;
+  /** 按逐件装备分数复算的装分 */
+  computedScore: number;
+  items: EquipmentItem[];
+  attributes: EquipmentAttribute[];
+}
+
+/** 角色装备详情 */
+export interface RoleEquipmentDetail {
+  ownerKey: string;
+  roleName: string;
+  serverName: string;
+  forceId: number;
+  forceName: string | null;
+  level: number;
+  scores: number[];
+  wornSuit: number;
+  suits: EquipmentSuit[];
+}
+
+export interface EquipmentLibraryResult<T> {
+  success: boolean;
+  data?: T;
+  error?: string;
+}
+
+function toMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+const EQUIP_TYPES: EquipType[] = ['weapon', 'armor', 'trinket'];
+
+function toEquipType(itemType: string): EquipType | null {
+  return EQUIP_TYPES.find(type => type === itemType) ?? null;
+}
+
+/**
+ * 反查一套角色装备里全部物品的图标地址。
+ *
+ * 茗伊装备库不含图标 ID，这里按 `jx3Id + 类别` 向 jx3box 反查；
+ * 大/小附魔物品 ID 走 armor 通道一并反查（附魔物品在 jx3box 归属装备表）。
+ * 任一步失败都返回已拿到的部分结果，缺失图标的物品由调用方降级为纯文字。
+ */
+export async function getRoleEquipmentIconUrls(
+  detail: RoleEquipmentDetail
+): Promise<Record<string, string>> {
+  const allItems = detail.suits.flatMap(suit => suit.items);
+  const queries = allItems
+    .map(item => ({ id: item.jx3Id, type: toEquipType(item.itemType) }))
+    .filter((query): query is { id: number; type: EquipType } => query.type !== null && query.id > 0);
+  // 大/小附魔物品按 armor 类别反查（实测 jx3box /equip/armor?id=16234 可返回附魔详情）
+  allItems.forEach(item => {
+    [item.permanentEnchantItemId, item.temporaryEnchantItemId].forEach(id => {
+      if (id > 0) queries.push({ id, type: 'armor' });
+    });
+  });
+
+  if (queries.length === 0) return {};
+
+  const iconIds = await getEquipIconIds(queries);
+  const urls: Record<string, string> = {};
+  iconIds.forEach((iconId, jx3Id) => {
+    urls[String(jx3Id)] = `https://icon.jx3box.com/icon/${iconId}.png`;
+  });
+  return urls;
+}
+
+/**
+ * 读取指定角色的全部套装装备（按角色名 + 区服定位，与账号管理里的角色一一对应）
+ */
+export async function getRoleEquipment(
+  gameDirectory: string,
+  roleName: string,
+  serverName: string
+): Promise<EquipmentLibraryResult<RoleEquipmentDetail>> {
+  try {
+    const data = await invokeCommand<RoleEquipmentDetail>('get_role_equipment', {
+      gameDirectory,
+      roleName,
+      serverName
+    });
+    return { success: true, data };
+  } catch (error) {
+    return { success: false, error: `读取角色装备失败: ${toMessage(error)}` };
+  }
+}
