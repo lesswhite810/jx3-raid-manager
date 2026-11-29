@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Account, AccountType, Role, InstanceType } from '../types';
-import { Plus, Trash2, User, UserCheck, Eye, EyeOff, Clipboard, Check, Loader2, CheckCircle2, XCircle, Search, X, Settings, ChevronDown, ChevronRight, Key, FileText, Pencil, Download, ArrowLeftRight } from 'lucide-react';
+import { Plus, Trash2, User, UserCheck, Eye, EyeOff, Clipboard, Check, Loader2, CheckCircle2, XCircle, Search, X, Settings, ChevronDown, ChevronRight, Key, FileText, Pencil, Download, ArrowLeftRight, Package } from 'lucide-react';
 import {
   canStartAccountDrag,
   getAccountReorderAnimationDuration,
@@ -13,6 +13,7 @@ import { AddAccountModal } from './AddAccountModal';
 import { AddRoleModal } from './AddRoleModal';
 import { ImportRolesModal } from './ImportRolesModal';
 import { CharSyncModal } from './CharSyncModal';
+import { RoleEquipmentModal } from './RoleEquipmentModal';
 import { SectIcon } from './SectIcon';
 import { SectSelect } from './SectSelect';
 import { db } from '../services/db';
@@ -102,6 +103,8 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
   const [searchTerm, setSearchTerm] = useState('');
   // 跨角色设置同步：作为源角色打开同步弹窗的角色
   const [charSyncSourceRole, setCharSyncSourceRole] = useState<{ name: string; server: string } | null>(null);
+  // 角色装备详情弹窗（从角色卡片进入，装备数据来自茗伊插件落盘的装备库）
+  const [equipmentRole, setEquipmentRole] = useState<{ name: string; server: string } | null>(null);
   // 账号类型筛选状态：'all' | 'own' | 'client'
   const [accountTypeFilter, setAccountTypeFilter] = useState<'all' | 'own' | 'client'>('all');
   // 防抖搜索词（用于实际的筛选逻辑）
@@ -1421,9 +1424,14 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
                                       <SectIcon sectName={role.martial} />
                                     )}
                                     {role.equipmentScore !== undefined && role.equipmentScore !== null && role.equipmentScore > 0 && (
-                                      <span className="text-[11px] bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-100 dark:border-blue-900/60 px-2 py-0.5 rounded-md font-medium">
+                                      <button
+                                        type="button"
+                                        onClick={() => setEquipmentRole({ name: role.name, server: role.server })}
+                                        className="text-[11px] bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-100 dark:border-blue-900/60 px-2 py-0.5 rounded-md font-medium hover:bg-blue-100 dark:hover:bg-blue-950/70 active:scale-95 transition-all"
+                                        title="查看该角色装备"
+                                      >
                                         装分 {role.equipmentScore.toLocaleString()}
-                                      </span>
+                                      </button>
                                     )}
                                   </div>
                                   {role.disabled && (
@@ -1433,6 +1441,13 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
                                   )}
                                 </div>
                                 <div className="flex gap-1 shrink-0">
+                                  <button
+                                    onClick={() => setEquipmentRole({ name: role.name, server: role.server })}
+                                    className="p-1.5 rounded-lg text-muted hover:text-primary transition-all duration-200 active:scale-95 hover:bg-surface"
+                                    title="查看角色装备"
+                                  >
+                                    <Package size={15} />
+                                  </button>
                                   <button
                                     onClick={() => {
                                       if (!appConfig?.gameDirectory) {
@@ -1861,6 +1876,17 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
           gameDirectory={appConfig.gameDirectory}
           sourceRole={charSyncSourceRole}
           appAccounts={accounts}
+        />
+      )}
+
+      {/* 角色装备详情弹窗（从角色卡片的「装分」标签或装备按钮进入） */}
+      {equipmentRole && (
+        <RoleEquipmentModal
+          isOpen={!!equipmentRole}
+          onClose={() => setEquipmentRole(null)}
+          gameDirectory={appConfig?.gameDirectory || ''}
+          roleName={equipmentRole.name}
+          serverName={equipmentRole.server}
         />
       )}
     </div>

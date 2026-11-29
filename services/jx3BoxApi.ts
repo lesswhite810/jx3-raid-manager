@@ -391,6 +391,112 @@ export async function getEquip(
     }
 }
 
+/** 单次图标查询批量上限，避免 URL 过长 */
+const ICON_QUERY_BATCH = 30;
+
+/** 装备图标的查询入参 */
+export interface EquipIconQuery {
+    /** jx3box 装备 ID（茗伊 equip_stat.v4.db 的 tabindex） */
+    id: number;
+    /** 装备类别 */
+    type: EquipType;
+}
+
+/**
+ * 按装备 ID 批量查询图标 ID。
+ *
+ * 茗伊装备库只记录物品 ID 而没有图标 ID，物品图标需向 jx3box 反查；
+ * 反查失败时返回空映射，调用方按无图标降级展示，不阻断装备列表。
+ */
+export async function getEquipIconIds(queries: EquipIconQuery[]): Promise<Map<number, number>> {
+    const iconIds = new Map<number, number>();
+    const unique = new Map<number, EquipIconQuery>();
+    queries.forEach((query) => {
+        if (Number.isInteger(query.id) && query.id > 0 && query.type) {
+            unique.set(query.id, query);
+        }
+    });
+    if (unique.size === 0) return iconIds;
+
+    const byType = new Map<EquipType, number[]>();
+    unique.forEach((query) => {
+        const ids = byType.get(query.type) ?? [];
+        ids.push(query.id);
+        byType.set(query.type, ids);
+    });
+
+    const batches: Array<Promise<void>> = [];
+    byType.forEach((ids, equipType) => {
+        for (let start = 0; start < ids.length; start += ICON_QUERY_BATCH) {
+            const chunk = ids.slice(start, start + ICON_QUERY_BATCH);
+            batches.push((async () => {
+                try {
+                    const url = new URL(`https://node.jx3box.com/equip/${equipType}`);
+                    chunk.forEach(id => url.searchParams.append('id', String(id)));
+                    url.searchParams.append('client', 'std');
+                    url.searchParams.append('page', '1');
+                    url.searchParams.append('per', String(ICON_QUERY_BATCH));
+
+                    const response = await fetch(url.toString(), { method: 'GET' });
+                    if (!response.ok) {
+                        console.warn(`Failed to fetch ${equipType} icons: ${response.status}`);
+                        return;
+                    }
+                    const data = await response.json() as JX3EquipResponse;
+                    (data.list ?? []).forEach((item) => {
+                        const iconId = item._IconID ?? item.IconID;
+                        if (Number.isInteger(item.ID) && typeof iconId === 'number' && iconId > 0) {
+                            iconIds.set(item.ID, iconId);
+                        }
+                    });
+                } catch (error) {
+                    console.warn(`Error fetching ${equipType} icons:`, error);
+                }
+            })());
+        }
+    });
+
+    await Promise.all(batches);
+    return iconIds;
+}
+
+/** jx3box 五彩石（附魔石）数据 */
+export interface JX3EnchantStone {
+    ID: number;
+    Name: string;
+    /** 属性描述文本，如「加速等级提高52，无双等级提高104」 */
+    AttriName: string | null;
+    /** 图标 ID（用于 icon.jx3box.com/icon/<UIID>.png） */
+    UIID: string | null;
+}
+
+/**
+ * 按五彩石 ID 查询名称与属性。
+ *
+ * 茗伊装备库的 `fea_enchant` 字段存的就是该表的 ID，反查失败时返回 null，
+ * 调用方按无五彩石降级展示。
+ */
+export async function getEnchantStoneInfo(id: number): Promise<JX3EnchantStone | null> {
+    if (!Number.isInteger(id) || id <= 0) return null;
+    try {
+        const url = new URL('https://node.jx3box.com/enchant/stone');
+        url.searchParams.append('id', String(id));
+        url.searchParams.append('client', 'std');
+        url.searchParams.append('page', '1');
+        url.searchParams.append('per', '1');
+        const response = await fetch(url.toString(), { method: 'GET' });
+        if (!response.ok) {
+            console.warn(`Failed to fetch enchant stone ${id}: ${response.status}`);
+            return null;
+        }
+        const data = await response.json() as { list?: JX3EnchantStone[] };
+        return data.list?.[0] ?? null;
+    } catch (error) {
+        console.warn(`Error fetching enchant stone ${id}:`, error);
+        return null;
+    }
+}
+
 /**
  * 读取当前赛季的试炼装备。
  *
