@@ -692,7 +692,8 @@ fn equipment_db_path(game_directory: &Path, file_name: &str) -> std::path::PathB
         .join(file_name)
 }
 
-fn open_readonly(path: &Path) -> Result<rusqlite::Connection, String> {
+/// 以只读方式打开茗伊 SQLite 数据库（pub(crate) 供 role_snapshot 复用）
+pub(crate) fn open_readonly(path: &Path) -> Result<rusqlite::Connection, String> {
     rusqlite::Connection::open(path).map_err(|e| {
         format!(
             "打开茗伊装备库失败（游戏运行中可能被占用，请关闭游戏后重试）: {}",

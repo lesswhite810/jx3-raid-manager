@@ -1,13 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Copy, KeyRound, Loader2, Star, X } from 'lucide-react';
+import { Copy, KeyRound, Loader2, Settings2, Star, X } from 'lucide-react';
 import { Account, AccountType, BaizhanRecord, Raid, RaidRecord, TrialPlaceRecord } from '../types';
 import { CdAccountTypeFilter, CdActivityCell, CdCell, CdCellStatus, CdOverviewRow, buildRaidCdOverview, matchesCdAccountTypeFilter, resolveCdCellClickTarget } from '../utils/raidCdOverview';
 import { RaidRoleVisibilityMap } from '../utils/raidRoleUtils';
 import { TrialInProgressWithAccount } from '../services/dropScanner';
+import {
+  RoleSnapshot,
+  formatSnapshotTime,
+  getRoleSnapshots,
+  matchRoleSnapshot,
+  resolveWeeklyJustice,
+} from '../services/roleSnapshot';
 import { SeasonContext } from '../utils/weeklyRaids';
 import { getBaseServerName } from '../utils/serverUtils';
 import { TrialProgressPeriod } from '../utils/trialProgress';
 import { toast } from '../utils/toastManager';
+import { useAppConfig } from '../contexts/AppConfigContext';
 import { SectIcon } from './SectIcon';
 import { FilterSelect, FilterSelectOption } from './FilterSelect';
 
@@ -46,6 +54,11 @@ interface RaidCdOverviewProps {
    * 不传时整块不渲染（概览页保持原有行为，不占页面空间）。
    */
   emptyLabel?: string;
+  /**
+   * 外部已拉取的茗伊角色统计快照（用于侠行周列）。
+   * 不传时组件按游戏目录自行拉取；快照仅在角色登录时落盘，非实时数据。
+   */
+  roleSnapshots?: RoleSnapshot[];
   /** 数据是否仍在加载：加载中且暂无行时显示轻骨架，避免空态一闪而过 */
   loading?: boolean;
   /** 点击副本列头时进入对应副本详情 */
@@ -116,6 +129,37 @@ const formatEquipmentScore = (score?: number): string => {
   return score.toLocaleString('zh-CN');
 };
 
+/**
+ * 侠行周单元格文案：显示本周还可获得的侠行值。
+ * 0 表示本周已拿满；过期快照按满额 9,000 计；无快照显示占位符。
+ */
+const formatJusticeRemain = (snapshot?: RoleSnapshot | null): string => {
+  if (!snapshot || !Number.isFinite(snapshot.justiceRemain)) return '—';
+  const { remain } = resolveWeeklyJustice(snapshot);
+  if (!Number.isFinite(remain)) return '—';
+  if (remain <= 0) return '0';
+  return remain.toLocaleString('zh-CN');
+};
+
+/** 侠行周列显隐的 localStorage 偏好（轻量 UI 偏好，不入后端数据库） */
+const JUSTICE_COLUMN_PREF_KEY = 'jx3_cd_overview_show_justice';
+
+const readJusticeColumnPref = (): boolean => {
+  try {
+    return localStorage.getItem(JUSTICE_COLUMN_PREF_KEY) !== '0';
+  } catch {
+    return true;
+  }
+};
+
+const writeJusticeColumnPref = (visible: boolean): void => {
+  try {
+    localStorage.setItem(JUSTICE_COLUMN_PREF_KEY, visible ? '1' : '0');
+  } catch {
+    // 隐私模式等写入失败时静默忽略，仅影响下次启动的记住状态
+  }
+};
+
 /** 单元格的点击语义：未清/部分清去补记录，已清去看记录，待确认去处理 */
 const cellActionHint = (status: CdCellStatus): string => {
   switch (status) {
@@ -172,6 +216,7 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
   versionFilter,
   title,
   emptyLabel,
+  roleSnapshots: roleSnapshotsProp,
   loading = false,
   onOpenRaid,
   onOpenTrial,
@@ -187,6 +232,52 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
   const [accountFilter, setAccountFilter] = useState('');
   // 本人 / 代清过滤：默认「全部」；只在行数据里两种账号都存在时才展示该控件
   const [accountTypeFilter, setAccountTypeFilter] = useState<CdAccountTypeFilter>('all');
+  // 侠行周列显隐偏好：默认显示，用户可关闭（localStorage 记住选择）
+  const [showJusticeColumn, setShowJusticeColumn] = useState(readJusticeColumnPref);
+  useEffect(() => {
+    writeJusticeColumnPref(showJusticeColumn);
+  }, [showJusticeColumn]);
+
+  // 表头「显示列」配置菜单：新增可隐藏列时在菜单里追加一行即可
+  const [columnMenuOpen, setColumnMenuOpen] = useState(false);
+  const [columnMenuPos, setColumnMenuPos] = useState({ x: 0, y: 0 });
+  useEffect(() => {
+    if (!columnMenuOpen) return;
+    const close = (event: Event) => {
+      if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
+      setColumnMenuOpen(false);
+    };
+    document.addEventListener('click', close);
+    document.addEventListener('scroll', close, true);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('click', close);
+      document.removeEventListener('scroll', close, true);
+      document.removeEventListener('keydown', close);
+    };
+  }, [columnMenuOpen]);
+
+  // 茗伊角色统计快照（侠行周列数据源）：外部传入优先，否则按游戏目录自行拉取。
+  // 快照读取失败只降级为隐藏该列，不打断概览本身。
+  const { appConfig } = useAppConfig();
+  const gameDirectory = appConfig?.gameDirectory ?? null;
+  const [fetchedSnapshots, setFetchedSnapshots] = useState<RoleSnapshot[]>([]);
+  useEffect(() => {
+    if (roleSnapshotsProp || !gameDirectory) return;
+    let cancelled = false;
+    setFetchedSnapshots([]);
+    getRoleSnapshots(gameDirectory)
+      .then(snapshots => {
+        if (!cancelled) setFetchedSnapshots(snapshots);
+      })
+      .catch(error => {
+        console.warn('[RaidCdOverview] 读取角色统计快照失败，侠行周列已隐藏:', error);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [gameDirectory, roleSnapshotsProp]);
+  const roleSnapshots = roleSnapshotsProp ?? fetchedSnapshots;
 
   const overview = useMemo(
     () => buildRaidCdOverview({
@@ -242,6 +333,18 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
     )),
     [overview.rows, columns, hasTrialParticipants, hasBaizhanParticipants],
   );
+
+  // 侠行周列：把快照按角色匹配到概览行；任一行匹配到才展示整列，没有快照数据时不占位置
+  const snapshotByRow = useMemo(() => {
+    const map = new Map<string, RoleSnapshot>();
+    if (roleSnapshots.length === 0) return map;
+    overview.rows.forEach(row => {
+      const snapshot = matchRoleSnapshot(row.roleName, row.server, roleSnapshots);
+      if (snapshot) map.set(row.roleId, snapshot);
+    });
+    return map;
+  }, [overview.rows, roleSnapshots]);
+  const hasJusticeColumn = showJusticeColumn && snapshotByRow.size > 0;
 
   // 心法 / 账号过滤选项：从当前行数据推导去重，保持行顺序，确保只展示实际存在的心法与账号
   const martialOptions = useMemo(() => {
@@ -479,6 +582,27 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
               />
               只看未清
             </label>
+            {/* 列配置菜单：fixed 定位，避免被表格 overflow-x-auto 裁剪 */}
+            {columnMenuOpen && (
+              <div
+                className="fixed z-50"
+                style={{ top: columnMenuPos.y + 6, left: columnMenuPos.x, transform: 'translateX(-100%)' }}
+                onClick={event => event.stopPropagation()}
+              >
+                <div className="bg-surface border border-base rounded p-2 min-w-[8rem]">
+                  <div className="text-ds-xs text-muted px-1 pb-1.5">显示列</div>
+                  <label className="flex items-center gap-1.5 text-ds-xs text-main cursor-pointer select-none px-1 py-1 hover:bg-ds-surface-2 rounded">
+                    <input
+                      type="checkbox"
+                      checked={showJusticeColumn}
+                      onChange={event => setShowJusticeColumn(event.target.checked)}
+                      className="accent-current"
+                    />
+                    侠行周
+                  </label>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -513,6 +637,15 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
                 >
                   装分
                 </th>
+                {hasJusticeColumn && (
+                  <th
+                    scope="col"
+                    className="text-right font-normal text-ds-xs text-muted px-3 py-2 border-b border-l border-base w-[5.5rem] min-w-[5rem]"
+                    title="本周还可获得的侠行值（取自茗伊角色统计，角色登录时更新）"
+                  >
+                    侠行周
+                  </th>
+                )}
                 {columns.map(column => (
                   <th
                     key={column.key}
@@ -577,7 +710,26 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
                   scope="col"
                   className="text-center font-normal text-ds-xs text-muted px-2 py-2 border-b border-l border-base w-[4.5rem] min-w-[4rem]"
                 >
-                  操作
+                  <span className="inline-flex items-center justify-center gap-1">
+                    操作
+                    <button
+                      type="button"
+                      onClick={event => {
+                        // 阻止冒泡，避免触发 document click 立即关闭菜单
+                        event.stopPropagation();
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        setColumnMenuPos({ x: rect.right, y: rect.bottom });
+                        setColumnMenuOpen(open => !open);
+                      }}
+                      title="配置显示列"
+                      aria-label="配置显示列"
+                      aria-haspopup="true"
+                      aria-expanded={columnMenuOpen}
+                      className={`transition-colors cursor-pointer ${columnMenuOpen ? 'text-main' : 'text-muted hover:text-main'}`}
+                    >
+                      <Settings2 size={12} />
+                    </button>
+                  </span>
                 </th>
               </tr>
             </thead>
@@ -605,6 +757,22 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
                   <td className="text-right px-3 py-2 border-b border-l border-base text-ds-xs font-mono text-muted whitespace-nowrap">
                     {formatEquipmentScore(row.equipmentScore)}
                   </td>
+                  {hasJusticeColumn && (() => {
+                    const snapshot = snapshotByRow.get(row.roleId);
+                    const weekly = snapshot ? resolveWeeklyJustice(snapshot) : null;
+                    const isFull = weekly?.full ?? false;
+                    const justiceText = snapshot && Number.isFinite(snapshot.justice)
+                      ? snapshot.justice.toLocaleString('zh-CN')
+                      : '—';
+                    return (
+                      <td
+                        className={`text-right px-3 py-2 border-b border-l border-base text-ds-xs font-mono whitespace-nowrap ${isFull ? 'text-ds-success-strong' : 'text-muted'}`}
+                        title={snapshot ? `侠行值 ${justiceText}（快照时间：${formatSnapshotTime(snapshot.snapshotTime)}）` : '没有该角色的茗伊统计快照'}
+                      >
+                        {formatJusticeRemain(snapshot)}
+                      </td>
+                    );
+                  })()}
                   {columns.map(column => {
                     const cell = row.cells[column.key];
                     const status = cell?.status ?? 'na';
