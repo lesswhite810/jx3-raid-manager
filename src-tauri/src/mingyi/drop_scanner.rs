@@ -2,7 +2,7 @@ use rusqlite::{params, Connection};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -502,10 +502,15 @@ pub(super) struct JclAnalysis {
     pub(super) is_kill: bool,
 }
 
-/// 外部 10 金或宝箱证据只能补强这一类已经有完整战斗证据的候选。
+/// 伤害兜底与外部奖励补强共用的完整战斗证据候选。
 ///
-/// 它刻意不写入 JclAnalysis / SQLite 缓存：`is_kill` 始终只代表 JCL 内的强证据，
-/// 本结构只在单次扫描的聚类阶段消耗。
+/// 两条消费路径：
+/// - 击杀兜底：`ExactDamage` 校验通过（有效伤害打满唯一观测 maxHP，溢出也算）即置
+///   `is_kill=true`，与 HP=0 / 死亡通知 / 专属宝箱任一成立即可确认击杀；
+/// - 奖励补强：同角色精确 10 金入账把战斗窗口内的奖励并入结算。
+///
+/// 它不写入 SQLite 的 JCL 缓存：缓存里的 `is_kill` 仍只代表 JCL 内的强证据，
+/// 兜底判定每轮扫描基于文件内容重新计算，本结构只在单次扫描的聚类阶段消耗。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DamageCompletionCandidate {
     boss_name: String,
@@ -2392,7 +2397,7 @@ pub(super) fn analyze_jcl(
 /// - 只接受文件名与副本配置**精确唯一**对应的首领，避免小怪/别名/多实体拼接；
 /// - type=1 必须恰有一组同 UUID 的开始和结束，且 UUID 精确对应当前账号目录 UID；
 /// - 只计算该首领运行时实体、战斗区间内的 type=21 result[13]/[14]；
-/// - 有效伤害必须刚好等于唯一观测 maxHP，且没有有效治疗、重入或另一轮战斗。
+/// - 有效伤害必须打满唯一观测 maxHP（最后一击溢出也算），且没有有效治疗、重入或另一轮战斗。
 ///
 /// `None` 只表示不能安全补强，不会否定已有的 JCL 强击杀证据。
 ///
@@ -3224,7 +3229,6 @@ fn evaluate_completion(
     let max_hp = observed_max_hp?;
     let mut total_damage = 0i64;
     let mut total_heal = 0i64;
-    let mut reached_max = false;
     let mut kill_sec = 0i64;
     for (timestamp_sec, client_ms, damage, heal, line_number) in scan.effects.iter().copied() {
         // 文件头/尾不完整或跨战斗的伤害不能参与，也不能忽略后伪造完整击杀。
@@ -3247,30 +3251,17 @@ fn evaluate_completion(
         if first_false_line.is_some_and(|false_line| line_number > false_line) && damage > 0 {
             return None;
         }
-        if reached_max && damage > 0 {
-            return None;
-        }
         total_damage = total_damage.checked_add(damage)?;
         total_heal = total_heal.checked_add(heal)?;
         if damage > 0 {
             kill_sec = timestamp_sec;
         }
-        if total_damage == max_hp {
-            reached_max = true;
-        } else if total_damage > max_hp {
-            // 最后一击的溢出伤害（如伊曼·寂夜残血 0.78% 时被 5000+ 点伤害击杀）
-            // 会让累计略超血量上限。这是战斗完整性的正常现象：ExactDamage 通道
-            // 仍要求精确打满，但结算补强（EncounterSettlement）只把伤害记录作为
-            // 「确实打过这场」的旁证，真实性由 chatlog 10 金/宝箱证据把关，
-            // 因此这里不再硬拒绝。
-            if matches!(proof, CompletionProof::ExactDamage) {
-                return None;
-            }
-        }
     }
 
     let damage_eligible = match proof {
-        CompletionProof::ExactDamage => reached_max && total_damage == max_hp,
+        // 有效伤害累计打满唯一观测 maxHP 即确认击杀；最后一击的溢出伤害（如伊曼·
+        // 寂夜残血 0.78% 时被 5000+ 点伤害击杀）让累计略超上限同样成立。
+        CompletionProof::ExactDamage => total_damage >= max_hp,
         CompletionProof::EncounterSettlement { .. } => {
             // 参战状态行缺失时 first_false_line 也不存在，但只要 boss 确实挨过
             // 打（伤害旁证）且血量校验通过即可进入通道 A/B 的证据把关。
@@ -3406,16 +3397,7 @@ fn parse_money_from_msg(msg: &str) -> Option<(i64, i64, i64)> {
 const COMPLETION_REWARD_BEFORE_SECS: i64 = 15;
 const COMPLETION_REWARD_AFTER_SECS: i64 = 60;
 
-/// 茗伊 MSG_XIAXING 的个人入账，例如“你获得了侠行点：150\n”。
-fn is_xiaxing_gain(text: &str) -> bool {
-    let Some(amount) = text.trim_end().strip_prefix("你获得了侠行点：") else {
-        return false;
-    };
-    amount.bytes().all(|b| b.is_ascii_digit())
-        && amount.parse::<u32>().is_ok_and(|points| points > 0)
-}
-
-/// 从已核实角色身份的聊天库读取精确 10 金或实际获得侠行点的时间。
+/// 从已核实角色身份的聊天库读取精确 10 金首领击杀奖励的时间。
 ///
 /// 这是完成候选的补充证据，故不能复用财务预加载：预加载允许多个可读文件参与收入
 /// 统计，而这里逐库要求 ChatInfo.user_global_id 与当前 JCL UUID 精确相同。未知、缺失
@@ -3473,9 +3455,9 @@ fn read_role_verified_completion_reward_times(
             };
 
         let mut statement = match conn.prepare(
-            "SELECT type, text, msg, time FROM ChatLog WHERE time BETWEEN ?1 AND ?2 AND ( \
-             (type = 'MSG_MONEY' AND text LIKE '你获得：%') OR \
-             (type = 'MSG_XIAXING' AND text LIKE '你获得了侠行点：%'))",
+            "SELECT type, text, msg, time FROM ChatLog \
+             WHERE time BETWEEN ?1 AND ?2 \
+             AND type = 'MSG_MONEY' AND text LIKE '你获得：%'",
         ) {
             Ok(statement) => statement,
             Err(error) => {
@@ -3488,14 +3470,9 @@ fn read_role_verified_completion_reward_times(
             }
         };
         let rows = statement.query_map(params![first_sec, last_sec], |row| {
-            let qualifies = match row.get::<_, String>(0)?.as_str() {
-                "MSG_MONEY" => row
-                    .get::<_, Option<String>>(2)?
-                    .as_deref()
-                    .is_some_and(is_exact_boss_kill_reward_msg),
-                "MSG_XIAXING" => is_xiaxing_gain(&row.get::<_, String>(1)?),
-                _ => false,
-            };
+            let qualifies = row.get::<_, Option<String>>(2)?
+                .as_deref()
+                .is_some_and(is_exact_boss_kill_reward_msg);
             Ok((qualifies, row.get::<_, i64>(3)?))
         });
         if let Ok(rows) = rows {
@@ -5259,6 +5236,57 @@ fn upsert_raid_drop_record(
 
     // 构造 RaidRecord JSON
     // goldIncome 使用 chatlog 提取的分配金额作为默认值，用户确认时可在 UI 编辑。
+    //
+    // 更新已有 pending/scanning 记录时，必须与旧记录的证据字段合并：live 轮询会以
+    // 更晚的战斗为起点重建实例（JCL 列表收窄、date 后移），直接覆盖会把
+    // 「扫描本周」等先前写入的 jclFiles/bossNames/起点证据抹掉（2026-12-02
+    // 突利和顺案：pending 起点 22:34:36 被 live 重置为 22:42:30，老一证据丢失）。
+    // 此处并集合并 jclFiles/bossIds/bossNames、date 取更早值；掉落与收入仍以
+    // 本次扫描结果为准。插入新记录时合并结果与原值相同。
+    let mut merged_jcl_files: Vec<String> = filtered_jcl_files.to_vec();
+    let mut merged_boss_ids: Vec<String> = boss_ids.to_vec();
+    let mut merged_boss_names: Vec<String> = boss_names.to_vec();
+    let mut record_date_ms = instance.start_time;
+    if let Some((existing_id, _)) = &existing {
+        let (existing_data, existing_record_date) = conn
+            .query_row(
+                "SELECT data, record_date FROM records WHERE id = ?1",
+                params![existing_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap_or_else(|_| (String::new(), 0));
+        if existing_record_date > 0 {
+            record_date_ms = record_date_ms.min(existing_record_date);
+        }
+        if let Ok(existing_value) = serde_json::from_str::<serde_json::Value>(&existing_data) {
+            fn merge_unique(mut base: Vec<String>, incoming: &[String]) -> Vec<String> {
+                // 旧值在前、新值在后，保序去重。
+                for item in incoming {
+                    if !base.contains(item) {
+                        base.push(item.clone());
+                    }
+                }
+                base
+            }
+            let existing_strings = |key: &str| -> Vec<String> {
+                existing_value
+                    .get(key)
+                    .and_then(serde_json::Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            merged_jcl_files = merge_unique(existing_strings("jclFiles"), filtered_jcl_files);
+            merged_boss_ids = merge_unique(existing_strings("bossIds"), boss_ids);
+            merged_boss_names = merge_unique(existing_strings("bossNames"), boss_names);
+        }
+    }
+
     let record = serde_json::json!({
         "id": record_id,
         "accountId": instance.account_id,
@@ -5268,7 +5296,7 @@ fn upsert_raid_drop_record(
         "region": role_region,
         "raidName": raid_full_name,
         "mapId": instance.map_id,
-        "date": instance.start_time,
+        "date": record_date_ms,
         "goldIncome": gold_income,
         "incomeTime": income_time_sec,
         "incomeCandidates": income_candidates,
@@ -5288,14 +5316,14 @@ fn upsert_raid_drop_record(
         "hasPendant": has_pendant,
         "hasAppearance": has_appearance,
         "hasTitle": has_title,
-        "bossIds": boss_ids,
-        "bossNames": boss_names,
+        "bossIds": merged_boss_ids,
+        "bossNames": merged_boss_names,
         "type": "raid",
         "source": "auto",
         "status": record_status,
         "drops": drops,
         "dropTable": drop_table,
-        "jclFiles": filtered_jcl_files,
+        "jclFiles": merged_jcl_files,
         "scrapsItems": scraps_items,
         "scrapsValue": scraps_value,
         "scrapsExpense": scraps_expense,
@@ -5306,30 +5334,35 @@ fn upsert_raid_drop_record(
     let record_str = record.to_string();
     let drops_json = serde_json::to_string(drops).unwrap_or_else(|_| "[]".to_string());
     let jcl_files_json =
-        serde_json::to_string(filtered_jcl_files).unwrap_or_else(|_| "[]".to_string());
+        serde_json::to_string(&merged_jcl_files).unwrap_or_else(|_| "[]".to_string());
 
     if let Some((existing_id, _)) = existing {
-        // pending/scanning 状态，覆盖更新（含 status 字段）
+        // pending/scanning 状态，覆盖更新（含 status 字段）；record_date 取
+        // 与旧记录更早的起点，避免 live 重建实例把证据起点推后。
         conn.execute(
             "UPDATE records SET
-                data = ?1, drops = ?2, jcl_files = ?3, status = ?4, updated_at = ?5
-             WHERE id = ?6",
+                data = ?1, drops = ?2, jcl_files = ?3, status = ?4, updated_at = ?5, record_date = ?6
+             WHERE id = ?7",
             params![
                 record_str,
                 drops_json,
                 jcl_files_json,
                 record_status,
                 now,
+                record_date_ms,
                 existing_id
             ],
         )
         .map_err(|e| format!("更新待确认记录失败: {}", e))?;
 
         log::info!(
-            "[DropScanner] 更新待确认记录 [{}]: {} - {}",
+            "[DropScanner] 更新待确认记录 [{}]: {} - {}（合并后 jclFiles={} bossNames={:?} date={}）",
             record_status,
             instance.raid_display_name,
-            instance.start_time
+            instance.start_time,
+            merged_jcl_files.len(),
+            merged_boss_names,
+            record_date_ms
         );
     } else {
         // 插入新记录
@@ -6088,9 +6121,15 @@ pub fn scan_raid_drops_with_raids(
             analysis.fight_end_ms,
             analysis.boss_name
         );
-        // 强证据已足够时不需要金币；否则只为满足完整通用门槛的直接配置首领建立候选。
-        // 候选走共享证据包，确保 SQLite 缓存命中时也能拿到本轮补漏所需的 type=21 证据。
-        // 只有「这个首领」已被手工记录确认过才不建候选：同副本其他未确认首领照常补漏。
+        // 强证据（死亡通知 / HP=0 / 专属宝箱）已足够时不需要金币；否则建立保守
+        // 伤害兜底候选。校验通过（有效伤害打满唯一观测 maxHP、溢出也算、无治疗、
+        // 无重入、单轮完整战斗）即视为击杀——与 HP=0 同等可信，任一成立即可确认，
+        // 蓝量机制首领漏写死亡/宝箱证据时不再漏判（如 2026-12-02 田承嗣）。
+        // 伤害校验未过的文件仍登记奖励窗口候选（锚定 JCL 脱战时间）：同角色在
+        // 窗口内唯一归属的精确 10 金入账同样直接确认击杀，不再附加
+        // 伤害校验门槛。候选走共享证据包，确保 SQLite 缓存命中时也能拿到
+        // 本轮补漏所需的 type=21 证据。只有「这个首领」已被手工记录确认过才
+        // 不建候选：同副本其他未确认首领照常补漏。
         let effective_boss_name = analysis
             .boss_name
             .clone()
@@ -6105,7 +6144,25 @@ pub fn scan_raid_drops_with_raids(
                 account_id,
                 CompletionProof::ExactDamage,
             ) {
+                analysis.is_kill = true;
+                log::info!(
+                    "[DropScanner] 伤害兜底判定击杀: 文件='{}', BOSS='{}', 击杀时刻={}, 脱战={}",
+                    jcl.file_name,
+                    candidate.boss_name,
+                    candidate.kill_sec,
+                    candidate.fight_end_ms
+                );
                 damage_candidates.insert(jcl.file_name.clone(), candidate);
+            } else if analysis.fight_end_ms > 0 {
+                damage_candidates.insert(
+                    jcl.file_name.clone(),
+                    DamageCompletionCandidate {
+                        boss_name: effective_boss_name.clone(),
+                        fight_end_ms: analysis.fight_end_ms,
+                        kill_sec: analysis.fight_end_ms / 1000,
+                        chest_seen: false,
+                    },
+                );
             }
         }
         jcl_analyses.insert(jcl.file_name.clone(), analysis);
@@ -6113,8 +6170,9 @@ pub fn scan_raid_drops_with_raids(
     phase_marks.push(("jcl_analyze", phase_started.elapsed().as_millis()));
     phase_started = std::time::Instant::now();
 
-    // 同角色的精确 10 金或侠行点入账只补强完整伤害候选。这里的结果仅用于本次聚类；JCL 强证据
-    // `is_kill`、SQLite 缓存和后续财务收入统计都不被改写。
+    // 同角色的精确 10 金入账把伤害候选（含伤害校验未过的奖励窗口候选）
+    // 并入结算奖励：窗口内唯一归属的入账即确认击杀。SQLite 缓存和后续财务
+    // 收入统计不被改写。
     let (verified_reward_times, promoted_files) = if damage_candidates.is_empty() {
         (Vec::new(), HashSet::new())
     } else {
@@ -6570,9 +6628,11 @@ pub async fn scan_raid_drops(account_id: String) -> Result<RaidScanOutcome, Stri
         // 与刚完成的活跃检测复用同一份进程会话，避免二次进程查询在切换瞬间
         // 产生与 UID 归属不一致的场景信号。
         let jx3_running = active_result.jx3_running;
-        let process_start_ms = i64::try_from(active_result.jx3_start_time_unix)
-            .unwrap_or(0)
-            .saturating_mul(1_000);
+        let process_start_ms = restart_catchup_since_ms(
+            i64::try_from(active_result.jx3_start_time_unix)
+                .unwrap_or(0)
+                .saturating_mul(1_000),
+        );
 
         // 基于 chatlog mtime 判断角色在线状态
         let role_online = is_role_online(&account_dir, jx3_running);
@@ -6741,6 +6801,31 @@ pub fn scan_all_active_raid_drops_internal() -> Result<Vec<BatchScanEntry>, Stri
     )
 }
 
+/// 检测游戏进程重启，返回本周期实时扫描应使用的 mtime 下限。
+///
+/// 实时轮询只扫 mtime >= 进程启动时间的 JCL。游戏崩溃重启后，重启间隙落盘的
+/// 孤儿 JCL（崩溃前最后一战）mtime 早于新进程启动，会被永久挡在扫描之外；而
+/// 游戏关闭后活跃角色列表清空，同样没有自动补扫窗口（2026-12-02 唐枫漠：老一
+/// 22:39:51 落盘、22:39:58 崩溃重启，live 永久漏扫）。因此记录上次见到的进程
+/// 启动时间：一旦变化（崩溃重启、管理器启动时游戏已在运行、管理器自身重启），
+/// 本周期把 mtime 下限放开为 0，用 CD 窗口兜底整窗补扫一次。已确认/已拒绝的
+/// 记录由 upsert 的 CD 窗口查询跳过，pending 记录由并集合并，不会重复建记录。
+fn restart_catchup_since_ms(process_start_ms: i64) -> i64 {
+    static LAST_SEEN_PROCESS_START_MS: AtomicI64 = AtomicI64::new(0);
+    let normalized = process_start_ms.max(0);
+    let last_seen = LAST_SEEN_PROCESS_START_MS.swap(normalized, Ordering::Relaxed);
+    if normalized > 0 && normalized != last_seen {
+        log::info!(
+            "[DropScanner] 检测到游戏进程启动时间变化（上次 {}, 本次 {}），本周期放开 mtime 过滤补扫重启间隙",
+            last_seen,
+            normalized
+        );
+        0
+    } else {
+        normalized
+    }
+}
+
 /// `scan_all_active_raid_drops_internal` 的内部实现
 ///
 /// 接收外部已获取的 active_result 和 preloaded_raids，避免复核阶段重复调用。
@@ -6761,6 +6846,10 @@ fn scan_all_active_raid_drops_internal_impl(
     // 即使 process_start_ms 过滤因故失效，CD 窗口仍能拦截历史 JCL 文件
     let now_ms = chrono::Local::now().timestamp_millis();
     let (cd_start_ms, cd_end_ms) = calculate_cd_window(now_ms, false);
+
+    // 进程重启检测周期放在日志之后：补扫周期只影响传给扫描器的 mtime 下限，
+    // 诊断日志仍如实展示进程自身的启动时间。
+    let scan_process_start_ms = restart_catchup_since_ms(process_start_ms);
 
     log::info!(
         "[DropScanner] 批量扫描: JX3 启动时间={}, process_start_ms={}, CD窗口=[{},{}], 检测到 {} 个角色",
@@ -6860,7 +6949,7 @@ fn scan_all_active_raid_drops_internal_impl(
             uid,
             jx3_running,
             role_online,
-            process_start_ms,
+            scan_process_start_ms,
             cd_start_ms,
             cd_end_ms,
             preloaded_raids,
@@ -8458,6 +8547,29 @@ mod tests {
         assert_eq!(records.len(), 1, "终局时间晚于请求下界必须输出");
         assert_eq!(records[0].completed_at_ms, terminal_time);
         fs::remove_dir_all(temp_dir).expect("temporary fixture should be removed");
+    }
+
+    /// 进程重启检测：启动时间变化（含管理器首次观察到运行中的进程）时，本周期
+    /// 放开 mtime 过滤补扫重启间隙；同一会话保持 mtime 过滤；游戏退出归零。
+    ///
+    /// 回归来源：2026-12-02 唐枫漠，老一 22:39:51 落盘、22:39:58 崩溃重启，
+    /// live 轮询的 mtime 下限（新进程启动时间）永久挡住孤儿 JCL。
+    #[test]
+    fn test_restart_catchup_reopens_mtime_filter_on_process_change() {
+        // 管理器启动、游戏未运行：无过滤需求，也不记录水位。
+        assert_eq!(restart_catchup_since_ms(0), 0);
+        // 管理器启动时游戏已在运行（或游戏刚重启）：上次水位 0 ≠ 本次启动时间，
+        // 放开过滤补扫一次，覆盖崩溃会话落在重启间隙的孤儿 JCL。
+        assert_eq!(restart_catchup_since_ms(1_000), 0);
+        // 同一会话持续轮询：维持 mtime 过滤，不重复整窗扫描。
+        assert_eq!(restart_catchup_since_ms(1_000), 1_000);
+        // 进程重启：再次补扫。
+        assert_eq!(restart_catchup_since_ms(2_000), 0);
+        assert_eq!(restart_catchup_since_ms(2_000), 2_000);
+        // 游戏退出（启动时间归零）：清空水位，下次启动再次补扫。
+        assert_eq!(restart_catchup_since_ms(0), 0);
+        assert_eq!(restart_catchup_since_ms(3_000), 0);
+        assert_eq!(restart_catchup_since_ms(3_000), 3_000);
     }
 
     #[test]
@@ -11284,6 +11396,72 @@ mod tests {
     }
 
     #[test]
+    fn test_damage_completion_candidate_rejects_partial_damage_wipe() {
+        let raid_bosses = vec![("boss_1".to_string(), "测试首领".to_string())];
+        let source_file = "2026-10-31-21-00-00-测试副本(999)-测试首领(61001).jcl";
+        // 满血脱战、无死亡通知、无宝箱，但有效伤害未打满唯一观测 maxHP：
+        // 拉脱/灭团不得被伤害兜底判为击杀。
+        let wipe = concat!(
+            "crc\t1\t1700000000\t0\t1\t{true,\"fixture::U123456/1\",0}\n",
+            "crc\t2\t1700000001\t0\t8\t{9001,\"测试首领\",61001,0,0,0,0}\n",
+            "crc\t3\t1700000002\t0\t9\t{9001,true,100,100,0,0}\n",
+            "crc\t4\t1700000003\t0\t21\t{111,9001,0,0,0,0,0,0,{[13]=60,[14]=0}}\n",
+            "crc\t5\t1700000004\t0\t9\t{9001,false,100,100,0,0}\n",
+            "crc\t6\t1700000005\t0\t1\t{false,\"fixture::U123456/1\",5}\n",
+        );
+        let (temp_dir, jcl_path) = write_gbk_jcl_fixture(source_file, wipe);
+        assert!(
+            analyze_damage_completion_candidate(
+                &jcl_path,
+                "测试首领",
+                61001,
+                &raid_bosses,
+                "123456"
+            )
+            .is_none(),
+            "伤害未打满的拉脱不能判为击杀"
+        );
+        fs::remove_dir_all(&temp_dir).expect("临时 JCL 目录应可删除");
+
+        // 最后一击溢出（累计 120 > 上限 100）同样确认击杀。
+        let overflow = wipe.replacen("{[13]=60,[14]=0}", "{[13]=120,[14]=0}", 1);
+        let (overflow_dir, overflow_path) = write_gbk_jcl_fixture(source_file, &overflow);
+        assert!(
+            analyze_damage_completion_candidate(
+                &overflow_path,
+                "测试首领",
+                61001,
+                &raid_bosses,
+                "123456"
+            )
+            .is_some(),
+            "溢出打满上限的最后一击应确认击杀"
+        );
+        fs::remove_dir_all(overflow_dir).expect("临时 JCL 目录应可删除");
+
+        // 无 Boss 状态行的蓝量机制首领（血量观测缺失）同样不能走伤害兜底。
+        let no_hints = concat!(
+            "crc\t1\t1700000000\t0\t1\t{true,\"fixture::U123456/1\",0}\n",
+            "crc\t2\t1700000001\t0\t8\t{9001,\"测试首领\",61001,0,0,0,0}\n",
+            "crc\t3\t1700000003\t0\t21\t{111,9001,0,0,0,0,0,0,{[13]=100,[14]=0}}\n",
+            "crc\t4\t1700000005\t0\t1\t{false,\"fixture::U123456/1\",5}\n",
+        );
+        let (no_hint_dir, no_hint_path) = write_gbk_jcl_fixture(source_file, no_hints);
+        assert!(
+            analyze_damage_completion_candidate(
+                &no_hint_path,
+                "测试首领",
+                61001,
+                &raid_bosses,
+                "123456"
+            )
+            .is_none(),
+            "无血量观测时不能凭伤害推断击杀"
+        );
+        fs::remove_dir_all(no_hint_dir).expect("临时 JCL 目录应可删除");
+    }
+
+    #[test]
     fn test_damage_money_promotions_rejects_nearby_attempt_and_ambiguous_rewards() {
         let candidate = |end_sec: i64| DamageCompletionCandidate {
             boss_name: "测试首领".to_string(),
@@ -11377,8 +11555,8 @@ mod tests {
     }
 
     #[test]
-    fn verified_xiaxing_gains_can_confirm_one_damage_candidate_without_gold() {
-        let path = std::env::temp_dir().join(format!("jx3-xiaxing-{}.db", uuid::Uuid::new_v4()));
+    fn only_exact_ten_gold_confirms_damage_candidates() {
+        let path = std::env::temp_dir().join(format!("jx3-reward-{}.db", uuid::Uuid::new_v4()));
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(
             "CREATE TABLE ChatInfo(key TEXT, value TEXT);
@@ -11386,22 +11564,32 @@ mod tests {
              CREATE TABLE ChatLog(type TEXT, text TEXT, msg TEXT, time INTEGER);",
         )
         .unwrap();
-        for (kind, message, time) in [
-            ("MSG_XIAXING", "你获得了侠行点：150\n", 995),
-            ("MSG_XIAXING", "你获得了侠行点：150\n", 995),
-            ("MSG_XIAXING", "你获得了侠行点：250\n", 997),
-            ("MSG_XIAXING", "你获得了侠行点：0\n", 998),
-            ("MSG_XIAXING", "你消耗侠行点：150", 998),
-            ("MSG_XIAXING", "你的侠行点已达到本周获取上限", 998),
-            ("MSG_XIAXING", "你获得了侠行点：150，今日总计", 998),
-            ("MSG_CONTRIBUTE", "你获得了休闲点：150", 998),
-            ("MSG_ROOM", "你获得了侠行点：150", 998),
-            ("MSG_SYS", "获得了150点历练值。", 998),
-            ("MSG_XIAXING", "你获得了侠行点：150", 1016),
+        let ten_gold_msg = r#"<Text text="10" name="Text_Gold"/><Text text="0" name="Text_Silver"/><Text text="0" name="Text_Copper"/>"#;
+        for (kind, message, msg, time) in [
+            // 侠行点入账不再作为完成补强证据。
+            ("MSG_XIAXING", "你获得了侠行点：150\n", None, 995),
+            ("MSG_XIAXING", "你获得了侠行点：150\n", None, 995),
+            ("MSG_XIAXING", "你获得了侠行点：250\n", None, 1016),
+            ("MSG_XIAXING", "你消耗侠行点：150", None, 998),
+            ("MSG_XIAXING", "你的侠行点已达到本周获取上限", None, 998),
+            ("MSG_XIAXING", "你获得了侠行点：150，今日总计", None, 998),
+            ("MSG_CONTRIBUTE", "你获得了休闲点：150", None, 998),
+            ("MSG_ROOM", "你获得了侠行点：150", None, 998),
+            ("MSG_SYS", "获得了150点历练值。", None, 998),
+            // 精确 10 金首领奖励：唯一有效的完成证据。
+            ("MSG_MONEY", "你获得：10", Some(ten_gold_msg), 995),
+            // 金额不符或字段缺失的入账不是精确 10 金。
+            (
+                "MSG_MONEY",
+                "你获得：150",
+                Some(r#"<Text text="150" name="Text_Gold"/>"#),
+                997,
+            ),
+            ("MSG_XIAXING", "你获得了侠行点：150", None, 1016),
         ] {
             conn.execute(
-                "INSERT INTO ChatLog VALUES (?1, ?2, NULL, ?3)",
-                params![kind, message, time],
+                "INSERT INTO ChatLog VALUES (?1, ?2, ?3, ?4)",
+                params![kind, message, msg, time],
             )
             .unwrap();
         }
@@ -11418,8 +11606,8 @@ mod tests {
             read_role_verified_completion_reward_times(&files, "654321", candidates).is_empty()
         );
         let rewards = read_role_verified_completion_reward_times(&files, "123456", candidates);
-        // 1016 的侠行点在 end+60 的放宽窗口内，属预期纳入。
-        assert_eq!(rewards, vec![995, 997, 1016]);
+        // 只有 995 的精确 10 金入选；侠行点与金额不符的入账一律不计。
+        assert_eq!(rewards, vec![995]);
         let by_file = HashMap::from([("首领.jcl".to_string(), candidate)]);
         assert_eq!(
             select_damage_reward_promotions(&by_file, &[1_000_000], &rewards).len(),
@@ -16487,6 +16675,96 @@ mod tests {
         );
     }
 
+    /// live 轮询更新 pending 记录时不得覆盖先前写入的证据：jclFiles/bossIds/bossNames
+    /// 取并集、date 与 record_date 取更早值。
+    ///
+    /// 回归来源：2026-12-02 唐枫漠，pending 起点 22:34:36（突利和顺）被 live 扫描
+    /// 以 22:42:30（田承嗣）重建覆盖，jclFiles 被收窄为后段文件，老一证据丢失。
+    #[test]
+    fn test_upsert_update_merges_pending_evidence_fields() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        let first_start = 1_700_000_000_000_i64;
+        let second_start = first_start + 480_000;
+        let record_id = Uuid::new_v4().to_string();
+        let now = chrono::Local::now().to_rfc3339();
+        let old_jcl = "2026-12-02-22-34-36-10人普通洛阳之战(835)-突利和顺(139306).jcl";
+        let new_jcl = "2026-12-02-22-42-30-10人普通洛阳之战(835)-田承嗣(139329).jcl";
+        let old_data = serde_json::json!({
+            "id": record_id,
+            "accountId": account_id,
+            "roleId": role_id,
+            "roleName": "少年白了发",
+            "server": "测试服",
+            "raidName": "10人普通洛阳之战",
+            "date": first_start,
+            "type": "raid",
+            "source": "auto",
+            "status": "pending",
+            "goldIncome": 0,
+            "bossIds": ["luoyangzhizhan_1"],
+            "bossNames": ["突利和顺"],
+            "jclFiles": [old_jcl],
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO records (id, data, raid_name, account_id, role_id, record_date, record_type, source, status, drops, jcl_files, created_at, updated_at)
+             VALUES (?1, ?2, '洛阳之战', ?3, ?4, ?5, 'raid', 'auto_scan', 'pending', '[]', ?6, ?7, ?7)",
+            sql_params![
+                record_id,
+                old_data,
+                account_id,
+                role_id,
+                first_start,
+                format!("\"{old_jcl}\""),
+                now
+            ],
+        )
+        .expect("应写入带证据的 pending 记录");
+
+        // live 扫描以更晚的战斗为起点重建实例：JCL 列表只剩新文件、首领只剩田承嗣。
+        let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", second_start);
+        run_upsert_with(&conn, &instance, &role_id, &[new_jcl.to_string()], 0, &["田承嗣".to_string()]);
+
+        assert_eq!(record_count(&conn), 1, "更新不应新建记录");
+        assert_eq!(pending_count(&conn), 1, "记录应保持 pending");
+        let (data, record_date, jcl_files): (String, i64, String) = conn
+            .query_row(
+                "SELECT data, record_date, jcl_files FROM records WHERE id = ?1",
+                params![record_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("应能读取更新后的记录");
+        let value: serde_json::Value = serde_json::from_str(&data).expect("data 应为 JSON");
+        assert_eq!(
+            value["date"], first_start,
+            "date 应保留更早的「扫描本周」起点，不被 live 重置"
+        );
+        assert_eq!(record_date, first_start, "record_date 列应取更早起点");
+        assert_eq!(
+            value["jclFiles"],
+            serde_json::json!([old_jcl, new_jcl]),
+            "jclFiles 应为并集，旧证据不得丢失"
+        );
+        let jcl_list: Vec<String> =
+            serde_json::from_str(&jcl_files).expect("jcl_files 列应为 JSON 数组");
+        assert_eq!(
+            jcl_list,
+            vec![old_jcl.to_string(), new_jcl.to_string()],
+            "jcl_files 列应与 JSON 一致"
+        );
+        assert_eq!(
+            value["bossNames"],
+            serde_json::json!(["突利和顺", "田承嗣"]),
+            "bossNames 应为并集"
+        );
+        assert_eq!(
+            value["bossIds"],
+            serde_json::json!(["luoyangzhizhan_1"]),
+            "bossIds 应保留旧值并与新值合并"
+        );
+    }
+
     /// 老手工记录无首领信息时退回旧口径：单 JCL 且无收入才合并；
     /// 有到账收入时同样单独建档，收入不丢。
     #[test]
@@ -17129,6 +17407,224 @@ mod tests {
             pending_count(&conn),
             1,
             "新周期的自动记录应为 pending 状态"
+        );
+    }
+
+    /// 诊断：打印指定 JCL 的 CompletionScan 中间证据，定位伤害兜底拒绝原因。
+    ///
+    /// 运行：
+    ///   cargo test --bin jx3-raid-manager test_diag_completion_scan -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn test_diag_completion_scan() {
+        let path = std::path::PathBuf::from(
+            r"E:\Game\SeasunGame\Game\JX3\bin\zhcn_hd\interface\my#data\432345564239810807@zhcn_hd\userdata\combat_logs\2026-12-02-22-34-36-25人普通洛阳之战(835)-突利和顺(139306).jcl",
+        );
+        let uid = "432345564239810807";
+        let raid_bosses = vec![
+            ("luoyangzhizhan_1".to_string(), "突利和顺".to_string()),
+            ("luoyangzhizhan_2".to_string(), "田承嗣".to_string()),
+            ("luoyangzhizhan_3".to_string(), "伊曼·寂夜".to_string()),
+            ("luoyangzhizhan_4".to_string(), "阿史那承庆".to_string()),
+            ("luoyangzhizhan_5".to_string(), "史朝义".to_string()),
+        ];
+        let scan = scan_completion_evidence(&path, uid, "突利和顺", 139306, &raid_bosses)
+            .expect("scan_completion_evidence 应返回结果");
+        println!("strict_ok={} duplicate_type21={}", scan.strict_ok, scan.duplicate_type21);
+        println!("fight_start={:?} fight_end={:?}", scan.fight_start, scan.fight_end);
+        println!(
+            "invalid_attempt={} boss_dwid={:?} multi={} mismatch={} malformed={}",
+            scan.invalid_attempt,
+            scan.boss_dwid,
+            scan.has_multiple_boss_runtime,
+            scan.has_template_name_mismatch,
+            scan.malformed_effect
+        );
+        let boss_hints: Vec<_> = scan
+            .fight_hints
+            .iter()
+            .filter(|(dwid, ..)| Some(*dwid) == scan.boss_dwid)
+            .collect();
+        println!("boss hints={} 条: {:?}", boss_hints.len(), boss_hints);
+        let boss_effects: Vec<_> = scan.effects.iter().collect();
+        let total: i64 = boss_effects.iter().map(|effect| effect.2).sum();
+        println!(
+            "boss effects={} 条 合计={} 首条={:?} 末条={:?}",
+            boss_effects.len(),
+            total,
+            boss_effects.first(),
+            boss_effects.last()
+        );
+        let candidate = evaluate_completion(
+            &scan,
+            CompletionProof::ExactDamage,
+            "突利和顺",
+            uid,
+        );
+        println!("evaluate_completion 结果: {:?}", candidate.is_some());
+    }
+
+    /// 全量真实验证：遍历所有角色（账号目录）的全部 JCL 与聊天记录，按最新
+    /// 击杀判定规则（强证据 / 伤害兜底 ≥maxHP / 精确 10 金）输出每份配置副本
+    /// JCL 的证据通道结论，供人工核对漏判与误判。只读数据，不写任何记录。
+    ///
+    /// 运行：
+    ///   cargo test --bin jx3-raid-manager test_validate_all_characters_kill_evidence -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn test_validate_all_characters_kill_evidence() {
+        let conn = crate::db::init_db().expect("初始化数据库失败");
+        let raids = load_raids_with_bosses(&conn).expect("load_raids_with_bosses 失败");
+        let game_dir = crate::mingyi::drop_scanner::get_game_directory().expect("获取游戏目录失败");
+        let accounts_base = std::path::PathBuf::from(&game_dir).join(MINGYI_ACCOUNTS_BASE_PATH);
+        println!("[配置] 副本 {} 个 | 账号目录: {}", raids.len(), accounts_base.display());
+
+        let account_dirs = std::fs::read_dir(&accounts_base)
+            .expect("读取账号目录失败")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with("@zhcn_hd"))
+            .collect::<Vec<_>>();
+
+        let mut totals = (0usize, 0usize, 0usize, 0usize, 0usize); // 强证据/伤害/10金/未确认/其他
+        for acc_dir in account_dirs {
+            let dir_name = acc_dir.file_name().to_string_lossy().to_string();
+            let uid = dir_name.strip_suffix("@zhcn_hd").unwrap_or(&dir_name).to_string();
+            let combat_logs_dir = acc_dir.path().join("userdata").join("combat_logs");
+            if !combat_logs_dir.exists() {
+                continue;
+            }
+            let jcl_files = match scan_jcl_files(&acc_dir.path(), 0, 0, 0) {
+                Ok(files) if !files.is_empty() => files,
+                Ok(_) => continue,
+                Err(error) => {
+                    println!("[账号 {uid}] JCL 扫描失败: {error}");
+                    continue;
+                }
+            };
+            let chatlog_metas = match find_chatlog_files(&acc_dir.path()) {
+                Ok(files) => build_chatlog_meta(&files),
+                Err(_) => Vec::new(),
+            };
+            let evidence = EvidenceCache::new();
+
+            let mut lines: Vec<String> = Vec::new();
+            let mut candidates: HashMap<String, DamageCompletionCandidate> = HashMap::new();
+            let mut damage_promoted: HashSet<String> = HashSet::new();
+            let mut attempt_ends: Vec<i64> = Vec::new();
+            let mut anchors_complete = true;
+            let mut counts = (0usize, 0usize, 0usize, 0usize, 0usize);
+
+            for jcl in &jcl_files {
+                let path = combat_logs_dir.join(&jcl.file_name);
+                let Some(raid_entry) = match_raid_name(&jcl.raid_display_name, &raids) else {
+                    counts.4 += 1;
+                    continue;
+                };
+                let raid_bosses = &raid_entry.bosses;
+                // 结束锚失败与生产一致：禁用本轮 10 金补强。
+                match collect_type1_end_anchors_cached(&evidence, &path, &uid) {
+                    Some(ends) => attempt_ends.extend(ends),
+                    None => anchors_complete = false,
+                }
+                let Some(analysis) = analyze_jcl(&path, &jcl.boss_name, jcl.boss_id, raid_bosses)
+                else {
+                    counts.4 += 1;
+                    lines.push(format!(
+                        "  [解析失败] {} | {} | {}",
+                        jcl.file_name, jcl.raid_display_name, jcl.boss_name
+                    ));
+                    continue;
+                };
+                if analysis.is_kill {
+                    counts.0 += 1;
+                    continue;
+                }
+                // 伤害兜底（生产判定）。
+                if analyze_completion_candidate_cached(
+                    &evidence,
+                    &path,
+                    &jcl.boss_name,
+                    jcl.boss_id,
+                    raid_bosses,
+                    &uid,
+                    CompletionProof::ExactDamage,
+                )
+                .is_some()
+                {
+                    counts.1 += 1;
+                    damage_promoted.insert(jcl.file_name.clone());
+                    lines.push(format!(
+                        "  [伤害兜底→击杀] {} | {} | {} | 脱战={}",
+                        jcl.file_name,
+                        jcl.raid_display_name,
+                        jcl.boss_name,
+                        analysis.fight_end_ms
+                    ));
+                    continue;
+                }
+                // 伤害校验未过：登记奖励窗口候选，等 10 金归属后统一判定。
+                if analysis.fight_end_ms > 0 {
+                    candidates.insert(
+                        jcl.file_name.clone(),
+                        DamageCompletionCandidate {
+                            boss_name: jcl.boss_name.clone(),
+                            fight_end_ms: analysis.fight_end_ms,
+                            kill_sec: analysis.fight_end_ms / 1000,
+                            chest_seen: false,
+                        },
+                    );
+                }
+            }
+
+            let reward_times = if candidates.is_empty() {
+                Vec::new()
+            } else {
+                let values: Vec<DamageCompletionCandidate> =
+                    candidates.values().cloned().collect();
+                read_role_verified_completion_reward_times(&chatlog_metas, &uid, &values)
+            };
+            let gold_promoted = if candidates.is_empty() || !anchors_complete {
+                HashSet::new()
+            } else {
+                select_damage_reward_promotions(&candidates, &attempt_ends, &reward_times)
+            };
+            for file_name in &gold_promoted {
+                counts.2 += 1;
+                let candidate = &candidates[file_name];
+                lines.push(format!(
+                    "  [10金兜底→击杀] {} | {} | 脱战={} | 奖励时间={:?}",
+                    file_name,
+                    candidate.boss_name,
+                    candidate.fight_end_ms,
+                    reward_times
+                ));
+            }
+            counts.3 = jcl_files.len() - counts.0 - counts.1 - counts.2 - counts.4;
+            totals.0 += counts.0;
+            totals.1 += counts.1;
+            totals.2 += counts.2;
+            totals.3 += counts.3;
+            totals.4 += counts.4;
+
+            println!(
+                "[账号 {uid}] JCL {} 个 | 聊天库 {} 个 | 强证据击杀 {} | 伤害兜底 {} | 10金兜底 {} | 未确认 {} | 其他 {} | 锚完整={}",
+                jcl_files.len(),
+                chatlog_metas.len(),
+                counts.0,
+                counts.1,
+                counts.2,
+                counts.3,
+                counts.4,
+                anchors_complete
+            );
+            for line in lines {
+                println!("{line}");
+            }
+        }
+
+        println!(
+            "\n[汇总] 强证据击杀 {} | 伤害兜底 {} | 10金兜底 {} | 未确认(拉脱/证据不足) {} | 其他 {}",
+            totals.0, totals.1, totals.2, totals.3, totals.4
         );
     }
 }
