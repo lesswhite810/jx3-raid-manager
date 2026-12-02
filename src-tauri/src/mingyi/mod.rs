@@ -2,3 +2,4 @@
 pub mod active_detector;
 pub mod drop_scanner;
 pub mod equipment_library;
+pub mod role_snapshot;
