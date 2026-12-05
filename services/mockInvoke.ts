@@ -337,6 +337,10 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           }
           result = null;
           break;
+        // 浏览器预览没有系统代理概念，统一按直连处理
+        case 'get_system_proxy':
+          result = { enabled: false, server: null, autoConfigUrl: null };
+          break;
         // 跨角色设置同步（浏览器环境仅返回空数据，避免 UI 崩溃）
         case 'list_syncable_roles':
           result = [];

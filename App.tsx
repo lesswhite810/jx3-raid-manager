@@ -49,6 +49,9 @@ import { analyzeRoles } from './services/gameDirectoryScanner';
 import { checkLocalStorageData, migrateLocalStorageData } from './services/migration';
 import { updaterService } from './services/updater';
 import { getNextWeeklyRaidRefreshDelay, getWeeklyRaidDungeons, isWeeklyRaidDateCurrent } from './services/weeklyRaidApi';
+import type { WeeklyRaidFailure } from './services/weeklyRaidApi';
+import { isSameRaidList, readWeeklyRaidCache, saveWeeklyRaidCache } from './services/weeklyRaidCache';
+import { warn } from '@tauri-apps/plugin-log';
 import { toast } from './utils/toastManager';
 
 const ConfigManagerModal = lazy(async () => import('./components/ConfigManagerModal').then(module => ({ default: module.ConfigManagerModal })));
@@ -110,6 +113,15 @@ function App() {
   const [raids, setRaids] = useState<Raid[]>([]);
   const [weeklyRaidNames, setWeeklyRaidNames] = useState<string[]>([]);
   const [weeklyRaidStatus, setWeeklyRaidStatus] = useState<'loading' | 'success' | 'error'>('loading');
+  // 失败原因（面向排查的中文描述）：同时写应用日志与提示条，避免只看到一句笼统的失败
+  const [weeklyRaidErrorDetail, setWeeklyRaidErrorDetail] = useState<string | null>(null);
+  const weeklyRaidStatusRef = useRef<'loading' | 'success' | 'error'>('loading');
+  const weeklyRaidNamesRef = useRef<string[]>([]);
+  const reloadWeeklyRaidsRef = useRef<(() => void) | null>(null);
+  /** 手动重新获取本周团队秘境（接口偶发失败后不必重启应用） */
+  const reloadWeeklyRaids = useCallback(() => {
+    reloadWeeklyRaidsRef.current?.();
+  }, []);
   // 装备数据：与账号/记录等一起在启动时并行加载，避免子组件单独异步加载导致数字先显示 0 再跳变
   const [equipments, setEquipments] = useState<any[]>([]);
   const [config, setConfig] = useState<Config>(DEFAULT_CONFIG);
@@ -123,40 +135,124 @@ function App() {
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressPayload | null>(null);
 
   // 周常只在本次运行中展示，不写入固定收藏。
+  // 接口偶发失败时按 2s / 6s 退避重试，仍失败则保留提示并允许手动「重新获取」或切回窗口时重试，
+  // 避免一次网络抖动就让 CD 概览整周缺少本周团队秘境。
   useEffect(() => {
     let disposed = false;
     let sequence = 0;
     let refreshTimer: ReturnType<typeof setTimeout>;
+    let lastRetryAt = 0;
+
+    const setStatus = (next: 'loading' | 'success' | 'error') => {
+      weeklyRaidStatusRef.current = next;
+      setWeeklyRaidStatus(next);
+    };
+
+    // 名单与当前一致就不触发重渲染，避免后台刷新把整块 CD 概览重算一遍
+    const applyNames = (names: string[]) => {
+      if (isSameRaidList(weeklyRaidNamesRef.current, names)) return;
+      weeklyRaidNamesRef.current = names;
+      setWeeklyRaidNames(names);
+    };
+
+    // 只有「再试一次可能变好」的失败才重试：4xx（限流除外）与结构异常直接等下次时机
+    const shouldRetry = (failure: WeeklyRaidFailure): boolean => {
+      if (failure.reason === 'network' || failure.reason === 'api') return true;
+      if (failure.reason === 'http') return !failure.status || failure.status >= 500 || failure.status === 429;
+      return false;
+    };
+
     const loadWeeklyRaids = async () => {
       const request = ++sequence;
-      setWeeklyRaidNames([]);
-      setWeeklyRaidStatus('loading');
-      try {
-        const result = await getWeeklyRaidDungeons();
+      // 先用本周缓存占位：换周（周一 07:00）后缓存自动失效，同一周内即便接口不可用也能照常显示
+      const cachedRaids = await readWeeklyRaidCache();
+      if (disposed || request !== sequence) return;
+      if (cachedRaids) {
+        applyNames(cachedRaids);
+        setStatus('success');
+      } else {
+        applyNames([]);
+        setStatus('loading');
+      }
+      setWeeklyRaidErrorDetail(null);
+
+      const retryDelays = [2000, 6000];
+      let lastFailure: WeeklyRaidFailure | null = null;
+      for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+        if (attempt > 0) {
+          await new Promise(resolve => setTimeout(resolve, retryDelays[attempt - 1]));
+          if (disposed || request !== sequence) return;
+        }
+        const outcome = await getWeeklyRaidDungeons();
         if (disposed || request !== sequence) return;
-        if (!result || !isWeeklyRaidDateCurrent(result.date, new Date())) {
-          setWeeklyRaidStatus('error');
+        if (outcome.ok) {
+          if (!isWeeklyRaidDateCurrent(outcome.result.date, new Date())) {
+            // 接口数据还停在上周：短时间内重试没意义，等定时刷新或用户手动重试
+            lastFailure = { reason: 'stale', message: `接口日期 ${outcome.result.date} 不属于本周` };
+            break;
+          }
+          applyNames(outcome.result.raids);
+          setStatus('success');
+          setWeeklyRaidErrorDetail(null);
+          // 同一周内名单没变就不重写缓存；换周时缓存读取为空，即使名单相同也会写入新周标识
+          if (!cachedRaids || !isSameRaidList(cachedRaids, outcome.result.raids)) {
+            void saveWeeklyRaidCache(outcome.result.date, outcome.result.raids);
+          }
           return;
         }
-        setWeeklyRaidNames(result.raids);
-        setWeeklyRaidStatus('success');
-      } catch (error) {
-        if (disposed || request !== sequence) return;
-        console.warn('获取周常副本失败:', error);
-        setWeeklyRaidStatus('error');
+        lastFailure = outcome.failure;
+        if (!shouldRetry(outcome.failure)) break;
       }
+      if (disposed || request !== sequence) return;
+      if (lastFailure) {
+        const text = `获取本周团队秘境失败：${lastFailure.message}`;
+        console.warn(text);
+        if (isTauriRuntime()) {
+          void warn(text).catch(() => undefined);
+        }
+      }
+      if (cachedRaids) {
+        // 已有本周缓存时不打扰用户，继续用缓存名单，只留日志
+        return;
+      }
+      applyNames([]);
+      if (lastFailure) setWeeklyRaidErrorDetail(lastFailure.message);
+      setStatus('error');
     };
+
     const scheduleRefresh = () => {
       refreshTimer = setTimeout(() => {
         void loadWeeklyRaids();
         scheduleRefresh();
       }, getNextWeeklyRaidRefreshDelay());
     };
+
+    // 切回窗口时若还停留在失败状态，再补一次（60s 内不重复请求，避免反复切窗口刷接口）
+    const retryOnRefocus = () => {
+      if (weeklyRaidStatusRef.current !== 'error') return;
+      if (Date.now() - lastRetryAt < 60_000) return;
+      lastRetryAt = Date.now();
+      void loadWeeklyRaids();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') retryOnRefocus();
+    };
+
+    reloadWeeklyRaidsRef.current = () => {
+      lastRetryAt = Date.now();
+      void loadWeeklyRaids();
+    };
+
     void loadWeeklyRaids();
     scheduleRefresh();
+    window.addEventListener('focus', retryOnRefocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       disposed = true;
+      reloadWeeklyRaidsRef.current = null;
       clearTimeout(refreshTimer);
+      window.removeEventListener('focus', retryOnRefocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, []);
 
@@ -1006,6 +1102,8 @@ function App() {
                 raids={raids}
                 weeklyRaidNames={weeklyRaidNames}
                 weeklyRaidStatus={weeklyRaidStatus}
+                weeklyRaidErrorDetail={weeklyRaidErrorDetail}
+                onReloadWeeklyRaids={reloadWeeklyRaids}
                 setRaids={setRaids}
                 records={records}
                 setRecords={setRecords}

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Raid, Config } from '../types';
-import { Trash2, Shield, Power, Star } from 'lucide-react';
+import { Trash2, Shield, Power, Star, RefreshCw } from 'lucide-react';
 import { getRaidKey } from '../utils/raidUtils';
 import { toast } from '../utils/toastManager';
 import { TrialPlaceManager } from './TrialPlaceManager';
@@ -47,6 +47,10 @@ interface RaidManagerProps {
   onConfigChange?: (updater: (prev: Config) => Config) => void;
   weeklyRaidNames: string[];
   weeklyRaidStatus?: 'loading' | 'success' | 'error';
+  /** 本周名单获取失败的具体原因，展示在提示条下方，便于判断是网络还是接口问题 */
+  weeklyRaidErrorDetail?: string | null;
+  /** 重新获取本周团队秘境，失败后不用重启应用 */
+  onReloadWeeklyRaids?: () => void;
   /** 正在打但尚未出终局的试炼列表（来自自动轮询扫描） */
   trialInProgressList?: TrialInProgressWithAccount[];
 }
@@ -88,6 +92,8 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
   onConfigChange,
   weeklyRaidNames,
   weeklyRaidStatus = 'success',
+  weeklyRaidErrorDetail = null,
+  onReloadWeeklyRaids,
   trialInProgressList,
 }) => {
   // 当前页面：概览（含 CD 概览表与赛季副本卡片）/ 试炼之地 / 百战 / 单个副本详情由 selectedRaid 控制。
@@ -873,6 +879,8 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
               <RaidCollectionView
                 weeklyRaidGroups={weeklyRaidGroups}
                 weeklyRaidStatus={weeklyRaidStatus}
+                weeklyRaidErrorDetail={weeklyRaidErrorDetail}
+                onReloadWeeklyRaids={onReloadWeeklyRaids}
                 favoriteMergedRaids={favoriteMergedRaids}
                 favoriteRaids={favoriteRaids}
                 onToggleFavorite={toggleFavorite}
@@ -915,13 +923,29 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
             )
           )}
 
-          {selectedVersion === OVERVIEW_VIEW && weeklyRaidStatus !== 'success' && (
+          {/* 历史模式的提示由收藏界面自己给出，这里只负责当前模式的 CD 概览，避免同一句提示出现两次 */}
+          {selectedVersion === OVERVIEW_VIEW && !isHistoryMode && weeklyRaidStatus !== 'success' && (
             <div className="rounded-card border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-sm text-ds-warning-strong">
-              {weeklyRaidStatus === 'loading'
-                ? '正在获取本周团队秘境…'
-                : isHistoryMode
-                  ? '本周团队秘境获取失败，以下仅显示已收藏副本。'
-                  : '本周团队秘境获取失败，CD 概览仅包含已收藏副本。'}
+              <div className="flex items-start justify-between gap-3">
+                <span>
+                  {weeklyRaidStatus === 'loading'
+                    ? '正在获取本周团队秘境…'
+                    : '本周团队秘境获取失败，CD 概览仅包含已收藏副本。'}
+                </span>
+                {weeklyRaidStatus === 'error' && onReloadWeeklyRaids && (
+                  <button
+                    type="button"
+                    onClick={onReloadWeeklyRaids}
+                    className="shrink-0 flex items-center gap-1 rounded-tag border border-ds-warning-strong px-2 py-0.5 text-xs hover:bg-ds-warning-soft transition-colors"
+                  >
+                    <RefreshCw size={12} />
+                    重新获取
+                  </button>
+                )}
+              </div>
+              {weeklyRaidStatus === 'error' && weeklyRaidErrorDetail && (
+                <p className="mt-1 text-xs opacity-80 break-all">{weeklyRaidErrorDetail}</p>
+              )}
             </div>
           )}
 

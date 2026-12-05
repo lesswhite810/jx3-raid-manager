@@ -1,5 +1,5 @@
 import { db } from './db';
-import { fetch } from '@tauri-apps/plugin-http';
+import { fetchWithSystemProxy } from './httpFetch';
 import { Season } from '../types';
 import {
     getTrialEquipmentSource,
@@ -230,7 +230,7 @@ const fetchRemoteEquipmentPage = async (
         url.searchParams.append('per', String(per));
         appendConfiguredLevelBounds(url, options);
 
-        const response = await fetch(url.toString(), { method: 'GET' });
+        const response = await fetchWithSystemProxy(url.toString(), { method: 'GET' });
         if (!response.ok) {
             console.warn(`Failed to fetch ${equipType} page ${page}: ${response.status}`);
             return null;
@@ -437,7 +437,7 @@ export async function getEquipIconIds(queries: EquipIconQuery[]): Promise<Map<nu
                     url.searchParams.append('page', '1');
                     url.searchParams.append('per', String(ICON_QUERY_BATCH));
 
-                    const response = await fetch(url.toString(), { method: 'GET' });
+                    const response = await fetchWithSystemProxy(url.toString(), { method: 'GET' });
                     if (!response.ok) {
                         console.warn(`Failed to fetch ${equipType} icons: ${response.status}`);
                         return;
@@ -484,7 +484,7 @@ export async function getEnchantStoneInfo(id: number): Promise<JX3EnchantStone |
         url.searchParams.append('client', 'std');
         url.searchParams.append('page', '1');
         url.searchParams.append('per', '1');
-        const response = await fetch(url.toString(), { method: 'GET' });
+        const response = await fetchWithSystemProxy(url.toString(), { method: 'GET' });
         if (!response.ok) {
             console.warn(`Failed to fetch enchant stone ${id}: ${response.status}`);
             return null;
