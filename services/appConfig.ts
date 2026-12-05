@@ -60,4 +60,9 @@ export const appConfigService = {
   async setHideNonMaxLevelRolesEnabled(enabled: boolean): Promise<void> {
     await invoke('set_hide_non_max_level_roles_enabled', { enabled });
   },
+
+  /** 清除「数据库已从快照恢复」的一次性提示 */
+  async clearDbRecoveryNotice(): Promise<void> {
+    await invoke('clear_db_recovery_notice');
+  },
 };

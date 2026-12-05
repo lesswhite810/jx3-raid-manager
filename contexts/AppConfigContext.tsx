@@ -6,6 +6,10 @@ import { toast } from '../utils/toastManager';
 interface AppConfigContextType {
   appConfig: AppConfig | null;
   isLoading: boolean;
+  /** 配置读取失败的中文提示；为 null 表示读取正常 */
+  configLoadError: string | null;
+  /** 重新读取应用配置（读取失败后重试） */
+  reloadConfig: () => Promise<void>;
   /** 设置游戏目录：写入 app_config 表（唯一存储源，不再同步到 config_json） */
   updateGameDirectory: (path: string) => Promise<void>;
   /** 标记引导流程完成 */
@@ -46,41 +50,37 @@ const DEFAULT_APP_CONFIG: AppConfig = {
 export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [appConfig, setAppConfig] = useState<AppConfig | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [configLoadError, setConfigLoadError] = useState<string | null>(null);
+
+  const loadConfig = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const config = await appConfigService.get();
+      // 新增字段在旧的本地配置中可能缺失，保持截图识别默认关闭、关闭行为默认每次询问。
+      setAppConfig({
+        ...DEFAULT_APP_CONFIG,
+        ...config,
+        trialScreenshotRecognitionEnabled: config.trialScreenshotRecognitionEnabled ?? false,
+        closeBehavior: config.closeBehavior ?? 'ask',
+        raidViewMode: config.raidViewMode ?? 'current',
+        showWeeklyRaids: config.showWeeklyRaids ?? true,
+        hideNonMaxLevelRoles: config.hideNonMaxLevelRoles ?? false,
+      });
+      setConfigLoadError(null);
+    } catch (error) {
+      console.error('[AppConfig] 加载应用配置失败:', error);
+      // 读取失败不能回落到默认配置：默认配置等同于「全新用户」，
+      // 会让老用户被误带到引导页，甚至在重新配置时覆盖原有游戏目录。
+      // 这里保留 appConfig 为 null，由界面展示可重试的错误提示。
+      setConfigLoadError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    const loadConfig = async () => {
-      try {
-        const config = await appConfigService.get();
-        if (!cancelled) {
-          // 新增字段在旧的本地配置中可能缺失，保持截图识别默认关闭、关闭行为默认每次询问。
-          setAppConfig({
-            ...DEFAULT_APP_CONFIG,
-            ...config,
-            trialScreenshotRecognitionEnabled: config.trialScreenshotRecognitionEnabled ?? false,
-            closeBehavior: config.closeBehavior ?? 'ask',
-            raidViewMode: config.raidViewMode ?? 'current',
-            showWeeklyRaids: config.showWeeklyRaids ?? true,
-            hideNonMaxLevelRoles: config.hideNonMaxLevelRoles ?? false,
-          });
-        }
-      } catch (error) {
-        console.error('[AppConfig] 加载应用配置失败:', error);
-        if (!cancelled) {
-          // 加载失败时使用默认配置，避免阻塞应用启动
-          setAppConfig(DEFAULT_APP_CONFIG);
-        }
-      } finally {
-        if (!cancelled) {
-          setIsLoading(false);
-        }
-      }
-    };
-    loadConfig();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    void loadConfig();
+  }, [loadConfig]);
 
   const updateGameDirectory = useCallback(async (path: string) => {
     try {
@@ -203,6 +203,8 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       value={{
         appConfig,
         isLoading,
+        configLoadError,
+        reloadConfig: loadConfig,
         updateGameDirectory,
         markSetupCompleted,
         resetAll,

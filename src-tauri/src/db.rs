@@ -805,12 +805,199 @@ fn apply_connection_pragmas(conn: &Connection) {
     .ok();
 }
 
+/// 启动自检结果：可能出现「连接被替换」（从快照恢复后需要重新打开连接）
+struct DatabaseHealthOutcome {
+    conn: Connection,
+    /// 需要提示用户的恢复说明；None 表示自检正常
+    recovery_notice: Option<String>,
+}
+
+/// 启动自检：断电、异常关机、磁盘错误都可能让数据库留下损坏页，或被清成 0 字节。
+///
+/// 同一版本的正常启动不会走升级校验，损坏会以「读取配置失败」「表不存在」的形式暴露，
+/// 用户侧看到的是引导页或空数据，很容易误以为数据被清空。
+/// 这里显式做 `quick_check`，异常时优先用升级前快照（`<db>.pre-v*.bak`）覆盖回去，
+/// 损坏文件保留为 `<db>.corrupt-<时间戳>` 便于事后排查。
+fn ensure_database_healthy(
+    conn: Connection,
+    db_path: &Path,
+) -> Result<DatabaseHealthOutcome, String> {
+    let file_size = fs::metadata(db_path).map(|meta| meta.len()).unwrap_or(0);
+    let damaged_reason = if file_size == 0 {
+        Some("数据库文件为空".to_string())
+    } else {
+        let quick_check: String = conn
+            .query_row("PRAGMA quick_check", [], |row| row.get(0))
+            .unwrap_or_else(|error| format!("检查失败: {error}"));
+        if quick_check.eq_ignore_ascii_case("ok") {
+            None
+        } else {
+            Some(format!("完整性检查未通过: {quick_check}"))
+        }
+    };
+
+    let Some(reason) = damaged_reason else {
+        return Ok(DatabaseHealthOutcome {
+            conn,
+            recovery_notice: None,
+        });
+    };
+
+    log::error!(
+        "[INIT] 数据库自检异常（{}），尝试从升级前快照恢复: {:?}",
+        reason,
+        db_path
+    );
+    drop(conn);
+
+    let notice = match restore_from_pre_upgrade_backup(db_path) {
+        Ok(Some(backup_path)) => {
+            let backup_name = backup_path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default();
+            log::warn!("[INIT] 已从快照恢复数据库: {:?}", backup_path);
+            format!("检测到数据库异常（{reason}），已自动从快照 {backup_name} 恢复，最近未备份的记录可能缺失")
+        }
+        Ok(None) => {
+            log::error!("[INIT] 数据库自检异常且未找到可用快照，继续使用现有文件启动");
+            format!("检测到数据库异常（{reason}），且未找到可自动恢复的快照，最近数据可能缺失")
+        }
+        Err(error) => {
+            log::error!("[INIT] 从快照恢复数据库失败: {}", error);
+            format!("检测到数据库异常（{reason}），自动恢复失败：{error}")
+        }
+    };
+
+    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    apply_persistent_pragmas(&conn);
+    apply_connection_pragmas(&conn);
+
+    Ok(DatabaseHealthOutcome {
+        conn,
+        recovery_notice: Some(notice),
+    })
+}
+
+/// 枚举数据库同目录下由升级流程生成的快照，按版本号从新到旧排列。
+///
+/// 快照命名来自 `backup_before_upgrade`：`jx3-raid-manager.db.pre-v19.bak`。
+fn list_pre_upgrade_backups(db_path: &Path) -> Vec<PathBuf> {
+    let Some(dir) = db_path.parent() else {
+        return Vec::new();
+    };
+    let Some(file_name) = db_path.file_name() else {
+        return Vec::new();
+    };
+    let prefix = format!("{}.pre-v", file_name.to_string_lossy());
+
+    let mut candidates: Vec<(i32, PathBuf)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let candidate = entry.path();
+            let name = candidate.file_name()?.to_string_lossy().to_string();
+            let version = name
+                .strip_prefix(&prefix)?
+                .strip_suffix(".bak")?
+                .parse::<i32>()
+                .ok()?;
+            Some((version, candidate))
+        })
+        .collect();
+
+    candidates.sort_by(|left, right| right.0.cmp(&left.0));
+    candidates.into_iter().map(|(_, path)| path).collect()
+}
+
+/// 快照是否可用（能打开且通过 `quick_check`）
+fn is_pre_upgrade_backup_usable(backup_path: &Path) -> bool {
+    let Ok(probe) = Connection::open(backup_path) else {
+        return false;
+    };
+    let quick_check: String = probe
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .unwrap_or_else(|error| format!("检查失败: {error}"));
+    quick_check.eq_ignore_ascii_case("ok")
+}
+
+/// 用最新的可用快照替换损坏的数据库文件。
+///
+/// 返回 `Ok(Some(快照路径))` 表示恢复成功，`Ok(None)` 表示没有快照，
+/// `Err` 表示有快照但全部不可用或替换过程失败。
+fn restore_from_pre_upgrade_backup(db_path: &Path) -> Result<Option<PathBuf>, String> {
+    let candidates = list_pre_upgrade_backups(db_path);
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+
+    // 快照本身也要通过自检，避免用另一份坏文件覆盖现场；
+    // 从新到旧逐个尝试，最新的坏了就退到上一份。
+    let Some(backup_path) = candidates
+        .iter()
+        .find(|candidate| is_pre_upgrade_backup_usable(candidate))
+    else {
+        return Err("所有升级前快照均未通过完整性检查".to_string());
+    };
+    let backup_path = backup_path.clone();
+
+    // 损坏文件不直接删除：留在原目录便于用户反馈时定位问题
+    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
+    let corrupt_path = db_path.with_extension(format!("db.corrupt-{stamp}"));
+    if db_path.exists() {
+        fs::rename(db_path, &corrupt_path).map_err(|e| format!("保留损坏数据库失败: {e}"))?;
+    }
+
+    // 损坏库遗留的 WAL / SHM 必须一并移除，否则恢复后的主库会再次回放旧日志
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = db_path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let sidecar = PathBuf::from(sidecar);
+        if sidecar.exists() {
+            let _ = fs::remove_file(&sidecar);
+        }
+    }
+
+    fs::copy(&backup_path, db_path).map_err(|e| format!("复制快照失败: {e}"))?;
+    log::info!(
+        "[INIT] 损坏数据库已保留为 {:?}，快照已恢复为 {:?}",
+        corrupt_path,
+        db_path
+    );
+
+    Ok(Some(backup_path))
+}
+
+/// 写入「数据库已自动恢复」提示，由前端读取后提示用户并清除
+fn write_db_recovery_notice(conn: &Connection, message: &str) {
+    let now = chrono::Local::now().to_rfc3339();
+    if let Err(error) = conn.execute(
+        "INSERT INTO app_config (key, value, updated_at) VALUES ('db_recovery_notice', ?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![message, &now],
+    ) {
+        log::warn!("[INIT] 写入数据库恢复提示失败: {}", error);
+    }
+}
+
 /// 初始化数据库（单例模式，只初始化一次）
 ///
 /// 安装与升级路径完全分离：
 /// - 安装路径：数据库不存在时，直接创建最新版本的完整结构
 /// - 升级路径：数据库存在但版本较低时，自动识别版本并按序执行增量迁移
+///
+/// 初始化失败必须写日志：前端只把错误显示给用户，日志里留不下痕迹会导致
+/// 断电、磁盘异常这类现场无法回溯。
 pub fn init_db() -> Result<Connection, String> {
+    let result = init_db_inner();
+    if let Err(error) = &result {
+        log::error!("[INIT] 数据库初始化失败: {}", error);
+    }
+    result
+}
+
+fn init_db_inner() -> Result<Connection, String> {
     let mut initialized = DB_INITIALIZED.lock().map_err(|e| e.to_string())?;
 
     if *initialized {
@@ -853,6 +1040,18 @@ pub fn init_db() -> Result<Connection, String> {
     apply_persistent_pragmas(&conn);
     apply_connection_pragmas(&conn);
 
+    // 启动自检：同一版本启动时不会走升级校验，断电/异常关机留下的损坏页
+    // 会以「读配置失败」「表不存在」的形式暴露，用户侧看到的是引导页或空数据。
+    // 仅在文件原本存在时自检：文件缺失走全新安装，避免把旧快照套到新库上。
+    let DatabaseHealthOutcome { conn, recovery_notice } = if db_exists {
+        ensure_database_healthy(conn, &path)?
+    } else {
+        DatabaseHealthOutcome {
+            conn,
+            recovery_notice: None,
+        }
+    };
+
     ensure_version_tables(&conn)?;
 
     let current_version = get_schema_version(&conn)?;
@@ -882,6 +1081,11 @@ pub fn init_db() -> Result<Connection, String> {
 
     // 补救：确保 V14 的表结构变更已应用（开发期可能 schema_versions 标记为 V14 但表结构未更新）
     run_post_init_repairs(&conn)?;
+
+    // app_config 表由 run_post_init_repairs 保证存在，恢复提示写入放在最后
+    if let Some(notice) = recovery_notice.as_deref() {
+        write_db_recovery_notice(&conn, notice);
+    }
 
     *initialized = true;
     log::info!(
@@ -7458,6 +7662,52 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.path).ok();
         }
+    }
+
+    #[test]
+    fn restores_database_from_latest_usable_pre_upgrade_backup() {
+        let temp = TestTempDir::new();
+        let db_path = temp.path().join("jx3-raid-manager.db");
+
+        {
+            let conn = init_db_with_path(&db_path).expect("初始化测试库");
+            conn.execute(
+                "INSERT INTO app_config (key, value, updated_at) VALUES ('game_directory', 'E:\\Game', 'test')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [],
+            )
+            .expect("写入配置");
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .expect("落盘 WAL");
+        }
+
+        let good_backup = db_path.with_extension("db.pre-v19.bak");
+        fs::copy(&db_path, &good_backup).expect("生成 v19 快照");
+        // 版本号更高的坏快照：必须跳过并退回到 v19
+        fs::write(db_path.with_extension("db.pre-v20.bak"), b"broken").expect("写入坏快照");
+
+        // 模拟断电后主库损坏被清空
+        fs::write(&db_path, b"").expect("清空主库");
+
+        let restored = restore_from_pre_upgrade_backup(&db_path).expect("恢复流程不应报错");
+        assert_eq!(restored.as_deref(), Some(good_backup.as_path()));
+
+        let conn = Connection::open(&db_path).expect("打开恢复后的库");
+        let game_directory: String = conn
+            .query_row(
+                "SELECT value FROM app_config WHERE key = 'game_directory'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("配置应随快照恢复");
+        assert_eq!(game_directory, "E:\\Game");
+
+        // 损坏库保留为证据，便于事后排查
+        let has_corrupt_copy = fs::read_dir(temp.path())
+            .expect("列出临时目录")
+            .filter_map(|entry| entry.ok())
+            .any(|entry| entry.file_name().to_string_lossy().contains(".db.corrupt-"));
+        assert!(has_corrupt_copy, "损坏库应保留为 .db.corrupt-* 文件");
     }
 
     #[test]

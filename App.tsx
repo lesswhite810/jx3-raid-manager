@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
-import { LayoutDashboard, Users, Download, Shield, Settings } from 'lucide-react';
+import { LayoutDashboard, Users, Download, Shield, Settings, AlertTriangle, RefreshCw } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useAppConfig } from './contexts/AppConfigContext';
@@ -43,6 +43,7 @@ import { injectDefaultBossesForRaids } from './data/raidBosses';
 import { sortAccounts, preserveRoleOrder } from './utils/accountUtils';
 import { focusPageSearchInput, isPageFindShortcut } from './utils/pageSearchUtils';
 import { db } from './services/db';
+import { appConfigService } from './services/appConfig';
 import { isTauriRuntime, invokeCommand } from './services/invoke';
 import { analyzeRoles } from './services/gameDirectoryScanner';
 import { checkLocalStorageData, migrateLocalStorageData } from './services/migration';
@@ -77,7 +78,19 @@ function App() {
   const [isCloseConfirmSubmitting, setIsCloseConfirmSubmitting] = useState(false);
 
   // 应用配置（引导流程与活跃检测依赖）
-  const { appConfig, isLoading: appConfigLoading, setCloseBehavior } = useAppConfig();
+  const { appConfig, isLoading: appConfigLoading, configLoadError, reloadConfig, setCloseBehavior } = useAppConfig();
+
+  // 启动自检把数据库从快照恢复时提示一次：提示后清除标记，避免每次启动重复打扰
+  const dbRecoveryNoticeShownRef = useRef(false);
+  useEffect(() => {
+    const notice = appConfig?.dbRecoveryNotice;
+    if (!notice || dbRecoveryNoticeShownRef.current) return;
+    dbRecoveryNoticeShownRef.current = true;
+    toast.warning(notice, 10000);
+    void appConfigService.clearDbRecoveryNotice().catch(error => {
+      console.error('清除数据库恢复提示失败:', error);
+    });
+  }, [appConfig?.dbRecoveryNotice]);
 
   // 用于跟踪是否是初始加载，避免首次加载数据时触发保存
   const initialSaveSkipped = useRef({
@@ -584,7 +597,29 @@ function App() {
     });
   }, [isInitialized, handleCheckForUpdates]);
 
-  // 启动后自动刷新已导入角色装分（可在配置页关闭）
+  // 启动后自动刷新已导入角色装分（可在配置页关闭）；窗口从游戏切回时同样刷新
+  const lastEquipRefreshAtRef = useRef(0);
+  const runEquipScoreRefresh = useCallback(async () => {
+    if (!appConfig?.gameDirectory) return;
+    try {
+      console.log('[刷新角色数据] 开始刷新已导入角色装分...');
+      const result = await analyzeRoles(appConfig.gameDirectory);
+      if (result.success) {
+        if (result.updatedRoles > 0) {
+          console.log(`[刷新角色数据] 已更新 ${result.updatedRoles} 个角色装分，重新加载账号数据`);
+          await reloadAccounts();
+          toast.success(`已自动刷新 ${result.updatedRoles} 个角色的装分`);
+        } else {
+          console.log('[刷新角色数据] 没有需要更新的角色装分');
+        }
+      } else {
+        console.warn('[刷新角色数据] 刷新失败:', result.error);
+      }
+    } catch (error) {
+      console.error('[刷新角色数据] 异常:', error);
+    }
+  }, [appConfig, reloadAccounts]);
+
   useEffect(() => {
     if (equipRefreshStartedRef.current) return;
     if (!isInitialized) return;
@@ -592,27 +627,34 @@ function App() {
     if (!appConfig.autoRefreshEquipScore) return;
 
     equipRefreshStartedRef.current = true;
-    const runRefresh = async () => {
-      try {
-        console.log('[启动刷新装分] 开始刷新已导入角色装分...');
-        const result = await analyzeRoles(appConfig.gameDirectory!);
-        if (result.success) {
-          if (result.updatedRoles > 0) {
-            console.log(`[启动刷新装分] 已更新 ${result.updatedRoles} 个角色装分，重新加载账号数据`);
-            await reloadAccounts();
-            toast.success(`已自动刷新 ${result.updatedRoles} 个角色的装分`);
-          } else {
-            console.log('[启动刷新装分] 没有需要更新的角色装分');
-          }
-        } else {
-          console.warn('[启动刷新装分] 刷新失败:', result.error);
-        }
-      } catch (error) {
-        console.error('[启动刷新装分] 异常:', error);
-      }
+    lastEquipRefreshAtRef.current = Date.now();
+    runEquipScoreRefresh();
+  }, [isInitialized, appConfig, runEquipScoreRefresh]);
+
+  // 窗口重新聚焦 / 从托盘恢复时重新执行角色数据同步：角色装分、等级都在登录游戏时更新，
+  // 与侠行周列同理，切回软件后应显示最新数值；12 小时节流，避免频繁切窗口反复扫盘
+  useEffect(() => {
+    if (!isInitialized) return;
+    if (!appConfig?.setupCompleted || !appConfig?.gameDirectory) return;
+    if (!appConfig.autoRefreshEquipScore) return;
+
+    const EQUIP_REFRESH_MIN_INTERVAL = 12 * 60 * 60 * 1000;
+    const tryRefreshOnRefocus = () => {
+      if (Date.now() - lastEquipRefreshAtRef.current < EQUIP_REFRESH_MIN_INTERVAL) return;
+      lastEquipRefreshAtRef.current = Date.now();
+      runEquipScoreRefresh();
     };
-    runRefresh();
-  }, [isInitialized, appConfig, reloadAccounts]);
+    const handleRefocus = () => tryRefreshOnRefocus();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') handleRefocus();
+    };
+    window.addEventListener('focus', handleRefocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', handleRefocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isInitialized, appConfig, runEquipScoreRefresh]);
 
   useEffect(() => {
     if (!isInitialized) return;
@@ -815,9 +857,42 @@ function App() {
     );
   }
 
+  // 配置读取失败：不能当成「首次使用」而进入引导页，否则老用户会被要求重新配置，
+  // 甚至覆盖原有游戏目录。这里展示可重试的错误提示，并明确说明数据没有丢失。
+  if (!appConfig) {
+    return (
+      <div className="min-h-screen bg-base flex items-center justify-center p-4">
+        <div className="w-full max-w-lg bg-surface border border-base rounded-xl p-6 space-y-4">
+          <div className="flex items-center gap-2 text-ds-warning-strong">
+            <AlertTriangle size={18} />
+            <h2 className="text-base font-semibold">读取应用配置失败</h2>
+          </div>
+          <p className="text-sm text-main">
+            你的数据没有丢失，通常是数据库文件被占用、磁盘读写异常或上次异常关机导致。请点击下方按钮重试；如果持续失败，请确认数据目录没有被其他程序占用、磁盘空间正常。
+          </p>
+          {configLoadError && (
+            <p className="text-xs text-muted break-all bg-base border border-base rounded-lg px-3 py-2">
+              {configLoadError}
+            </p>
+          )}
+          <button
+            onClick={() => {
+              void reloadConfig();
+            }}
+            className="px-4 py-2 text-sm bg-primary text-primary-text rounded-lg hover:bg-primary-hover transition-colors flex items-center gap-1"
+          >
+            <RefreshCw size={14} />
+            重新读取配置
+          </button>
+        </div>
+        {closeConfirmDialog}
+      </div>
+    );
+  }
+
   // 引导未完成：显示 SetupGuide
   // 注意：仅当 setupCompleted=false 或 gameDirectory 为空时显示
-  if (appConfig && (!appConfig.setupCompleted || !appConfig.gameDirectory)) {
+  if (!appConfig.setupCompleted || !appConfig.gameDirectory) {
     return (
       <>
         <SetupGuide />

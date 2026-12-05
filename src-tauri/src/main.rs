@@ -327,6 +327,7 @@ fn main() {
             app_config::set_hide_non_max_level_roles_enabled,
             app_config::get_theme,
             app_config::set_theme,
+            app_config::clear_db_recovery_notice,
             // JX3 进程检测（C 阶段）
             jx3_process::get_jx3_runtime_status,
             // 活跃检测（C 阶段）
