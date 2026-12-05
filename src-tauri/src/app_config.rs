@@ -89,6 +89,8 @@ pub struct AppConfig {
     pub show_weekly_raids: bool,
     /// 是否自动隐藏非满级角色，旧配置默认关闭。
     pub hide_non_max_level_roles: bool,
+    /// 数据库自检异常并从快照恢复时的一次性提示，前端展示后清除。
+    pub db_recovery_notice: Option<String>,
 }
 
 const KEY_GAME_DIRECTORY: &str = "game_directory";
@@ -101,6 +103,7 @@ const KEY_CLOSE_BEHAVIOR: &str = "close_behavior";
 const KEY_RAID_VIEW_MODE: &str = "raid_view_mode";
 const KEY_SHOW_WEEKLY_RAIDS: &str = "show_weekly_raids";
 const KEY_HIDE_NON_MAX_LEVEL_ROLES: &str = "hide_non_max_level_roles";
+const KEY_DB_RECOVERY_NOTICE: &str = "db_recovery_notice";
 const KEY_THEME: &str = "theme";
 
 // 两个开关可能由前端并发切换。将“写入 -> 读取组合状态 -> 发布给采集线程”串行化，
@@ -171,6 +174,7 @@ fn read_app_config(conn: &rusqlite::Connection) -> Result<AppConfig, String> {
     let hide_non_max_level_roles = read_value(conn, KEY_HIDE_NON_MAX_LEVEL_ROLES)?
         .unwrap_or_default()
         .eq_ignore_ascii_case("true");
+    let db_recovery_notice = non_empty(read_value(conn, KEY_DB_RECOVERY_NOTICE)?);
 
     Ok(AppConfig {
         game_directory,
@@ -183,6 +187,7 @@ fn read_app_config(conn: &rusqlite::Connection) -> Result<AppConfig, String> {
         raid_view_mode,
         show_weekly_raids,
         hide_non_max_level_roles,
+        db_recovery_notice,
     })
 }
 
@@ -268,6 +273,15 @@ pub fn reset_setup() -> Result<(), String> {
     refresh_trial_screenshot_capture(&conn)?;
     log::info!("[AppConfig] 应用配置已重置，将回到引导界面");
     Ok(())
+}
+
+/// 清除「数据库已从快照恢复」提示（Tauri 命令）
+///
+/// 该提示由启动自检写入，属于一次性提醒：前端展示后立即清除，避免每次启动重复打扰。
+#[tauri::command]
+pub fn clear_db_recovery_notice() -> Result<(), String> {
+    let conn = db::init_db()?;
+    upsert_value(&conn, KEY_DB_RECOVERY_NOTICE, "")
 }
 
 /// 设置自动扫描开关（Tauri 命令）

@@ -535,4 +535,6 @@ export interface AppConfig {
   showWeeklyRaids: boolean;
   /** 副本管理界面隐藏未达到当前版本等级上限的角色（开关关闭或等级未知时不过滤），默认关闭。 */
   hideNonMaxLevelRoles: boolean;
+  /** 启动自检发现数据库异常并从快照恢复时的一次性提示，前端展示后清除。 */
+  dbRecoveryNotice?: string | null;
 }

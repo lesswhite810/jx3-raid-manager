@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { FolderOpen, Search, Check, Loader2, ChevronRight, Shield, Download } from 'lucide-react';
+import { FolderOpen, Search, Check, Loader2, ChevronRight, Shield, Download, AlertTriangle } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useAppConfig } from '../contexts/AppConfigContext';
 import { scanJx3Clients, Jx3ClientInfo } from '../services/gameDirectoryScanner';
@@ -27,6 +27,29 @@ export const SetupGuide: React.FC = () => {
 
   const [isImportRolesModalOpen, setIsImportRolesModalOpen] = useState(false);
   const [completing, setCompleting] = useState(false);
+  // 库里已有账号数据时，引导页应表现为「重新指定游戏目录」，
+  // 避免异常关机后的老用户误以为数据被清空、被重新当成首次使用
+  const [existingData, setExistingData] = useState<{ accounts: number; roles: number } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const detectExistingData = async () => {
+      try {
+        const accounts = await db.getAccounts();
+        if (cancelled || accounts.length === 0) {
+          return;
+        }
+        const roles = accounts.reduce((total, account) => total + (account.roles?.length ?? 0), 0);
+        setExistingData({ accounts: accounts.length, roles });
+      } catch (error) {
+        console.error('检测历史数据失败:', error);
+      }
+    };
+    void detectExistingData();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 初始化时使用 appConfig 中的目录
   useEffect(() => {
@@ -117,21 +140,20 @@ export const SetupGuide: React.FC = () => {
 
   // 打开导入本地角色弹窗（与账号管理一致）
   const handleScanRoles = useCallback(async () => {
-    const dir = appConfig?.gameDirectory ?? gameDirectory;
-    if (!dir) {
-      toast.warning('请先设置游戏目录');
+    if (pathValidation !== 'valid' || !gameDirectory.trim()) {
+      toast.warning('请先设置有效的游戏目录');
       return;
     }
-    // 确保 app_config 已写入最新的目录
-    if (appConfig?.gameDirectory !== dir) {
+    // 未点过「保存游戏目录」时，直接用输入框里的最新目录落库，避免用户被卡在必须手动保存这一步
+    if (appConfig?.gameDirectory !== gameDirectory) {
       try {
-        await updateGameDirectory(dir);
+        await updateGameDirectory(gameDirectory);
       } catch {
         return;
       }
     }
     setIsImportRolesModalOpen(true);
-  }, [appConfig, gameDirectory, updateGameDirectory]);
+  }, [appConfig, gameDirectory, pathValidation, updateGameDirectory]);
 
   // 导入完成后回调：统计账号与角色总数用于展示
   const handleImportedRoles = useCallback(async () => {
@@ -154,8 +176,16 @@ export const SetupGuide: React.FC = () => {
   }, []);
 
   const handleComplete = useCallback(async () => {
+    if (pathValidation !== 'valid' || !gameDirectory.trim()) {
+      toast.warning('请先设置有效的游戏目录');
+      return;
+    }
     setCompleting(true);
     try {
+      // 用户可能没点「保存游戏目录」，进入应用前先落库，避免下次启动又回到引导页
+      if (appConfig?.gameDirectory !== gameDirectory) {
+        await updateGameDirectory(gameDirectory);
+      }
       await markSetupCompleted();
       // App.tsx 会监听 appConfig.setupCompleted 变化，自动切换主界面
     } catch (error) {
@@ -163,11 +193,13 @@ export const SetupGuide: React.FC = () => {
     } finally {
       setCompleting(false);
     }
-  }, [markSetupCompleted]);
+  }, [appConfig, gameDirectory, markSetupCompleted, pathValidation, updateGameDirectory]);
 
   const directorySaved = (appConfig?.gameDirectory ?? '') === gameDirectory && pathValidation === 'valid';
-  // 导入角色是可选步骤：只要游戏目录已保存即可完成引导
-  const canComplete = directorySaved;
+  // 目录校验通过即可继续：未保存时点后续按钮会自动落库，不强制先点「保存游戏目录」
+  const canContinue = pathValidation === 'valid';
+  // 导入角色是可选步骤：只要游戏目录校验通过即可完成引导
+  const canComplete = canContinue;
 
   return (
     <div className="min-h-screen bg-base flex items-center justify-center p-4">
@@ -178,9 +210,23 @@ export const SetupGuide: React.FC = () => {
             <div className="w-10 h-10 bg-primary rounded-lg flex items-center justify-center text-primary-foreground font-bold text-lg">
               剑
             </div>
-            <h1 className="text-2xl font-bold text-main">欢迎使用副本管家</h1>
+            <h1 className="text-2xl font-bold text-main">
+              {existingData ? '重新指定游戏目录' : '欢迎使用副本管家'}
+            </h1>
           </div>
-          <p className="text-sm text-muted">请按以下步骤完成初始配置，配置完成后可随时在"配置"页面修改。</p>
+          <p className="text-sm text-muted">
+            {existingData
+              ? '检测到本机已有数据，只需重新指定游戏目录即可继续使用，原有记录不会丢失。'
+              : '请按以下步骤完成初始配置，配置完成后可随时在"配置"页面修改。'}
+          </p>
+          {existingData && (
+            <div className="mt-4 flex items-start gap-2 px-3 py-2 rounded-lg bg-ds-warning-soft text-xs text-ds-warning-strong">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+              <span>
+                已检测到 {existingData.accounts} 个账号、{existingData.roles} 个角色及此前的收益记录，本次无需重新导入角色，只把游戏目录指回原来安装位置即可。
+              </span>
+            </div>
+          )}
         </div>
 
         {/* 步骤区 */}
@@ -275,13 +321,13 @@ export const SetupGuide: React.FC = () => {
           {/* 步骤 2：导入本地角色（可选） */}
           <section>
             <div className="flex items-center gap-2 mb-3">
-              <StepBadge number={2} active={directorySaved && scanStatus.state !== 'success'} done={scanStatus.state === 'success'} />
+              <StepBadge number={2} active={canContinue && scanStatus.state !== 'success'} done={scanStatus.state === 'success'} />
               <h2 className="text-base font-semibold text-main">导入本地角色 <span className="text-xs font-normal text-muted">（可选）</span></h2>
             </div>
             <div className="space-y-2">
               <button
                 onClick={handleScanRoles}
-                disabled={!directorySaved}
+                disabled={!canContinue}
                 className="px-4 py-2 text-sm bg-primary text-primary-text rounded-lg hover:bg-primary-hover transition-colors flex items-center gap-1 disabled:opacity-50"
               >
                 <Download size={14} />
@@ -318,7 +364,7 @@ export const SetupGuide: React.FC = () => {
               进入应用
             </button>
             {!canComplete && (
-              <p className="text-xs text-muted mt-2">请先保存游戏目录</p>
+              <p className="text-xs text-muted mt-2">请先设置有效的游戏目录</p>
             )}
             <p className="text-xs text-muted mt-3">
               数据默认存储在应用安装目录下，后续可在"配置 → 路径设置"中修改数据存储位置。
@@ -337,7 +383,7 @@ export const SetupGuide: React.FC = () => {
       <ImportRolesModal
         isOpen={isImportRolesModalOpen}
         onClose={() => setIsImportRolesModalOpen(false)}
-        gameDirectory={appConfig?.gameDirectory ?? gameDirectory}
+        gameDirectory={gameDirectory || (appConfig?.gameDirectory ?? '')}
         onImported={handleImportedRoles}
       />
     </div>

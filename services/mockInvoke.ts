@@ -85,6 +85,7 @@ const MOCK_APP_CONFIG: AppConfig = {
   raidViewMode: 'current',
   showWeeklyRaids: true,
   hideNonMaxLevelRoles: false,
+  dbRecoveryNotice: null,
 };
 
 export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -303,6 +304,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         case 'reset_setup':
         case 'set_auto_scan_enabled':
         case 'set_auto_refresh_equip_score_enabled':
+        case 'clear_db_recovery_notice':
           result = null;
           break;
         case 'set_trial_screenshot_recognition_enabled':
