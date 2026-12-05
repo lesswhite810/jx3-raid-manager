@@ -14,6 +14,7 @@ mod jx3_process;
 mod kungfu_data;
 mod mingyi;
 mod runtime_mode;
+mod system_proxy;
 mod trial_capture;
 mod updater;
 
@@ -261,6 +262,7 @@ fn main() {
             desktop::minimize_main_window,
             desktop::hide_main_window,
             desktop::quit_app,
+            system_proxy::get_system_proxy,
             gkp_parser::parse_binary_gkp,
             game_directory::scan_game_directory,
             game_directory::auto_parse_game_directory,

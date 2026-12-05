@@ -80,6 +80,33 @@ describe('RaidCollectionView（历史模式收藏界面）', () => {
     expect(markup).toContain('本周团队秘境获取失败，以下仅显示已收藏副本。');
   });
 
+  it('获取失败时展示失败原因并提供重新获取按钮', () => {
+    const markup = renderToStaticMarkup(
+      <RaidCollectionView
+        weeklyRaidGroups={[]}
+        weeklyRaidStatus="error"
+        weeklyRaidErrorDetail="网络请求异常：offline"
+        onReloadWeeklyRaids={noop}
+        favoriteMergedRaids={[FAVORITE_RAID]}
+        favoriteRaids={new Set<string>(['阆风悬城'])}
+        onToggleFavorite={noop}
+        onToggleRaidStatus={noop}
+        onToggleRaidDifficultyStatus={noop}
+        onSelectRaid={noop}
+        setRaids={noop}
+      />,
+    );
+
+    expect(markup).toContain('重新获取');
+    expect(markup).toContain('网络请求异常：offline');
+  });
+
+  it('加载中不展示重新获取按钮与失败原因', () => {
+    const markup = renderView({ weeklyRaidStatus: 'loading' });
+
+    expect(markup).not.toContain('重新获取');
+  });
+
   it('没有任何周常与收藏时显示空态', () => {
     const markup = renderView({
       weeklyRaidGroups: [],

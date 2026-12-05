@@ -15,6 +15,11 @@ vi.mock('@tauri-apps/plugin-http', () => ({
   fetch: fetchMock,
 }));
 
+// 测试环境不涉及系统代理，固定按直连处理，避免走 IPC
+vi.mock('./systemProxy', () => ({
+  getSystemProxyInfo: async () => ({ enabled: false, server: null, autoConfigUrl: null }),
+}));
+
 import { getEquip, getEquipIconIds, getTrialEquipments } from './jx3BoxApi';
 
 const oldCachedEquipment = { ID: 1, Name: '旧赛季无修', Level: 25500 };

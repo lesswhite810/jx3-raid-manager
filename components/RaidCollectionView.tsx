@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shield, Star, Power, Trash2 } from 'lucide-react';
+import { Shield, Star, Power, Trash2, RefreshCw } from 'lucide-react';
 import { Raid } from '../types';
 import { getRaidKey } from '../utils/raidUtils';
 import { db } from '../services/db';
@@ -11,6 +11,10 @@ export interface RaidCollectionViewProps {
   weeklyRaidGroups: WeeklyRaidGroup[];
   /** 本周名单加载状态，非 success 时在顶部给出提示 */
   weeklyRaidStatus: 'loading' | 'success' | 'error';
+  /** 本周名单获取失败的具体原因 */
+  weeklyRaidErrorDetail?: string | null;
+  /** 重新获取本周团队秘境 */
+  onReloadWeeklyRaids?: () => void;
   /** 已收藏且未在本周区展示的副本 */
   favoriteMergedRaids: MergedRaid[];
   /** 已收藏副本名集合 */
@@ -31,6 +35,8 @@ export interface RaidCollectionViewProps {
 export const RaidCollectionView: React.FC<RaidCollectionViewProps> = ({
   weeklyRaidGroups,
   weeklyRaidStatus,
+  weeklyRaidErrorDetail = null,
+  onReloadWeeklyRaids,
   favoriteMergedRaids,
   favoriteRaids,
   onToggleFavorite,
@@ -63,7 +69,24 @@ export const RaidCollectionView: React.FC<RaidCollectionViewProps> = ({
     <div className="space-y-4">
       {weeklyRaidStatus !== 'success' && (
         <div className="rounded-card border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-sm text-ds-warning-strong">
-          {weeklyRaidStatus === 'loading' ? '正在获取本周团队秘境…' : '本周团队秘境获取失败，以下仅显示已收藏副本。'}
+          <div className="flex items-start justify-between gap-3">
+            <span>
+              {weeklyRaidStatus === 'loading' ? '正在获取本周团队秘境…' : '本周团队秘境获取失败，以下仅显示已收藏副本。'}
+            </span>
+            {weeklyRaidStatus === 'error' && onReloadWeeklyRaids && (
+              <button
+                type="button"
+                onClick={onReloadWeeklyRaids}
+                className="shrink-0 flex items-center gap-1 rounded-tag border border-ds-warning-strong px-2 py-0.5 text-xs hover:bg-ds-warning-soft transition-colors"
+              >
+                <RefreshCw size={12} />
+                重新获取
+              </button>
+            )}
+          </div>
+          {weeklyRaidStatus === 'error' && weeklyRaidErrorDetail && (
+            <p className="mt-1 text-xs opacity-80 break-all">{weeklyRaidErrorDetail}</p>
+          )}
         </div>
       )}
 
