@@ -14,6 +14,7 @@
 | [`scraps-boss-ui-optimization.md`](./scraps-boss-ui-optimization.md) | 230 | 2026-08-21 | 🚧 实现中 | 散件老板界面分析与优化方案（`AddRecordModal` + `PendingRecordsPanel`） |
 | [`season_design.md`](./season_design.md) | 185 | 2026-04-28 | ✅ 已实现 | 赛季系统 · 版本 → 赛季 → 副本 三层层级数据模型（v2.1.32 上线） |
 | [`jcl-encounter-recognition-design.md`](./jcl-encounter-recognition-design.md) | 173 | 2026-10-31 | ⚠️ 部分实现 / 完整方案未实施 | 统一 JCL 战斗状态机、证据与待确认结果 |
+| [`combat-data-formats.md`](./combat-data-formats.md) | 588 | 2026-12-05 | 📖 参考资料 | 茗伊 / 官方战斗数据格式解析（JCL、CNDK、chatlog 实测对照） |
 
 > 📝 **状态徽章约定**：
 > - ✅ 已实现：代码已落地，文档作为架构参考
@@ -38,6 +39,7 @@
 | 调整赛季 / 版本 / 副本层级 | `season_design.md` |
 | 理解副本层级数据模型 | `season_design.md §3-4 数据模型设计` |
 | 理解 JCL 首领识别方案 | `jcl-encounter-recognition-design.md` |
+| 查 JCL / 官方统计 / 茗伊统计 / chatlog 的文件格式与字段 | `combat-data-formats.md` |
 
 ### 与其它文档的关联
 
