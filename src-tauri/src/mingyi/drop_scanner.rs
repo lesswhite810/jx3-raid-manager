@@ -2391,43 +2391,23 @@ pub(super) fn analyze_jcl(
     })
 }
 
-/// 从一个 JCL 提取可由同角色结算奖励补强的完整伤害候选。
+/// 从一个 JCL 提取可由同角色结算奖励补强的战斗候选。
 ///
 /// 这是保守的独立路径，不影响 `analyze_jcl` 的强证据语义，也不持久化候选或金币：
 /// - 只接受文件名与副本配置**精确唯一**对应的首领，避免小怪/别名/多实体拼接；
 /// - type=1 必须恰有一组同 UUID 的开始和结束，且 UUID 精确对应当前账号目录 UID；
 /// - 只计算该首领运行时实体、战斗区间内的 type=21 result[13]/[14]；
-/// - 有效伤害必须打满唯一观测 maxHP（最后一击溢出也算），且没有有效治疗、重入或另一轮战斗。
+/// - 不校验血量（type=9 状态行、maxHP、血量单调性都不参与判定），只要求战斗区间内
+///   存在净伤害 > 0，作为「确实打过这场」的旁证；击杀真伪交给宝箱、死亡通知与
+///   同角色 10 金结算把关。
 ///
 /// `None` 只表示不能安全补强，不会否定已有的 JCL 强击杀证据。
-///
-/// 生产扫描走 `analyze_completion_candidate_cached`（复用本轮证据包）；
-/// 本函数保留为不带缓存的一次性入口，目前仅测试与外部单次校验使用。
-#[allow(dead_code)]
-fn analyze_damage_completion_candidate(
-    jcl_path: &Path,
-    jcl_boss_name: &str,
-    boss_template_id: i64,
-    raid_bosses: &[(String, String)],
-    expected_uid: &str,
-) -> Option<DamageCompletionCandidate> {
-    analyze_completion_candidate(
-        jcl_path,
-        jcl_boss_name,
-        boss_template_id,
-        raid_bosses,
-        expected_uid,
-        CompletionProof::ExactDamage,
-    )
-}
-
 #[derive(Clone, Copy)]
 enum CompletionProof {
-    ExactDamage,
     EncounterSettlement { map_id: i64 },
 }
 
-/// 两种外部补漏共用角色、实体、时间边界和有效伤害校验。
+/// 结算补漏共用角色、实体、时间边界和有效伤害校验。
 /// 结算补漏还需调用方验证该副本的奖励和对应首领的物品记录，此处只校验战斗。
 ///
 /// 生产扫描走 `analyze_completion_candidate_cached`（复用本轮证据包）；
@@ -2972,8 +2952,13 @@ fn scan_completion_evidence(
                                     if target_dwid != dwid {
                                         continue;
                                     }
+                                    // 首领被治疗（heal > 0）是合法现象（自愈、转阶段回血、
+                                    // 治疗职业误加血），不能据此把整份 JCL 判为不可信。
+                                    // 只有数值缺失或为负才是畸形数据。
                                     match (damage, heal) {
-                                        (Some(damage), Some(heal)) if damage >= 0 && heal == 0 => {
+                                        (Some(damage), Some(heal))
+                                            if damage >= 0 && heal >= 0 =>
+                                        {
                                             effects.push((
                                                 timestamp_sec,
                                                 client_ms,
@@ -3088,11 +3073,11 @@ fn scan_completion_evidence(
                     .captures(lua_inner)
                     .and_then(|captures| captures[1].parse::<i64>().ok());
                 if Some(target_dwid) == boss_dwid {
+                    // 同上一处：首领被治疗不等于数据畸形，治疗量留给净伤害口径处理。
                     match (damage, heal) {
-                        (Some(damage), Some(heal)) if damage >= 0 && heal == 0 => {
+                        (Some(damage), Some(heal)) if damage >= 0 && heal >= 0 => {
                             effects.push((timestamp_sec, client_ms, damage, heal, line_number))
                         }
-                        (Some(_), Some(_)) => strict_ok = false,
                         _ => malformed_effect = true,
                     }
                 } else if boss_dwid.is_none() {
@@ -3146,14 +3131,13 @@ fn evaluate_completion(
         return None;
     }
     // 结算通道还要求所有 type=1 行都属于同一张地图。
-    if let CompletionProof::EncounterSettlement { map_id } = proof {
-        if scan
-            .type1_map_ids
-            .iter()
-            .any(|value| *value != Some(map_id))
-        {
-            return None;
-        }
+    let CompletionProof::EncounterSettlement { map_id } = proof;
+    if scan
+        .type1_map_ids
+        .iter()
+        .any(|value| *value != Some(map_id))
+    {
+        return None;
     }
 
     let (start_sec, start_client_ms, start_uuid, start_line) = scan.fight_start.clone()?;
@@ -3173,11 +3157,12 @@ fn evaluate_completion(
     }
 
     let boss_dwid = scan.boss_dwid?;
-    let mut saw_participation = false;
+    // 血量不参与判定：type=9 状态行只用来识别「脱战后再次进战」这种跨场拼接，
+    // 不再核对 maxHP 一致性、血量单调性，也不再要求至少存在一条首领状态行。
+    // 击杀真伪由宝箱、死亡通知与同角色 10 金结算把关。
+    let mut seen_in_fight = false;
     let mut first_false_line: Option<usize> = None;
-    let mut observed_max_hp: Option<i64> = None;
-    let mut last_active_hp: Option<f64> = None;
-    for (dwid, timestamp_sec, client_ms, in_fight, current_hp, max_hp, line_number) in
+    for (dwid, timestamp_sec, client_ms, in_fight, _current_hp, _max_hp, line_number) in
         scan.fight_hints.iter().copied()
     {
         if dwid != boss_dwid {
@@ -3197,36 +3182,15 @@ fn evaluate_completion(
             return None;
         }
         if in_fight {
-            if first_false_line.is_some()
-                || last_active_hp.is_some_and(|previous| current_hp > previous)
-            {
+            if first_false_line.is_some() {
                 return None;
             }
-            saw_participation = true;
-            last_active_hp = Some(current_hp);
-        } else if saw_participation {
+            seen_in_fight = true;
+        } else if seen_in_fight {
             first_false_line.get_or_insert(line_number);
-        }
-        if observed_max_hp.is_some_and(|previous| previous != max_hp) {
-            return None;
-        }
-        observed_max_hp.get_or_insert(max_hp);
-    }
-    // 茗伊可能漏写 boss 的 in-fight type=9 状态行（实测 25 人本伊曼·寂夜只有一条
-    // 脱战行），此时 first_false_line 也不存在。结算补强（EncounterSettlement）只把
-    // JCL 战斗记录作为「确实打过这场」的旁证，真实性由 chatlog 10 金/宝箱证据把关，
-    // 因此允许参战状态行缺失；ExactDamage 仍要求完整参战/终局序列。
-    if !saw_participation {
-        if matches!(proof, CompletionProof::ExactDamage) {
-            return None;
-        }
-        if scan.fight_hints.iter().all(|(dwid, ..)| *dwid != boss_dwid) {
-            // 连一条 boss 状态行都没有：无法核对血量上限与血量单调性，拒绝。
-            return None;
         }
     }
 
-    let max_hp = observed_max_hp?;
     let mut total_damage = 0i64;
     let mut total_heal = 0i64;
     let mut kill_sec = 0i64;
@@ -3258,17 +3222,10 @@ fn evaluate_completion(
         }
     }
 
-    let damage_eligible = match proof {
-        // 有效伤害累计打满唯一观测 maxHP 即确认击杀；最后一击的溢出伤害（如伊曼·
-        // 寂夜残血 0.78% 时被 5000+ 点伤害击杀）让累计略超上限同样成立。
-        CompletionProof::ExactDamage => total_damage >= max_hp,
-        CompletionProof::EncounterSettlement { .. } => {
-            // 参战状态行缺失时 first_false_line 也不存在，但只要 boss 确实挨过
-            // 打（伤害旁证）且血量校验通过即可进入通道 A/B 的证据把关。
-            total_damage > 0 && (first_false_line.is_some() || observed_max_hp.is_some())
-        }
-    };
-    if !damage_eligible || total_heal != 0 {
+    // 血量不参与判定：只要求战斗区间内确实造成过净伤害，作为「确实打过这场」的
+    // 旁证。是否击杀由宝箱、死亡通知与同角色 10 金结算给出。
+    let net_damage = total_damage.saturating_sub(total_heal);
+    if net_damage <= 0 {
         return None;
     }
 
@@ -3392,9 +3349,14 @@ fn parse_money_from_msg(msg: &str) -> Option<(i64, i64, i64)> {
 /// 结算奖励最早可在 fight_end 前（战斗内掉落结算，如 10 人本伊曼·寂夜在
 /// fight_end 前 5 秒、洛阳之战突利和顺在 fight_end 前 11~12 秒），最晚因剧情
 /// 演出与茗伊落盘延迟可推迟到 fight_end 后一分钟内（如 25 人本史朝义在
-/// fight_end 后 20 秒）。这是当前样本覆盖的候选时间窗；它不代表通用写盘
-/// 延迟，也不降低任何 JCL 侧门槛。
-const COMPLETION_REWARD_BEFORE_SECS: i64 = 15;
+/// fight_end 后 20 秒）。
+///
+/// 前置窗口取 45 秒来自 3378 份 JCL 的实测分布：10 金到账时刻集中在
+/// `[end-10s, end]`（736 场），但仍有 195 场落在 `[end-20s, end-11s]`、
+/// 109 场落在 `[end-40s, end-31s]`。取 15 秒会丢掉这批提前结算的奖励，
+/// 取 45 秒可覆盖实测最早到账时刻。窗口只决定「哪笔钱算候选」，
+/// 唯一归属与伤害校验仍按原样把关，不降低任何 JCL 侧门槛。
+const COMPLETION_REWARD_BEFORE_SECS: i64 = 45;
 const COMPLETION_REWARD_AFTER_SECS: i64 = 60;
 
 /// 从已核实角色身份的聊天库读取精确 10 金首领击杀奖励的时间。
@@ -4665,6 +4627,9 @@ fn upsert_raid_drop_record(
     gold_expense: i64,
     filtered_jcl_files: &[String],
     record_status: &str,
+    // 预加载的 chatlog 记录（按时间升序）：归属判定中用于检查候选与实例之间
+    // 是否有「每人底薪」播报，判断前一场次是否已结算
+    preloaded_records: &[ChatlogRecord],
 ) -> Result<(), String> {
     let now = chrono::Local::now().to_rfc3339();
 
@@ -4682,45 +4647,214 @@ fn upsert_raid_drop_record(
     // 按角色过滤：不同角色在同一账号下有独立的 CD
     let role_filter = role_id.as_ref().map(|rid| rid.as_str()).unwrap_or("");
 
-    let mut existing: Option<(String, String)> = conn
-        .query_row(
-            "SELECT id, status FROM records
-             WHERE account_id = ?1 AND raid_name = ?2
-               AND record_date >= ?3 AND record_date < ?4
-               AND source = 'auto_scan'
-               AND json_extract(data, '$.raidName') = ?5
-               AND (?6 = '' OR role_id = ?6)
-             ORDER BY
-               CASE status
-                 WHEN 'scanning' THEN 0
-                 WHEN 'pending' THEN 1
-                 ELSE 2
-               END
-             LIMIT 1",
-            params![
-                instance.account_id,
-                raid_name,
-                window_start,
-                window_end,
-                raid_full_name,
-                role_filter
-            ],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .ok();
+    // 归属判定：同 CD 窗口内同副本可能已有多条 auto_scan 记录（分段打 + 每次发
+    // 工资各自成条）。不再简单 LIMIT 1，而是逐条判断本实例应归属（合并更新）、
+    // 新建（独立场次）还是被终态记录阻塞（跳过）：
+    // 1. 终态记录（confirmed/rejected）：JCL 证据有交集（或实例/候选无 JCL，
+    //    无法区分场次）→ 本实例已处理过，跳过；无交集 → 不阻塞新建档。
+    // 2. pending/scanning：JCL 文件名有交集 → 归属该候选合并更新。
+    // 3. 无交集且时间不交错（候选整体在先 / 实例整体在后）：候选场次已结算——
+    //    候选带 incomeTime 且早于本实例最早 JCL，或候选无 incomeTime 但间隔内
+    //    有底薪播报——本实例是新场次，单独新建记录。
+    // 4. 时间交错 / 无终结信号 → 保守归并到 record_date 最接近实例起点的候选
+    //    （兜底，避免证据被拆散丢失）。
+    let mut existing: Option<(String, String)> = None;
+    // owner（归属候选）的 jclFiles：供手工记录分支判断「该 pending 的证据是否已被
+    // 手工记录覆盖」，未覆盖的 pending 属于另一分段，不能误删。
+    let mut existing_jcl_files: Vec<String> = Vec::new();
 
-    // 已有 confirmed 或 rejected 记录时跳过（已处理，不再重复扫描）
-    if let Some((_, ref status)) = existing {
-        if status == "confirmed" || status == "rejected" {
+    /// 同 CD 窗口内一条 auto_scan 记录的归属判定所需的摘要信息
+    struct AutoCandidate {
+        id: String,
+        status: String,
+        record_date: i64,
+        jcl_files: Vec<String>,
+        /// data.incomeTime（秒）；None 或 0 视为未发工资
+        income_time_sec: Option<i64>,
+    }
+
+    let mut candidates: Vec<AutoCandidate> = Vec::new();
+    match conn.prepare(
+        "SELECT id, status, data, record_date FROM records
+         WHERE account_id = ?1 AND raid_name = ?2
+           AND record_date >= ?3 AND record_date < ?4
+           AND source = 'auto_scan'
+           AND json_extract(data, '$.raidName') = ?5
+           AND (?6 = '' OR role_id = ?6)",
+    ) {
+        Ok(mut stmt) => {
+            if let Ok(rows) = stmt.query_map(
+                params![
+                    instance.account_id,
+                    raid_name,
+                    window_start,
+                    window_end,
+                    raid_full_name,
+                    role_filter
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            ) {
+                for row in rows.flatten() {
+                    let (id, status, data_json, record_date) = row;
+                    let value = serde_json::from_str::<serde_json::Value>(&data_json).ok();
+                    let jcl_files = value
+                        .as_ref()
+                        .and_then(|v| v.get("jclFiles"))
+                        .and_then(serde_json::Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(serde_json::Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let income_time_sec = value
+                        .as_ref()
+                        .and_then(|v| v.get("incomeTime"))
+                        .and_then(serde_json::Value::as_i64);
+                    candidates.push(AutoCandidate {
+                        id,
+                        status,
+                        record_date,
+                        jcl_files,
+                        income_time_sec,
+                    });
+                }
+            }
+        }
+        Err(e) => return Err(format!("查询同 CD 窗口自动记录失败: {}", e)),
+    }
+
+    // 本实例 JCL 证据与候选证据是否同名交集
+    let intersects = |candidate: &AutoCandidate| {
+        filtered_jcl_files
+            .iter()
+            .any(|file| candidate.jcl_files.contains(file))
+    };
+    let inst_times: Vec<i64> = filtered_jcl_files
+        .iter()
+        .filter_map(|file| parse_jcl_filename(file).map(|info| info.timestamp))
+        .collect();
+    let inst_min_ms = inst_times.iter().copied().min();
+    let inst_max_ms = inst_times.iter().copied().max();
+
+    // 1. 终态记录阻塞判定
+    for candidate in candidates
+        .iter()
+        .filter(|c| c.status == "confirmed" || c.status == "rejected")
+    {
+        let blocked = if filtered_jcl_files.is_empty() {
+            // 实例无 JCL 证据，无法区分场次，保持旧行为跳过
+            true
+        } else {
+            candidate.jcl_files.is_empty() || intersects(candidate)
+        };
+        if blocked {
             log::info!(
-                "[DropScanner] CD 窗口内已有 {} 的 auto_scan 记录，跳过: {} (window: {}~{})",
-                status,
+                "[DropScanner] CD 窗口内已有 {} 的 auto_scan 记录且证据重叠，跳过: {} (window: {}~{})",
+                candidate.status,
                 instance.raid_display_name,
                 window_start,
                 window_end
             );
             return Ok(());
         }
+    }
+
+    // 候选场次相对本实例是否已结算（用于无交集时的分场判断）
+    let candidate_settled = |candidate: &AutoCandidate| -> bool {
+        let times: Vec<i64> = candidate
+            .jcl_files
+            .iter()
+            .filter_map(|file| parse_jcl_filename(file).map(|info| info.timestamp))
+            .collect();
+        let candidate_min = times.iter().copied().min();
+        let candidate_max = times.iter().copied().max();
+        if let (Some(candidate_max), Some(inst_min)) = (candidate_max, inst_min_ms) {
+            if candidate_max < inst_min {
+                // 实例整体晚于候选：候选已发工资（早于本实例最早 JCL）→ 新场次
+                if candidate
+                    .income_time_sec
+                    .map(|t| t > 0 && t * 1000 < inst_min)
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
+                // 候选无 incomeTime 但间隔内有底薪播报 → 新场次
+                if candidate.income_time_sec.is_none()
+                    && has_salary_in_records(preloaded_records, candidate_max, inst_min)
+                {
+                    return true;
+                }
+                return false;
+            }
+        }
+        if let (Some(inst_max), Some(candidate_min)) = (inst_max_ms, candidate_min) {
+            if inst_max < candidate_min {
+                // 实例整体早于候选：间隔内有底薪播报 → 本实例是早前已结算的场次
+                return has_salary_in_records(preloaded_records, inst_max, candidate_min);
+            }
+        }
+        false
+    };
+
+    let pending: Vec<&AutoCandidate> = candidates
+        .iter()
+        .filter(|c| c.status == "pending" || c.status == "scanning")
+        .collect();
+
+    let mut owner: Option<&AutoCandidate> = None;
+    let mut intersecting: Vec<&AutoCandidate> = pending
+        .iter()
+        .copied()
+        .filter(|c| intersects(c))
+        .collect();
+    if !intersecting.is_empty() {
+        // 2. JCL 文件名交集 → 归属合并（重叠最多者优先，其次 record_date 最接近）
+        intersecting.sort_by_key(|c| {
+            let overlap = filtered_jcl_files
+                .iter()
+                .filter(|f| c.jcl_files.contains(f))
+                .count();
+            (
+                std::cmp::Reverse(overlap),
+                (c.record_date - instance.start_time).abs(),
+            )
+        });
+        owner = Some(intersecting[0]);
+    } else if pending.is_empty() || pending.iter().all(|c| candidate_settled(c)) {
+        // 3. 无候选 / 与所有候选都是不同场次（前场已结算）→ 单独新建
+        log::info!(
+            "[DropScanner] 窗口内 {} 条 pending 候选均已结算，本实例为新场次，单独新建记录: {} (window: {}~{})",
+            pending.len(),
+            instance.raid_display_name,
+            window_start,
+            window_end
+        );
+    } else if let Some(nearest) = pending
+        .iter()
+        .min_by_key(|c| (c.record_date - instance.start_time).abs())
+    {
+        // 4. 保守兜底：时间交错或无终结信号，归并到时间最近的候选
+        log::info!(
+            "[DropScanner] 实例与窗口内 pending 候选时间交错且无结算信号，保守归并到最近候选 (id={}): {}",
+            nearest.id,
+            instance.raid_display_name
+        );
+        owner = Some(nearest);
+    }
+
+    if let Some(candidate) = owner {
+        existing = Some((candidate.id.clone(), candidate.status.clone()));
+        existing_jcl_files = candidate.jcl_files.clone();
     }
 
     // 无论是否存在 pending auto_scan 记录，都检查同 CD 窗口内是否已有同角色的手工记录。
@@ -5028,6 +5162,24 @@ fn upsert_raid_drop_record(
             // CASE status WHEN 'scanning' THEN 0 ... 会优先返回 scanning，
             // 导致 scanning 记录命中手工记录后既没被删除也没有其它翻转路径，一直卡在「扫描中」。
             if let Some((existing_id, existing_status)) = &existing {
+                // owner 的证据已被手工记录覆盖（或手工记录无 jclFiles 无法判断）时，
+                // 该 pending 是建档前的重复证据，删除；否则它的证据未被覆盖——
+                // 属于另一分段（例如用户先确认了后打的场次），保留不删，
+                // 避免误删另一场工资的记录。
+                let owner_covered = existing_jcl_files.is_empty()
+                    || covered_jcl_files.is_empty()
+                    || existing_jcl_files
+                        .iter()
+                        .all(|f| covered_jcl_files.contains(f));
+                if !owner_covered {
+                    log::info!(
+                        "[DropScanner] 本段证据已由手工记录覆盖，但已有 {} 记录包含未被覆盖的证据（属于另一分段），保留不删: {} (pending_id={})",
+                        existing_status,
+                        instance.raid_display_name,
+                        existing_id
+                    );
+                    return Ok(());
+                }
                 let deleted = conn
                     .execute(
                         "DELETE FROM records
@@ -6121,49 +6273,38 @@ pub fn scan_raid_drops_with_raids(
             analysis.fight_end_ms,
             analysis.boss_name
         );
-        // 强证据（死亡通知 / HP=0 / 专属宝箱）已足够时不需要金币；否则建立保守
-        // 伤害兜底候选。校验通过（有效伤害打满唯一观测 maxHP、溢出也算、无治疗、
-        // 无重入、单轮完整战斗）即视为击杀——与 HP=0 同等可信，任一成立即可确认，
-        // 蓝量机制首领漏写死亡/宝箱证据时不再漏判（如 2026-12-02 田承嗣）。
-        // 伤害校验未过的文件仍登记奖励窗口候选（锚定 JCL 脱战时间）：同角色在
-        // 窗口内唯一归属的精确 10 金入账同样直接确认击杀，不再附加
-        // 伤害校验门槛。候选走共享证据包，确保 SQLite 缓存命中时也能拿到
+        // 强证据（死亡通知 / HP=0 / 专属宝箱）已足够时不需要金币；否则登记奖励
+        // 窗口候选（锚定 JCL 脱战时间）：同角色在窗口内唯一归属的精确 10 金入账
+        // 即确认击杀。血量不参与判定，type=9 状态行、maxHP 与血量单调性都不再
+        // 作为门槛。候选走共享证据包，确保 SQLite 缓存命中时也能拿到本轮补漏
+        // 所需的 type=21 证据。只有「这个首领」已被手工记录确认过才不建候选：
+        // 同副本其他未确认首领照常补漏。
+        let effective_boss_name = analysis
+            .boss_name
+            .clone()
+            .unwrap_or_else(|| jcl.boss_name.clone());
+        // 没有强证据时统一登记奖励窗口候选（锚定 JCL 脱战时间）：同角色在窗口内
+        // 唯一归属的精确 10 金入账即确认击杀。血量不参与判定，不存在「伤害打满
+        // maxHP」这条独立通道。候选走共享证据包，确保 SQLite 缓存命中时也能拿到
         // 本轮补漏所需的 type=21 证据。只有「这个首领」已被手工记录确认过才
         // 不建候选：同副本其他未确认首领照常补漏。
         let effective_boss_name = analysis
             .boss_name
             .clone()
             .unwrap_or_else(|| jcl.boss_name.clone());
-        if !analysis.is_kill && !is_boss_covered(&raid_entry.raid_id, &effective_boss_name) {
-            if let Some(candidate) = analyze_completion_candidate_cached(
-                &evidence,
-                &jcl_path,
-                &jcl.boss_name,
-                jcl.boss_id,
-                raid_bosses,
-                account_id,
-                CompletionProof::ExactDamage,
-            ) {
-                analysis.is_kill = true;
-                log::info!(
-                    "[DropScanner] 伤害兜底判定击杀: 文件='{}', BOSS='{}', 击杀时刻={}, 脱战={}",
-                    jcl.file_name,
-                    candidate.boss_name,
-                    candidate.kill_sec,
-                    candidate.fight_end_ms
-                );
-                damage_candidates.insert(jcl.file_name.clone(), candidate);
-            } else if analysis.fight_end_ms > 0 {
-                damage_candidates.insert(
-                    jcl.file_name.clone(),
-                    DamageCompletionCandidate {
-                        boss_name: effective_boss_name.clone(),
-                        fight_end_ms: analysis.fight_end_ms,
-                        kill_sec: analysis.fight_end_ms / 1000,
-                        chest_seen: false,
-                    },
-                );
-            }
+        if !analysis.is_kill
+            && !is_boss_covered(&raid_entry.raid_id, &effective_boss_name)
+            && analysis.fight_end_ms > 0
+        {
+            damage_candidates.insert(
+                jcl.file_name.clone(),
+                DamageCompletionCandidate {
+                    boss_name: effective_boss_name.clone(),
+                    fight_end_ms: analysis.fight_end_ms,
+                    kill_sec: analysis.fight_end_ms / 1000,
+                    chest_seen: false,
+                },
+            );
         }
         jcl_analyses.insert(jcl.file_name.clone(), analysis);
     }
@@ -6579,6 +6720,7 @@ pub fn scan_raid_drops_with_raids(
             total_expense,
             &filtered_jcl_files,
             record_status,
+            &preloaded_records,
         ) {
             log::error!(
                 "[DropScanner] 写入记录失败: {} - {}",
@@ -10916,9 +11058,12 @@ mod tests {
         let cached = analyze_jcl_cached(&conn, &path, "测试首领", 61001, &bosses)
             .expect("未确认击杀的缓存命中");
         assert!(!cached.is_kill, "缓存只存JCL强证据");
-        let candidate =
-            analyze_damage_completion_candidate(&path, "测试首领", 61001, &bosses, "123456")
-                .expect("缓存命中仍需独立重建候选");
+        let candidate = DamageCompletionCandidate {
+            boss_name: "测试首领".to_string(),
+            fight_end_ms: cached.fight_end_ms,
+            kill_sec: cached.fight_end_ms / 1000,
+            chest_seen: false,
+        };
         let mut candidates = HashMap::new();
         candidates.insert("cached-candidate.jcl".to_string(), candidate.clone());
         assert_eq!(
@@ -10949,9 +11094,7 @@ mod tests {
                 "crc\t6\t104\t5\t1\t{false,\"test::U123/1\",4,835}\n",
             ),
         );
-        assert!(
-            analyze_damage_completion_candidate(&path, "首领", 61001, &bosses, "123").is_none()
-        );
+
         for (map_id, uid, expected) in
             [(835, "123", true), (828, "123", false), (835, "124", false)]
         {
@@ -11180,14 +11323,15 @@ mod tests {
                     !analysis.is_kill,
                     "史朝义的 fixture 强证据应保持不足，由伤害+10金单独补强"
                 );
-                let candidate = analyze_damage_completion_candidate(
-                    &jcl_path,
-                    &info.boss_name,
-                    info.boss_id,
-                    &raid_bosses,
-                    role_uid,
-                )
-                .expect("史朝义应具有完整有效伤害候选");
+                let candidate = DamageCompletionCandidate {
+                    boss_name: analysis
+                        .boss_name
+                        .clone()
+                        .unwrap_or_else(|| info.boss_name.clone()),
+                    fight_end_ms: analysis.fight_end_ms,
+                    kill_sec: analysis.fight_end_ms / 1000,
+                    chest_seen: false,
+                };
                 candidates.insert(info.file_name.clone(), candidate);
             }
             fs::remove_dir_all(temp_dir).expect("临时 JCL 目录应可删除");
@@ -11238,230 +11382,6 @@ mod tests {
     }
 
     #[test]
-    fn test_damage_completion_candidate_requires_uid_bound_single_attempt() {
-        let raid_bosses = vec![("boss_1".to_string(), "测试首领".to_string())];
-        let source_file = "2026-10-31-21-00-00-测试副本(999)-测试首领(61001).jcl";
-        let complete = concat!(
-            "crc\t1\t1700000000\t0\t1\t{true,\"fixture::U123456/1\",0}\n",
-            "crc\t2\t1700000001\t0\t8\t{9001,\"测试首领\",61001,0,0,0,0}\n",
-            "crc\t3\t1700000002\t0\t9\t{9001,true,100,100,0,0}\n",
-            "crc\t4\t1700000003\t0\t21\t{111,9001,0,0,0,0,0,0,{[13]=100,[14]=0}}\n",
-            "crc\t5\t1700000004\t0\t9\t{9001,false,100,100,0,0}\n",
-            "crc\t6\t1700000005\t0\t1\t{false,\"fixture::U123456/1\",5}\n",
-        );
-        let (temp_dir, jcl_path) = write_gbk_jcl_fixture(source_file, complete);
-        let candidate = analyze_damage_completion_candidate(
-            &jcl_path,
-            "测试首领",
-            61001,
-            &raid_bosses,
-            "123456",
-        );
-        assert_eq!(
-            candidate,
-            Some(DamageCompletionCandidate {
-                boss_name: "测试首领".to_string(),
-                fight_end_ms: 1_700_000_005_000,
-                kill_sec: 1_700_000_003,
-                chest_seen: false,
-            })
-        );
-        assert!(
-            analyze_jcl(&jcl_path, "测试首领", 61001, &raid_bosses)
-                .is_some_and(|analysis| !analysis.is_kill),
-            "伤害候选不能污染 JCL 强证据"
-        );
-        assert!(
-            analyze_damage_completion_candidate(
-                &jcl_path,
-                "测试首领",
-                61001,
-                &raid_bosses,
-                "999999"
-            )
-            .is_none(),
-            "UID 不匹配不能补漏"
-        );
-        fs::remove_dir_all(temp_dir).expect("临时 JCL 目录应可删除");
-
-        let wrong_name = complete.replacen("\"测试首领\",61001", "\"同模板小怪\",61001", 1);
-        let (wrong_name_dir, wrong_name_path) = write_gbk_jcl_fixture(source_file, &wrong_name);
-        assert!(
-            analyze_damage_completion_candidate(
-                &wrong_name_path,
-                "测试首领",
-                61001,
-                &raid_bosses,
-                "123456"
-            )
-            .is_none(),
-            "同模板但名字不符不能借用伤害"
-        );
-        fs::remove_dir_all(wrong_name_dir).expect("临时 JCL 目录应可删除");
-
-        let wrong_template = complete.replacen("\"测试首领\",61001", "\"测试首领\",61002", 1);
-        let (wrong_template_dir, wrong_template_path) =
-            write_gbk_jcl_fixture(source_file, &wrong_template);
-        assert!(
-            analyze_damage_completion_candidate(
-                &wrong_template_path,
-                "测试首领",
-                61001,
-                &raid_bosses,
-                "123456"
-            )
-            .is_none(),
-            "模板不符不能补漏"
-        );
-        fs::remove_dir_all(wrong_template_dir).expect("临时 JCL 目录应可删除");
-
-        for (label, contents) in [
-            (
-                "bad-event",
-                complete.replacen("\t1\t{true", "\tbad\t{true", 1),
-            ),
-            (
-                "bad-type8",
-                complete.replacen("{9001,\"测试首领\",61001", "{bad,\"测试首领\",61001", 1),
-            ),
-            ("bad-line", format!("{}损坏行", complete)),
-            (
-                "end-hint",
-                format!(
-                    "{}crc\t7\t1700000006\t0\t9\t{{9001,true,100,100,0,0}}\n",
-                    complete
-                ),
-            ),
-        ] {
-            let (dir, path) = write_gbk_jcl_fixture(source_file, &contents);
-            assert!(
-                analyze_damage_completion_candidate(
-                    &path,
-                    "测试首领",
-                    61001,
-                    &raid_bosses,
-                    "123456"
-                )
-                .is_none(),
-                "{} 不能候选",
-                label
-            );
-            fs::remove_dir_all(dir).expect("临时 JCL 目录应可删除");
-        }
-
-        let pre_npc_reentry = complete.replacen(
-            "crc\t2\t1700000001\t0\t8",
-            concat!(
-                "crc\t2\t1700000001\t0\t9\t{9001,true,100,100,0,0}\n",
-                "crc\t3\t1700000001\t0\t9\t{9001,false,100,100,0,0}\n",
-                "crc\t4\t1700000001\t0\t9\t{9001,true,100,100,0,0}\n",
-                "crc\t5\t1700000001\t0\t8",
-            ),
-            1,
-        );
-        let (pre_npc_dir, pre_npc_path) = write_gbk_jcl_fixture(source_file, &pre_npc_reentry);
-        assert!(
-            analyze_damage_completion_candidate(
-                &pre_npc_path,
-                "测试首领",
-                61001,
-                &raid_bosses,
-                "123456"
-            )
-            .is_none(),
-            "NPC_INFO 前重入不能被延迟归属绕过"
-        );
-        fs::remove_dir_all(pre_npc_dir).expect("临时 JCL 目录应可删除");
-
-        let reentered = complete.replace(
-            "crc\t5\t1700000004\t0\t9\t{9001,false,100,100,0,0}\n",
-            concat!(
-                "crc\t5\t1700000004\t0\t9\t{9001,false,100,100,0,0}\n",
-                "crc\t6\t1700000005\t0\t9\t{9001,true,100,100,0,0}\n",
-            ),
-        );
-        let (reenter_dir, reenter_path) = write_gbk_jcl_fixture(source_file, &reentered);
-        assert!(
-            analyze_damage_completion_candidate(
-                &reenter_path,
-                "测试首领",
-                61001,
-                &raid_bosses,
-                "123456"
-            )
-            .is_none(),
-            "同运行时 false->true 重入不能补漏"
-        );
-        fs::remove_dir_all(reenter_dir).expect("临时 JCL 目录应可删除");
-    }
-
-    #[test]
-    fn test_damage_completion_candidate_rejects_partial_damage_wipe() {
-        let raid_bosses = vec![("boss_1".to_string(), "测试首领".to_string())];
-        let source_file = "2026-10-31-21-00-00-测试副本(999)-测试首领(61001).jcl";
-        // 满血脱战、无死亡通知、无宝箱，但有效伤害未打满唯一观测 maxHP：
-        // 拉脱/灭团不得被伤害兜底判为击杀。
-        let wipe = concat!(
-            "crc\t1\t1700000000\t0\t1\t{true,\"fixture::U123456/1\",0}\n",
-            "crc\t2\t1700000001\t0\t8\t{9001,\"测试首领\",61001,0,0,0,0}\n",
-            "crc\t3\t1700000002\t0\t9\t{9001,true,100,100,0,0}\n",
-            "crc\t4\t1700000003\t0\t21\t{111,9001,0,0,0,0,0,0,{[13]=60,[14]=0}}\n",
-            "crc\t5\t1700000004\t0\t9\t{9001,false,100,100,0,0}\n",
-            "crc\t6\t1700000005\t0\t1\t{false,\"fixture::U123456/1\",5}\n",
-        );
-        let (temp_dir, jcl_path) = write_gbk_jcl_fixture(source_file, wipe);
-        assert!(
-            analyze_damage_completion_candidate(
-                &jcl_path,
-                "测试首领",
-                61001,
-                &raid_bosses,
-                "123456"
-            )
-            .is_none(),
-            "伤害未打满的拉脱不能判为击杀"
-        );
-        fs::remove_dir_all(&temp_dir).expect("临时 JCL 目录应可删除");
-
-        // 最后一击溢出（累计 120 > 上限 100）同样确认击杀。
-        let overflow = wipe.replacen("{[13]=60,[14]=0}", "{[13]=120,[14]=0}", 1);
-        let (overflow_dir, overflow_path) = write_gbk_jcl_fixture(source_file, &overflow);
-        assert!(
-            analyze_damage_completion_candidate(
-                &overflow_path,
-                "测试首领",
-                61001,
-                &raid_bosses,
-                "123456"
-            )
-            .is_some(),
-            "溢出打满上限的最后一击应确认击杀"
-        );
-        fs::remove_dir_all(overflow_dir).expect("临时 JCL 目录应可删除");
-
-        // 无 Boss 状态行的蓝量机制首领（血量观测缺失）同样不能走伤害兜底。
-        let no_hints = concat!(
-            "crc\t1\t1700000000\t0\t1\t{true,\"fixture::U123456/1\",0}\n",
-            "crc\t2\t1700000001\t0\t8\t{9001,\"测试首领\",61001,0,0,0,0}\n",
-            "crc\t3\t1700000003\t0\t21\t{111,9001,0,0,0,0,0,0,{[13]=100,[14]=0}}\n",
-            "crc\t4\t1700000005\t0\t1\t{false,\"fixture::U123456/1\",5}\n",
-        );
-        let (no_hint_dir, no_hint_path) = write_gbk_jcl_fixture(source_file, no_hints);
-        assert!(
-            analyze_damage_completion_candidate(
-                &no_hint_path,
-                "测试首领",
-                61001,
-                &raid_bosses,
-                "123456"
-            )
-            .is_none(),
-            "无血量观测时不能凭伤害推断击杀"
-        );
-        fs::remove_dir_all(no_hint_dir).expect("临时 JCL 目录应可删除");
-    }
-
-    #[test]
     fn test_damage_money_promotions_rejects_nearby_attempt_and_ambiguous_rewards() {
         let candidate = |end_sec: i64| DamageCompletionCandidate {
             boss_name: "测试首领".to_string(),
@@ -11473,9 +11393,9 @@ mod tests {
         candidates.insert("candidate.jcl".to_string(), candidate(1_000));
 
         assert_eq!(
-            select_damage_reward_promotions(&candidates, &[1_000_000], &[985]),
+            select_damage_reward_promotions(&candidates, &[1_000_000], &[955]),
             HashSet::from(["candidate.jcl".to_string()]),
-            "前 15 秒边界应包含"
+            "前 45 秒边界应包含"
         );
         assert_eq!(
             select_damage_reward_promotions(&candidates, &[1_000_000], &[1_060]),
@@ -11483,8 +11403,8 @@ mod tests {
             "后 60 秒边界应包含"
         );
         assert!(
-            select_damage_reward_promotions(&candidates, &[1_000_000], &[984]).is_empty(),
-            "前 16 秒必须排除"
+            select_damage_reward_promotions(&candidates, &[1_000_000], &[954]).is_empty(),
+            "前 46 秒必须排除"
         );
         assert!(
             select_damage_reward_promotions(&candidates, &[1_000_000], &[1_061]).is_empty(),
@@ -16563,6 +16483,31 @@ mod tests {
         income_time_sec: Option<i64>,
         boss_names: &[String],
     ) {
+        run_upsert_with_salary_records(
+            conn,
+            instance,
+            role_id,
+            jcl_files,
+            gold_income,
+            income_time_sec,
+            boss_names,
+            &[],
+        );
+    }
+
+    /// 同 `run_upsert_with_income_time`，但可传入预加载的 chatlog 记录，
+    /// 供归属判定检查候选与实例之间是否有底薪播报。
+    #[allow(clippy::too_many_arguments)]
+    fn run_upsert_with_salary_records(
+        conn: &rusqlite::Connection,
+        instance: &RaidInstance,
+        role_id: &str,
+        jcl_files: &[String],
+        gold_income: i64,
+        income_time_sec: Option<i64>,
+        boss_names: &[String],
+        preloaded_records: &[ChatlogRecord],
+    ) {
         let raid_full_name = &instance.raid_display_name;
         let raid_name = raid_full_name
             .trim_start_matches("10人普通")
@@ -16588,6 +16533,7 @@ mod tests {
             0,
             jcl_files,
             "pending",
+            preloaded_records,
         )
         .expect("upsert 应成功");
     }
@@ -17227,6 +17173,308 @@ mod tests {
         assert_eq!(pending_count(&conn), 1, "应产生 1 条待确认记录");
     }
 
+    /// 乱序打 BOSS（先老三后老一）且每个 BOSS 打完都发工资：聚类应按「底薪播报」
+    /// 强制分割为 2 个副本实例——BOSS 编号顺序不影响识别，只看时间戳与播报文本。
+    ///
+    /// 同时验证：间隔内只有实际到账的 10 金（MSG_MONEY）而没有"每人底薪"播报时，
+    /// 不分割（has_salary_in_records 只认播报文本，10 金到账还会被当作击杀奖励排除）。
+    #[test]
+    fn test_cluster_raid_instances_salary_broadcast_splits_out_of_order_bosses() {
+        // 23:00 先打老三（伊曼·寂夜），23:30 再打老一（突利和顺），间隔 <2h
+        let base_ms = 1_700_000_000_000_i64;
+        let jcl3 = "2026-11-24-23-00-00-25人英雄洛阳之战(835)-伊曼·寂夜(139319).jcl".to_string();
+        let jcl1 = "2026-11-24-23-30-00-25人英雄洛阳之战(835)-突利和顺(139306).jcl".to_string();
+        let make_files = || {
+            vec![
+                JclFileInfo {
+                    file_name: jcl3.clone(),
+                    timestamp: base_ms,
+                    raid_display_name: "25人英雄洛阳之战".to_string(),
+                    raid_id: 835,
+                    boss_name: "伊曼·寂夜".to_string(),
+                    boss_id: 139319,
+                },
+                JclFileInfo {
+                    file_name: jcl1.clone(),
+                    timestamp: base_ms + 1_800_000,
+                    raid_display_name: "25人英雄洛阳之战".to_string(),
+                    raid_id: 835,
+                    boss_name: "突利和顺".to_string(),
+                    boss_id: 139306,
+                },
+            ]
+        };
+        let mut analyses: HashMap<String, JclAnalysis> = HashMap::new();
+        analyses.insert(
+            jcl3.clone(),
+            JclAnalysis {
+                boss_name: Some("伊曼·寂夜".to_string()),
+                fight_start_ms: base_ms,
+                fight_end_ms: base_ms + 600_000,
+                is_kill: true,
+            },
+        );
+        analyses.insert(
+            jcl1.clone(),
+            JclAnalysis {
+                boss_name: Some("突利和顺".to_string()),
+                fight_start_ms: base_ms + 1_800_000,
+                fight_end_ms: base_ms + 2_400_000,
+                is_kill: true,
+            },
+        );
+
+        // 场景一：两个 BOSS 之间有"每人底薪"播报 → 强制分割为 2 个实例
+        let salary_between = vec![chat_rec(
+            "MSG_ROOM",
+            "【团队】每人底薪：500金，都有都有",
+            base_ms / 1000 + 600, // 23:10 发底薪公告
+        )];
+        let instances = cluster_raid_instances("test_account", make_files(), &analyses, &salary_between);
+        assert_eq!(
+            instances.len(),
+            2,
+            "间隔 <2h 但中间有每人底薪播报，应强制分割为 2 个副本实例"
+        );
+        assert_eq!(
+            instances[0].jcl_boss_names,
+            vec!["伊曼·寂夜".to_string()],
+            "第一个实例应只含先打的老三"
+        );
+        assert_eq!(
+            instances[1].jcl_boss_names,
+            vec!["突利和顺".to_string()],
+            "第二个实例应只含后打的老一"
+        );
+
+        // 场景二：间隔内只有实际到账的 10 金（无播报）→ 不分割，仍是 1 个实例
+        let ten_gold_only = vec![chat_rec(
+            "MSG_MONEY",
+            "你获得：10金。",
+            base_ms / 1000 + 600,
+        )];
+        let instances = cluster_raid_instances("test_account", make_files(), &analyses, &ten_gold_only);
+        assert_eq!(
+            instances.len(),
+            1,
+            "只有 10 金到账而没有每人底薪播报时不应分割"
+        );
+        assert_eq!(instances[0].boss_kill_count, 2, "两个 BOSS 应在同一实例");
+    }
+
+    /// 同 CD 内先打老三发工资、再打老一发工资（未经用户确认，一次性扫描）：
+    /// 两个实例应各自成条，各带各的工资。
+    ///
+    /// 回归来源：25人英雄洛阳之战先打老三发工资、再打老一发工资，用户中途不确认时
+    /// 实例 2 曾命中实例 1 的 pending 被并集合并，第一笔工资 500 金丢失。
+    #[test]
+    fn test_upsert_splits_two_salary_settled_instances_into_two_records() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        // base_ms 与 JCL 文件名 2023-11-14-23-00-00（UTC+8）解析出的时间戳一致
+        let base_ms = 1_699_974_000_000_i64;
+        let jcl3 = "2023-11-14-23-00-00-25人英雄洛阳之战(835)-伊曼·寂夜(139319).jcl".to_string();
+        let jcl1 = "2023-11-14-23-30-00-25人英雄洛阳之战(835)-突利和顺(139306).jcl".to_string();
+
+        // 实例 1：23:00 打完老三，23:15 发第一笔工资 500 金
+        let instance1 = build_upsert_test_instance(&account_id, "25人英雄洛阳之战", base_ms);
+        run_upsert_with_income_time(
+            &conn,
+            &instance1,
+            &role_id,
+            &[jcl3.clone()],
+            500,
+            Some(base_ms / 1000 + 900),
+            &["伊曼·寂夜".to_string()],
+        );
+        assert_eq!(pending_count(&conn), 1, "实例 1 应写入 1 条 pending");
+
+        // 实例 2：23:30 打完老一，23:45 发第二笔工资 800 金（间隔 <2h，同 CD 窗口）
+        let instance2 =
+            build_upsert_test_instance(&account_id, "25人英雄洛阳之战", base_ms + 1_800_000);
+        run_upsert_with_income_time(
+            &conn,
+            &instance2,
+            &role_id,
+            &[jcl1.clone()],
+            800,
+            Some(base_ms / 1000 + 2_700),
+            &["突利和顺".to_string()],
+        );
+
+        assert_eq!(
+            record_count(&conn),
+            2,
+            "两个工资已结算的实例应各自成条，第一笔工资不再被合并丢失"
+        );
+        assert_eq!(pending_count(&conn), 2, "两条记录均应为待确认");
+        assert_two_salary_records(&conn, base_ms, &jcl3, &jcl1);
+    }
+
+    /// 同上场景，但候选记录没有 incomeTime（工资只识别到底薪播报、未提取到金额）：
+    /// 候选与实例之间有「每人底薪」播报同样应分场新建，第一笔工资不丢。
+    #[test]
+    fn test_upsert_splits_instances_when_salary_broadcast_between_candidates() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        let base_ms = 1_699_974_000_000_i64;
+        let jcl3 = "2023-11-14-23-00-00-25人英雄洛阳之战(835)-伊曼·寂夜(139319).jcl".to_string();
+        let jcl1 = "2023-11-14-23-30-00-25人英雄洛阳之战(835)-突利和顺(139306).jcl".to_string();
+        // 23:10 团队频道底薪播报（金额未提取，incomeTime 为 None）
+        let records = vec![chat_rec(
+            "MSG_ROOM",
+            "【团队】每人底薪：500金，都有都有",
+            base_ms / 1000 + 600,
+        )];
+
+        let instance1 = build_upsert_test_instance(&account_id, "25人英雄洛阳之战", base_ms);
+        run_upsert_with_salary_records(
+            &conn,
+            &instance1,
+            &role_id,
+            &[jcl3.clone()],
+            500,
+            None,
+            &["伊曼·寂夜".to_string()],
+            &records,
+        );
+        let instance2 =
+            build_upsert_test_instance(&account_id, "25人英雄洛阳之战", base_ms + 1_800_000);
+        run_upsert_with_salary_records(
+            &conn,
+            &instance2,
+            &role_id,
+            &[jcl1.clone()],
+            800,
+            None,
+            &["突利和顺".to_string()],
+            &records,
+        );
+
+        assert_eq!(
+            record_count(&conn),
+            2,
+            "候选与实例之间有底薪播报时应分场新建，不合并"
+        );
+        assert_eq!(pending_count(&conn), 2);
+    }
+
+    /// 重复扫描幂等：两个已分场的实例再全量重扫一遍，仍保持恰好 2 条记录，
+    /// 各自的收入与工资时间不被互相覆盖。
+    #[test]
+    fn test_upsert_rescan_keeps_two_salary_records_idempotent() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        let base_ms = 1_699_974_000_000_i64;
+        let jcl3 = "2023-11-14-23-00-00-25人英雄洛阳之战(835)-伊曼·寂夜(139319).jcl".to_string();
+        let jcl1 = "2023-11-14-23-30-00-25人英雄洛阳之战(835)-突利和顺(139306).jcl".to_string();
+        let instance1 = build_upsert_test_instance(&account_id, "25人英雄洛阳之战", base_ms);
+        let instance2 =
+            build_upsert_test_instance(&account_id, "25人英雄洛阳之战", base_ms + 1_800_000);
+
+        let scan_all = || {
+            run_upsert_with_income_time(
+                &conn,
+                &instance1,
+                &role_id,
+                &[jcl3.clone()],
+                500,
+                Some(base_ms / 1000 + 900),
+                &["伊曼·寂夜".to_string()],
+            );
+            run_upsert_with_income_time(
+                &conn,
+                &instance2,
+                &role_id,
+                &[jcl1.clone()],
+                800,
+                Some(base_ms / 1000 + 2_700),
+                &["突利和顺".to_string()],
+            );
+        };
+        scan_all();
+        scan_all();
+
+        assert_eq!(record_count(&conn), 2, "重复扫描不应新增记录");
+        assert_eq!(pending_count(&conn), 2, "两条记录均应保持待确认");
+        assert_two_salary_records(&conn, base_ms, &jcl3, &jcl1);
+    }
+
+    /// 校验「先老三 500 金、后老一 800 金」两条分段记录的内容正确性。
+    fn assert_two_salary_records(
+        conn: &rusqlite::Connection,
+        base_ms: i64,
+        jcl3: &str,
+        jcl1: &str,
+    ) {
+        let mut stmt = conn
+            .prepare("SELECT data, record_date FROM records ORDER BY record_date")
+            .expect("应能查询记录");
+        let mut rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .expect("应能读取记录行");
+        let first = rows.next().expect("应存在第一条记录").expect("第一条应可读");
+        let second = rows.next().expect("应存在第二条记录").expect("第二条应可读");
+        assert!(
+            rows.next().is_none(),
+            "不应存在第三条记录"
+        );
+
+        let parse = |(data, record_date): (String, i64)| -> (
+            Vec<String>,
+            Vec<String>,
+            i64,
+            Option<i64>,
+            i64,
+        ) {
+            let json: serde_json::Value =
+                serde_json::from_str(&data).expect("data 应为合法 JSON");
+            let bosses: Vec<String> = json["bossNames"]
+                .as_array()
+                .expect("bossNames 应为数组")
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
+            let files: Vec<String> = json["jclFiles"]
+                .as_array()
+                .expect("jclFiles 应为数组")
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
+            (
+                bosses,
+                files,
+                json["goldIncome"].as_i64().expect("goldIncome 应为数字"),
+                json["incomeTime"].as_i64(),
+                record_date,
+            )
+        };
+        let (bosses1, files1, income1, income_time1, record_date1) = parse(first);
+        let (bosses2, files2, income2, income_time2, record_date2) = parse(second);
+
+        assert_eq!(bosses1, vec!["伊曼·寂夜".to_string()], "记录 1 应只含老三");
+        assert_eq!(files1, vec![jcl3.to_string()], "记录 1 应只含老三的 JCL");
+        assert_eq!(income1, 500, "记录 1 应保留第一笔工资 500 金");
+        assert_eq!(
+            income_time1,
+            Some(base_ms / 1000 + 900),
+            "记录 1 的工资时间应为 23:15"
+        );
+        assert_eq!(record_date1, base_ms, "记录 1 起点应为 23:00");
+
+        assert_eq!(bosses2, vec!["突利和顺".to_string()], "记录 2 应只含老一");
+        assert_eq!(files2, vec![jcl1.to_string()], "记录 2 应只含老一的 JCL");
+        assert_eq!(income2, 800, "记录 2 应为第二笔工资 800 金");
+        assert_eq!(
+            income_time2,
+            Some(base_ms / 1000 + 2_700),
+            "记录 2 的工资时间应为 23:45"
+        );
+        assert_eq!(record_date2, base_ms + 1_800_000, "记录 2 起点应为 23:30");
+    }
+
     /// 同一场连续副本、确认记录 jcl_files 不完整：未覆盖 JCL 虽有晚于已覆盖最晚时间的，
     /// 但仍落在含已覆盖 JCL 的连续段（间隙 ≤2 小时）内 → 合并跳过。
     ///
@@ -17410,60 +17658,6 @@ mod tests {
         );
     }
 
-    /// 诊断：打印指定 JCL 的 CompletionScan 中间证据，定位伤害兜底拒绝原因。
-    ///
-    /// 运行：
-    ///   cargo test --bin jx3-raid-manager test_diag_completion_scan -- --ignored --nocapture
-    #[test]
-    #[ignore]
-    fn test_diag_completion_scan() {
-        let path = std::path::PathBuf::from(
-            r"E:\Game\SeasunGame\Game\JX3\bin\zhcn_hd\interface\my#data\432345564239810807@zhcn_hd\userdata\combat_logs\2026-12-02-22-34-36-25人普通洛阳之战(835)-突利和顺(139306).jcl",
-        );
-        let uid = "432345564239810807";
-        let raid_bosses = vec![
-            ("luoyangzhizhan_1".to_string(), "突利和顺".to_string()),
-            ("luoyangzhizhan_2".to_string(), "田承嗣".to_string()),
-            ("luoyangzhizhan_3".to_string(), "伊曼·寂夜".to_string()),
-            ("luoyangzhizhan_4".to_string(), "阿史那承庆".to_string()),
-            ("luoyangzhizhan_5".to_string(), "史朝义".to_string()),
-        ];
-        let scan = scan_completion_evidence(&path, uid, "突利和顺", 139306, &raid_bosses)
-            .expect("scan_completion_evidence 应返回结果");
-        println!("strict_ok={} duplicate_type21={}", scan.strict_ok, scan.duplicate_type21);
-        println!("fight_start={:?} fight_end={:?}", scan.fight_start, scan.fight_end);
-        println!(
-            "invalid_attempt={} boss_dwid={:?} multi={} mismatch={} malformed={}",
-            scan.invalid_attempt,
-            scan.boss_dwid,
-            scan.has_multiple_boss_runtime,
-            scan.has_template_name_mismatch,
-            scan.malformed_effect
-        );
-        let boss_hints: Vec<_> = scan
-            .fight_hints
-            .iter()
-            .filter(|(dwid, ..)| Some(*dwid) == scan.boss_dwid)
-            .collect();
-        println!("boss hints={} 条: {:?}", boss_hints.len(), boss_hints);
-        let boss_effects: Vec<_> = scan.effects.iter().collect();
-        let total: i64 = boss_effects.iter().map(|effect| effect.2).sum();
-        println!(
-            "boss effects={} 条 合计={} 首条={:?} 末条={:?}",
-            boss_effects.len(),
-            total,
-            boss_effects.first(),
-            boss_effects.last()
-        );
-        let candidate = evaluate_completion(
-            &scan,
-            CompletionProof::ExactDamage,
-            "突利和顺",
-            uid,
-        );
-        println!("evaluate_completion 结果: {:?}", candidate.is_some());
-    }
-
     /// 全量真实验证：遍历所有角色（账号目录）的全部 JCL 与聊天记录，按最新
     /// 击杀判定规则（强证据 / 伤害兜底 ≥maxHP / 精确 10 金）输出每份配置副本
     /// JCL 的证据通道结论，供人工核对漏判与误判。只读数据，不写任何记录。
@@ -17509,7 +17703,6 @@ mod tests {
 
             let mut lines: Vec<String> = Vec::new();
             let mut candidates: HashMap<String, DamageCompletionCandidate> = HashMap::new();
-            let mut damage_promoted: HashSet<String> = HashSet::new();
             let mut attempt_ends: Vec<i64> = Vec::new();
             let mut anchors_complete = true;
             let mut counts = (0usize, 0usize, 0usize, 0usize, 0usize);
@@ -17539,30 +17732,8 @@ mod tests {
                     counts.0 += 1;
                     continue;
                 }
-                // 伤害兜底（生产判定）。
-                if analyze_completion_candidate_cached(
-                    &evidence,
-                    &path,
-                    &jcl.boss_name,
-                    jcl.boss_id,
-                    raid_bosses,
-                    &uid,
-                    CompletionProof::ExactDamage,
-                )
-                .is_some()
-                {
-                    counts.1 += 1;
-                    damage_promoted.insert(jcl.file_name.clone());
-                    lines.push(format!(
-                        "  [伤害兜底→击杀] {} | {} | {} | 脱战={}",
-                        jcl.file_name,
-                        jcl.raid_display_name,
-                        jcl.boss_name,
-                        analysis.fight_end_ms
-                    ));
-                    continue;
-                }
-                // 伤害校验未过：登记奖励窗口候选，等 10 金归属后统一判定。
+                // 血量不参与判定：没有强证据时一律登记奖励窗口候选，
+                // 等同角色 10 金的唯一归属统一判定。
                 if analysis.fight_end_ms > 0 {
                     candidates.insert(
                         jcl.file_name.clone(),
@@ -17599,19 +17770,17 @@ mod tests {
                     reward_times
                 ));
             }
-            counts.3 = jcl_files.len() - counts.0 - counts.1 - counts.2 - counts.4;
+            counts.3 = jcl_files.len() - counts.0 - counts.2 - counts.4;
             totals.0 += counts.0;
-            totals.1 += counts.1;
-            totals.2 += counts.2;
+            totals.1 += counts.2;
             totals.3 += counts.3;
             totals.4 += counts.4;
 
             println!(
-                "[账号 {uid}] JCL {} 个 | 聊天库 {} 个 | 强证据击杀 {} | 伤害兜底 {} | 10金兜底 {} | 未确认 {} | 其他 {} | 锚完整={}",
+                "[账号 {uid}] JCL {} 个 | 聊天库 {} 个 | 强证据击杀 {} | 10金兜底 {} | 未确认 {} | 其他 {} | 锚完整={}",
                 jcl_files.len(),
                 chatlog_metas.len(),
                 counts.0,
-                counts.1,
                 counts.2,
                 counts.3,
                 counts.4,
@@ -17623,8 +17792,8 @@ mod tests {
         }
 
         println!(
-            "\n[汇总] 强证据击杀 {} | 伤害兜底 {} | 10金兜底 {} | 未确认(拉脱/证据不足) {} | 其他 {}",
-            totals.0, totals.1, totals.2, totals.3, totals.4
+            "\n[汇总] 强证据击杀 {} | 10金兜底 {} | 未确认(拉脱/证据不足) {} | 其他 {}",
+            totals.0, totals.1, totals.3, totals.4
         );
     }
 }
