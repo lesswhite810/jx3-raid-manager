@@ -265,16 +265,36 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
   useEffect(() => {
     if (roleSnapshotsProp || !gameDirectory) return;
     let cancelled = false;
-    setFetchedSnapshots([]);
-    getRoleSnapshots(gameDirectory)
-      .then(snapshots => {
-        if (!cancelled) setFetchedSnapshots(snapshots);
-      })
-      .catch(error => {
-        console.warn('[RaidCdOverview] 读取角色统计快照失败，侠行周列已隐藏:', error);
-      });
+    let inFlight = false;
+    const load = (clearFirst: boolean) => {
+      if (inFlight) return;
+      inFlight = true;
+      // 聚焦刷新时保留旧值直到新数据到达，避免每次切窗口都闪一下
+      if (clearFirst) setFetchedSnapshots([]);
+      getRoleSnapshots(gameDirectory)
+        .then(snapshots => {
+          if (!cancelled) setFetchedSnapshots(snapshots);
+        })
+        .catch(error => {
+          console.warn('[RaidCdOverview] 读取角色统计快照失败，侠行周列已隐藏:', error);
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    // 快照只在角色登录时落盘：窗口重新聚焦（典型场景是从游戏切回）时重新拉取，
+    // 否则概览会一直显示登录前的旧快照数值
+    const handleRefocus = () => load(false);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') handleRefocus();
+    };
+    load(true);
+    window.addEventListener('focus', handleRefocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       cancelled = true;
+      window.removeEventListener('focus', handleRefocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [gameDirectory, roleSnapshotsProp]);
   const roleSnapshots = roleSnapshotsProp ?? fetchedSnapshots;
