@@ -4261,6 +4261,10 @@ fn calculate_cd_window(record_time_ms: i64, is_ten_person: bool) -> (i64, i64) {
 
 /// 角色在线判断阈值：chatlog 最新 mtime 在此窗口内视为在线（毫秒）
 const ROLE_ONLINE_THRESHOLD_MS: i64 = 5 * 60 * 1000; // 5 分钟
+/// 无 BOSS 配置副本的「场次静默」阈值：最后一条 JCL 距今超过此值，视为该场次已结束（毫秒）。
+/// 无 BOSS 配置时无法用「首领全清」判定完成，只能靠 JCL 长时间无新增收尾；
+/// 30 分钟足以覆盖首领之间的讲解/休息，远小于 6 小时兜底
+const RAID_INACTIVE_THRESHOLD_MS: i64 = 30 * 60 * 1000; // 30 分钟
 /// 副本"过期"阈值：副本最后一个 JCL 距今超过此值，视为已完成（毫秒）
 /// 6 小时足以覆盖绝大多数副本时长（含多次拉托），超过此时间说明副本早已结束
 const RAID_STALE_THRESHOLD_MS: i64 = 6 * 60 * 60 * 1000; // 6 小时
@@ -4503,11 +4507,15 @@ fn is_role_online(account_dir: &Path, jx3_running: bool) -> bool {
 /// 3. 收入命中 + 存在掉落分配：income_matched = true 且 has_drops = true
 ///    （无底薪副本已匹配到最后一个 JCL 后的第一条工资收入且已有掉落分配，
 ///    说明拍卖与结算完成，无需等待进程退出、角色离线或 6 小时兜底）
-/// 4. JX3 进程退出：jx3_running = false
-/// 5. 角色离线：role_online = false（聊天记录 mtime > 5 分钟未更新）
-/// 6. 副本已切换：has_next_jcl = true（存在比当前实例 last_jcl_time 更晚的 JCL 时间戳，
+/// 4. 无 BOSS 配置副本的 JCL 静默兜底：raid_bosses 为空且最后一条 JCL 距今超过
+///    RAID_INACTIVE_THRESHOLD_MS（30 分钟）。无配置时条件 1 永远不成立，角色又可能
+///    仍在城里做日常/客户端一直开着，副本打完后再无任何信号，记录会长期停在 scanning
+/// 5. JX3 进程退出：jx3_running = false
+/// 6. 角色离线：role_online = false（以活跃检测的 per-role 状态为准，
+///    角色切走/退出后 Active 会降为 Recent，此时即视为离线）
+/// 7. 副本已切换：has_next_jcl = true（存在比当前实例 last_jcl_time 更晚的 JCL 时间戳，
 ///    说明用户已切换到其他副本，当前副本必然已结束。与 chatlog_end 截断逻辑保持一致）
-/// 7. 时间兜底：副本最后一个 JCL 距今超过 RAID_STALE_THRESHOLD_MS（6 小时），
+/// 8. 时间兜底：副本最后一个 JCL 距今超过 RAID_STALE_THRESHOLD_MS（6 小时），
 ///    无论进程/角色状态如何均视为已完成。避免历史副本因当前 JX3 运行而被误判为"进行中"。
 ///
 /// 由于通关判定改为基于 JCL 的运行时实体证据（参战加终局死亡或专属宝箱），
@@ -4563,15 +4571,32 @@ fn is_raid_complete(
         );
         return true;
     }
-    // 条件 4：JX3 进程退出
+    // 条件 4：无 BOSS 配置副本的 JCL 静默兜底
+    // 无配置副本走不到条件 1：即使 JCL 已证明全部首领都被击杀，也没有可对比的配置
+    // 首领列表。此时角色若仍在线（在城里做日常）或客户端一直开着，记录就会一直停在
+    // scanning。最后一条 JCL 已静默 30 分钟即视为该场次结束。
+    if raid_bosses.is_empty() && instance.last_jcl_time > 0 {
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let elapsed = now_ms - instance.last_jcl_time;
+        if elapsed > RAID_INACTIVE_THRESHOLD_MS {
+            log::info!(
+                "[DropScanner] 无 BOSS 配置副本静默兜底: 副本 '{}' 最后JCL距今 {}ms > 阈值 {}ms，判定已完成",
+                instance.raid_display_name,
+                elapsed,
+                RAID_INACTIVE_THRESHOLD_MS
+            );
+            return true;
+        }
+    }
+    // 条件 5：JX3 进程退出
     if !jx3_running {
         return true;
     }
-    // 条件 5：角色离线
+    // 条件 6：角色离线
     if !role_online {
         return true;
     }
-    // 条件 6：副本已切换 — 存在比当前实例 last_jcl_time 更晚的 JCL 时间戳
+    // 条件 7：副本已切换 — 存在比当前实例 last_jcl_time 更晚的 JCL 时间戳
     // 说明用户已经切换到其他副本（或开始新副本），当前副本必然已结束。
     // 与 chatlog_end 截断逻辑保持一致：next_jcl_time.is_some() 即视为新副本活动已开始。
     // 解决场景：用户在第一个副本中途退出（未全清、无底薪）后进入第二个副本，
@@ -4583,7 +4608,7 @@ fn is_raid_complete(
         );
         return true;
     }
-    // 条件 7：时间兜底 — 副本最后一个 JCL 距今超过阈值，视为已完成
+    // 条件 8：时间兜底 — 副本最后一个 JCL 距今超过阈值，视为已完成
     // 防止历史副本因当前 JX3 运行中 + 角色在线而被误判为"进行中"（scanning）
     if instance.last_jcl_time > 0 {
         let now_ms = chrono::Local::now().timestamp_millis();
@@ -5690,7 +5715,8 @@ fn upsert_raid_drop_record(
         .map_err(|e| format!("插入待确认记录失败: {}", e))?;
 
         log::info!(
-            "[DropScanner] 新增 pending 记录: {} - {}",
+            "[DropScanner] 新增 {} 记录: {} - {}",
+            record_status,
             instance.raid_display_name,
             instance.start_time
         );
@@ -6312,17 +6338,11 @@ pub fn scan_raid_drops_with_raids(
         });
     }
 
-    // 如果 JX3 进程在运行且本次会话有已配置副本的 JCL 文件产生，说明角色正在打本，
-    // 强制判定为在线。chatlog mtime 可能滞后（茗伊插件不会实时写入磁盘），但 JCL 文件
-    // 的产生是角色正在战斗的可靠信号。
-    let forced_online = jx3_running && !role_online;
-    let role_online = role_online || jx3_running;
-    if forced_online {
-        log::info!(
-            "[DropScanner] 账号 {} 检测到本次会话 JCL 文件，强制判定角色在线（忽略 chatlog mtime）",
-            account_id
-        );
-    }
+    // 角色在线状态由调用方按「角色」维度传入（来自 active_detector 的 per-role is_online），
+    // 不再用 jx3_running 兜底。旧逻辑 `role_online || jx3_running` 实际表达的是
+    // 「游戏客户端还开着 = 某个角色在线」，会把已经下线/切走的角色也判成在线
+    //（实测：少年白了发 23:45 打完巨冥湾后切到唐宝宝，客户端仍开着，
+    // 该角色记录一直被强制在线，直到手动「扫描本周」才结束）。
 
     // 2. 查找 chatlog 文件
     // 阶段耗时：慢账号一轮能跑几十秒，凭日志看不出钱花在哪一阶段。
@@ -6914,7 +6934,13 @@ pub async fn scan_raid_drops(account_id: String) -> Result<RaidScanOutcome, Stri
         );
 
         // 基于 chatlog mtime 判断角色在线状态
-        let role_online = is_role_online(&account_dir, jx3_running);
+        // 角色在线状态以本次活跃检测结果为准；检测结果缺少该角色时回退到 chatlog mtime
+        let role_online = active_result
+            .roles
+            .iter()
+            .find(|role| role.uid == account_id)
+            .map(|role| role.is_online)
+            .unwrap_or_else(|| is_role_online(&account_dir, jx3_running));
 
         scan_raid_drops_internal(
             &account_id,
@@ -7211,8 +7237,10 @@ fn scan_all_active_raid_drops_internal_impl(
             scanned_set.remove(uid);
         }
 
-        // 基于该账号 chatlog mtime 判断角色在线状态
-        let role_online = is_role_online(&account_dir, jx3_running);
+        // 角色在线状态以活跃检测结果为准（per-role）：
+        // Active = 当前登录角色；Recent/Idle = 已切走或已下线，不能因为客户端还开着
+        // 就把这个角色的副本记录继续当成"进行中"。
+        let role_online = role.is_online;
 
         log::info!(
             "[DropScanner] 扫描活跃角色: uid={}, name={}, server={}, active_level={:?}, role_online={}",
@@ -7559,6 +7587,14 @@ fn verify_stale_records(
         uid_map.len()
     );
 
+    // uid -> 当前是否在线（per-role，Recent/Idle 均为 false）。
+    // 复核历史记录时不能因为客户端还开着就把已切走/下线的角色当成在线。
+    let role_online_map: HashMap<String, bool> = active_result
+        .roles
+        .iter()
+        .map(|role| (role.uid.clone(), role.is_online))
+        .collect();
+
     if stale_records.is_empty() {
         return Ok(VerifyStats {
             total: 0,
@@ -7586,7 +7622,13 @@ fn verify_stale_records(
     };
 
     for record in &stale_records {
-        match verify_single_record(record, &accounts_base, preloaded_raids, &uid_map) {
+        match verify_single_record(
+            record,
+            &accounts_base,
+            preloaded_raids,
+            &uid_map,
+            &role_online_map,
+        ) {
             Ok(VerifyOutcome::Flipped) => stats.flipped += 1,
             Ok(VerifyOutcome::PreservedOriginal) => stats.preserved += 1,
             Ok(VerifyOutcome::Kept) => stats.kept += 1,
@@ -7671,6 +7713,7 @@ fn verify_single_record(
     accounts_base: &Path,
     preloaded_raids: Option<&[RaidEntry]>,
     uid_map: &HashMap<(String, String), String>,
+    role_online_map: &HashMap<String, bool>,
 ) -> Result<VerifyOutcome, String> {
     // 1. 保存原记录的 data 和 drops（用于按需保留）
     let original_data = record.data.clone();
@@ -7752,14 +7795,17 @@ fn verify_single_record(
 
     // 6. 复用 scan_raid_drops_with_raids 重扫
     // - jx3_running=true：复核只在 JX3 运行时触发
-    // - role_online：用 is_role_online 实际检测（基于 chatlog mtime）
+    // - role_online：以活跃检测的 per-role 在线状态为准，缺失时回退 chatlog mtime
     // - process_start_ms=0：绕过 mtime 过滤，必须扫到历史 JCL
     // - account_id 传茗伊 uid（函数内部按 `{uid}@zhcn_hd` 定位账号目录，
     //   并通过 roles 表将 uid 换回 UUID 写入 records）
     // - known_next_jcl_time=next_jcl_time：scan_end_ms 恰好等于该值，而扫描区间上界是
     //   开区间，该 JCL 不会进入扫描结果；必须显式传入才能让 has_next_jcl（条件 6）
     //   与 chatlog 窗口截断拿到"副本已切换"信号
-    let role_online = is_role_online(&account_dir, true);
+    let role_online = role_online_map
+        .get(&mingyi_uid)
+        .copied()
+        .unwrap_or_else(|| is_role_online(&account_dir, true));
     let result = scan_raid_drops_with_raids(
         &mingyi_uid,
         true, // jx3_running
@@ -16260,7 +16306,8 @@ mod tests {
         assert_eq!(resolve_next_jcl_time(&scanned, 2000, None), None);
     }
 
-    /// 构造"进行中"的测试副本实例：last_jcl_time 为 1 小时前，不会触发 6 小时时间兜底
+    /// 构造"进行中"的测试副本实例：last_jcl_time 为 5 分钟前，
+    /// 不会触发 6 小时时间兜底，也不会触发无 BOSS 配置副本的 30 分钟静默兜底
     fn build_incomplete_scan_raid_instance() -> RaidInstance {
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -16271,8 +16318,8 @@ mod tests {
             raid_display_name: "测试副本".to_string(),
             map_id: 0,
             start_time: now_ms - 3_600_000,
-            end_time: now_ms - 1_800_000,
-            last_jcl_time: now_ms - 3_600_000,
+            end_time: now_ms - 300_000,
+            last_jcl_time: now_ms - 300_000,
             bosses_killed: vec![],
             jcl_files: vec![],
             jcl_boss_names: vec![],
@@ -16347,6 +16394,76 @@ mod tests {
             false,
             false, // income_matched = false
             false, // has_drops = false
+        ));
+    }
+
+    /// 无 BOSS 配置的副本：最后一条 JCL 静默超过 30 分钟 → 判定该场次已结束。
+    ///
+    /// 回归来源：10人普通尘归海·巨冥湾没有 raid_bosses 配置，条件 1 永远不成立；
+    /// 副本打完时既无底薪、无掉落、无收入，角色又还在线（在城里做日常），
+    /// 记录会一直停在 scanning，只能靠手动「扫描本周」或 6 小时兜底结束。
+    #[test]
+    fn test_is_raid_complete_no_boss_config_inactive_jcl_pending() {
+        let mut instance = build_incomplete_scan_raid_instance();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        instance.last_jcl_time = now_ms - 31 * 60 * 1000;
+        let empty_bosses: Vec<(String, String)> = vec![];
+        assert!(is_raid_complete(
+            &instance,
+            &empty_bosses,
+            false, // 无底薪
+            true,  // jx3_running
+            true,  // role_online（角色仍在线也要收尾）
+            false, // has_next_jcl
+            false, // income_matched
+            false, // has_drops
+        ));
+    }
+
+    /// 无 BOSS 配置的副本：最后一条 JCL 仍在 30 分钟内 → 保持扫描中，不提前收尾。
+    #[test]
+    fn test_is_raid_complete_no_boss_config_recent_jcl_stays_scanning() {
+        let instance = build_incomplete_scan_raid_instance();
+        let empty_bosses: Vec<(String, String)> = vec![];
+        assert!(!is_raid_complete(
+            &instance,
+            &empty_bosses,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+        ));
+    }
+
+    /// 有 BOSS 配置的副本不受「无配置静默兜底」影响：
+    /// 首领没清完且角色在线时仍保持 scanning，避免把进行中的副本提前结束。
+    #[test]
+    fn test_is_raid_complete_configured_bosses_ignore_inactive_fallback() {
+        let mut instance = build_incomplete_scan_raid_instance();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        instance.last_jcl_time = now_ms - 31 * 60 * 1000;
+        instance.bosses_killed = vec!["首领甲".to_string()];
+        let raid_bosses = vec![
+            ("boss_1".to_string(), "首领甲".to_string()),
+            ("boss_2".to_string(), "首领乙".to_string()),
+        ];
+        assert!(!is_raid_complete(
+            &instance,
+            &raid_bosses,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
         ));
     }
 
@@ -16944,6 +17061,68 @@ mod tests {
             value["bossIds"],
             serde_json::json!(["luoyangzhizhan_1"]),
             "bossIds 应保留旧值并与新值合并"
+        );
+    }
+
+    /// 打完前几个首领后角色下线、记录被判 pending；重新上线继续补打剩余首领时，
+    /// 应命中原记录合并证据，而不是另建一条。
+    ///
+    /// 回归来源：10人普通尘归海·巨冥湾打完 1-2 号后切号下线，记录会被离线判定收成
+    /// pending；随后同一场 2 小时内继续补打 3-4 号，若因为记录已 pending 就新建记录，
+    /// 会出现同一场副本两条记录、工资与掉落各挂一半。
+    #[test]
+    fn test_upsert_resume_after_offline_merges_into_existing_record() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        let start_time = 1_700_000_000_000_i64;
+        let jcl_1 = "2026-12-06-23-46-56-尘归海·巨冥湾(364)-钱宗龙(65012).jcl".to_string();
+        let jcl_2 = "2026-12-06-23-49-37-尘归海·巨冥湾(364)-伍藏野(65346).jcl".to_string();
+        let jcl_3 = "2026-12-06-23-51-19-尘归海·巨冥湾(364)-邢不僵(64856).jcl".to_string();
+        let jcl_4 = "2026-12-06-23-56-08-尘归海·巨冥湾(364)-鬼首(64859).jcl".to_string();
+
+        let instance = build_upsert_test_instance(&account_id, "10人普通尘归海·巨冥湾", start_time);
+        run_upsert_with(
+            &conn,
+            &instance,
+            &role_id,
+            &[jcl_1.clone(), jcl_2.clone()],
+            0,
+            &["钱宗龙".to_string(), "伍藏野".to_string()],
+        );
+        assert_eq!(record_count(&conn), 1, "前半场应先生成一条记录");
+
+        // 下线期间记录被离线判定收尾，重新上线后继续补打 3-4 号
+        let mut resumed =
+            build_upsert_test_instance(&account_id, "10人普通尘归海·巨冥湾", start_time);
+        resumed.end_time = instance.end_time + 900_000;
+        resumed.last_jcl_time = resumed.end_time;
+        run_upsert_with(
+            &conn,
+            &resumed,
+            &role_id,
+            &[jcl_1, jcl_2, jcl_3, jcl_4],
+            0,
+            &[
+                "钱宗龙".to_string(),
+                "伍藏野".to_string(),
+                "邢不僵".to_string(),
+                "鬼首".to_string(),
+            ],
+        );
+
+        assert_eq!(
+            record_count(&conn),
+            1,
+            "重新上线继续补打应合并回同一条记录，不能因为中间 pending 就另建一条"
+        );
+        let data: String = conn
+            .query_row("SELECT data FROM records", [], |row| row.get(0))
+            .expect("应能读取记录 data");
+        let value: serde_json::Value = serde_json::from_str(&data).expect("data 应为合法 JSON");
+        assert_eq!(
+            value["jclFiles"].as_array().map(|items| items.len()),
+            Some(4),
+            "合并后 jclFiles 应取并集，包含先打的 1-2 号与补打的 3-4 号"
         );
     }
 
