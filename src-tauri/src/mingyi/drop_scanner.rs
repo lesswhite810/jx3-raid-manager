@@ -4272,14 +4272,13 @@ const RAID_STALE_THRESHOLD_MS: i64 = 6 * 60 * 60 * 1000; // 6 小时
 /// 前三号和四号首领，都没有史朝义；整副本被判覆盖后，史朝义的伤害补漏与结算奖励补强
 /// 从头就不会启动，于是它永远识别不出来。
 ///
-/// 现在只有「这个首领本身被某条手工记录确认过」才跳过它。两条保守规则：
-/// 1. 老记录既没有 `bossNames` 也没有可换算的 `bossIds` 时，无法判断具体首领，
-///    退回整副本覆盖，避免升级后把历史记录全部重扫成重复待确认；
-/// 2. 配置里找不到某个 `bossIds` 时同理退回整副本覆盖。
+/// 现在只有「这个首领本身被某条手工记录确认过」才跳过它。
+///
+/// `bossNames` 为空的记录表示「打了但没通关，只发了工资/底薪」，**不代表任何
+/// 首领被确认**；配置里找不到的 `bossIds` 同样无法证明首领被击杀。这两种情况
+/// 都不产生覆盖，否则会把后续真正的击杀永久挡住。
 #[derive(Debug, Default, Clone)]
 pub(super) struct RaidBossCoverage {
-    /// 无法定位具体首领，整副本视为已覆盖
-    raid_level: bool,
     /// 已被手工记录确认击杀的 BOSS 显示名
     bosses: HashSet<String>,
 }
@@ -4287,7 +4286,7 @@ pub(super) struct RaidBossCoverage {
 impl RaidBossCoverage {
     /// 该首领是否已被手工记录确认（`boss_name` 为 JCL 里的 BOSS 显示名）
     pub(super) fn covers(&self, boss_name: &str) -> bool {
-        self.raid_level || self.bosses.contains(boss_name)
+        self.bosses.contains(boss_name)
     }
 }
 
@@ -4353,28 +4352,24 @@ fn manual_record_boss_coverage(
                 })
                 .unwrap_or_default();
             for id in &ids {
-                match raid_bosses.iter().find(|(boss_id, _)| boss_id == id) {
-                    Some((_, name)) => names.push(name.clone()),
-                    // 配置里没有这个 id：无法定位具体首领，保守退回整副本覆盖。
-                    None => coverage.raid_level = true,
+                // 配置里没有这个 id：无法定位具体首领，不能据此宣称首领已确认。
+                if let Some((_, name)) = raid_bosses.iter().find(|(boss_id, _)| boss_id == id) {
+                    names.push(name.clone());
                 }
             }
         }
-        if names.is_empty() {
-            // 既没有 bossNames 也没有可换算的 bossIds：历史记录，退回整副本覆盖。
-            coverage.raid_level = true;
-        } else {
-            coverage.bosses.extend(names);
-        }
+        // 没有 bossNames 也没有可换算的 bossIds（例如「打了没过但发了工资」的记录），
+        // 不产生任何覆盖；只有明确确认过的首领才计入。
+        coverage.bosses.extend(names);
     }
     coverage
 }
 
 /// 预判本轮每个副本已被手工记录确认到哪些 BOSS。
 ///
-/// 返回「完整副本名 → 覆盖情况」。调用方据此按 BOSS 粒度跳过补漏与结算补强，
+/// 返回「完整副本名 → 覆盖情况」。调用方据此按 BOSS 粒度跳过伤害补漏，
 /// 避免做完全部重读后才发现结果会被 CD 检查丢弃；同时保证「只确认了部分首领」
-/// 的副本里，没被确认的首领仍然会被补。
+/// 的副本里，没被确认的首领仍然会被补。结算补强不参考该预判，始终执行。
 ///
 /// 判定刻意保守，只有同时满足以下条件才参与预判：
 /// 1. 该副本本轮的**所有** JCL 落在同一个 CD 窗口内（跨窗口即放弃预判）；
@@ -4422,7 +4417,7 @@ fn covered_raid_bosses(
             min_ts,
             role_filter,
         );
-        if coverage.raid_level || !coverage.bosses.is_empty() {
+        if !coverage.bosses.is_empty() {
             covered.insert(raid_full_name, coverage);
         }
     }
@@ -4604,6 +4599,60 @@ fn is_raid_complete(
         }
     }
     false
+}
+
+/// 从 pending/scanning 自动记录中移除指定 JCL 覆盖证据。
+///
+/// 用于按工资结算拆分场次：旧记录若在历史扫描中被错误合并进了下一场的 JCL，
+/// 拆分时需要把这些文件移出，否则同一条 JCL 会同时挂在两条记录上。
+fn detach_jcl_files_from_record(
+    conn: &Connection,
+    record_id: &str,
+    files: &[String],
+    now: &str,
+) -> Result<(), String> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    // 记录可能已被删除（例如同一次扫描里被判为重复 pending），此时无需剥离。
+    let Ok(data) = conn.query_row(
+        "SELECT data FROM records WHERE id = ?1",
+        params![record_id],
+        |row| row.get::<_, String>(0),
+    ) else {
+        return Ok(());
+    };
+    let Some(mut value) = serde_json::from_str::<serde_json::Value>(&data).ok() else {
+        return Ok(());
+    };
+    let Some(list) = value
+        .get_mut("jclFiles")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return Ok(());
+    };
+    let before = list.len();
+    list.retain(|item| {
+        item.as_str()
+            .map(|file| !files.iter().any(|removed| removed == file))
+            .unwrap_or(true)
+    });
+    if list.len() == before {
+        return Ok(());
+    }
+    let removed = before - list.len();
+    let jcl_files_json = serde_json::to_string(list).unwrap_or_else(|_| "[]".to_string());
+    conn.execute(
+        "UPDATE records SET data = ?1, jcl_files = ?2, updated_at = ?3 WHERE id = ?4",
+        params![value.to_string(), jcl_files_json, now, record_id],
+    )
+    .map_err(|e| format!("拆分场次时更新旧自动记录失败: {}", e))?;
+    log::info!(
+        "[DropScanner] 拆分场次: 从旧记录 {} 移出 {} 个属于新场次的 JCL",
+        record_id,
+        removed
+    );
+    Ok(())
 }
 
 /// 构造 RaidRecord JSON 并写入 records 表
@@ -4811,12 +4860,39 @@ fn upsert_raid_drop_record(
         .filter(|c| c.status == "pending" || c.status == "scanning")
         .collect();
 
+    // 与候选有 JCL 交集、但本实例其实晚于该候选的工资结算点时，说明候选是历史
+    // 错误合并的跨场次记录（例如「1-5 发工资 + 老六」被并成一条）：按新场次拆分。
+    // 判据只看交集部分之前（严格早于本实例最早 JCL）的候选证据是否已结算，
+    // 避免把同场重扫误判成新场次。
+    let candidate_settled_before = |candidate: &AutoCandidate| -> bool {
+        let Some(inst_min) = inst_min_ms else {
+            return false;
+        };
+        let prior_max = candidate
+            .jcl_files
+            .iter()
+            .filter_map(|file| parse_jcl_filename(file).map(|info| info.timestamp))
+            .filter(|t| *t < inst_min)
+            .max();
+        let Some(prior_max) = prior_max else {
+            return false;
+        };
+        if candidate
+            .income_time_sec
+            .map(|t| t > 0 && t * 1000 < inst_min)
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        has_salary_in_records(preloaded_records, prior_max, inst_min)
+    };
+
     let mut owner: Option<&AutoCandidate> = None;
-    let mut intersecting: Vec<&AutoCandidate> = pending
+    let (settled_overlaps, mut intersecting): (Vec<&AutoCandidate>, Vec<&AutoCandidate>) = pending
         .iter()
         .copied()
         .filter(|c| intersects(c))
-        .collect();
+        .partition(|c| candidate_settled_before(c));
     if !intersecting.is_empty() {
         // 2. JCL 文件名交集 → 归属合并（重叠最多者优先，其次 record_date 最接近）
         intersecting.sort_by_key(|c| {
@@ -4830,7 +4906,11 @@ fn upsert_raid_drop_record(
             )
         });
         owner = Some(intersecting[0]);
-    } else if pending.is_empty() || pending.iter().all(|c| candidate_settled(c)) {
+    } else if pending.is_empty()
+        || pending
+            .iter()
+            .all(|c| candidate_settled(c) || candidate_settled_before(c))
+    {
         // 3. 无候选 / 与所有候选都是不同场次（前场已结算）→ 单独新建
         log::info!(
             "[DropScanner] 窗口内 {} 条 pending 候选均已结算，本实例为新场次，单独新建记录: {} (window: {}~{})",
@@ -4891,11 +4971,13 @@ fn upsert_raid_drop_record(
     let rows = stmt
         .query_map(
             params![instance.account_id, window_start, window_end, role_filter],
+            // jcl_files / created_at 允许为 NULL：前端手工新增记录不写这两列，
+            // 按 String 读取会让整行被丢弃，手工记录就永远匹配不上。
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
                 ))
             },
         )
@@ -4935,12 +5017,14 @@ fn upsert_raid_drop_record(
                 continue;
             }
         };
-        if let Ok(created) = chrono::DateTime::parse_from_rfc3339(&created_at) {
-            let created = created.with_timezone(&chrono::Local);
-            manual_created_at_max = Some(match manual_created_at_max {
-                Some(kept) if kept > created => kept,
-                _ => created,
-            });
+        if let Some(created_at) = created_at.as_deref() {
+            if let Ok(created) = chrono::DateTime::parse_from_rfc3339(created_at) {
+                let created = created.with_timezone(&chrono::Local);
+                manual_created_at_max = Some(match manual_created_at_max {
+                    Some(kept) if kept > created => kept,
+                    _ => created,
+                });
+            }
         }
         manual_count += 1;
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&data_json) {
@@ -4953,9 +5037,11 @@ fn upsert_raid_drop_record(
             ));
             if is_match {
                 matched = true;
-                // 收集匹配记录的 jcl_files（覆盖证据），无论是否带首领信息都要收集
-                if let Ok(files) =
-                    serde_json::from_str::<Vec<String>>(&jcl_files_json)
+                // 收集匹配记录的 jcl_files（覆盖证据），无论是否带首领信息都要收集；
+                // 前端手工新增记录不写该列，NULL 视为「无覆盖证据」。
+                if let Some(files) = jcl_files_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
                 {
                     covered_jcl_files.extend(files);
                 }
@@ -5399,6 +5485,7 @@ fn upsert_raid_drop_record(
     let mut merged_boss_ids: Vec<String> = boss_ids.to_vec();
     let mut merged_boss_names: Vec<String> = boss_names.to_vec();
     let mut record_date_ms = instance.start_time;
+    let mut existing_value: Option<serde_json::Value> = None;
     if let Some((existing_id, _)) = &existing {
         let (existing_data, existing_record_date) = conn
             .query_row(
@@ -5410,7 +5497,10 @@ fn upsert_raid_drop_record(
         if existing_record_date > 0 {
             record_date_ms = record_date_ms.min(existing_record_date);
         }
-        if let Ok(existing_value) = serde_json::from_str::<serde_json::Value>(&existing_data) {
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&existing_data) {
+            existing_value = Some(parsed);
+        }
+        if let Some(existing_value) = existing_value.as_ref() {
             fn merge_unique(mut base: Vec<String>, incoming: &[String]) -> Vec<String> {
                 // 旧值在前、新值在后，保序去重。
                 for item in incoming {
@@ -5439,7 +5529,7 @@ fn upsert_raid_drop_record(
         }
     }
 
-    let record = serde_json::json!({
+    let mut record = serde_json::json!({
         "id": record_id,
         "accountId": instance.account_id,
         "roleId": role_id,
@@ -5483,8 +5573,63 @@ fn upsert_raid_drop_record(
         "notes": notes,
     });
 
+    // 合并更新时，本实例可能只是同场的局部重扫：它的窗口里没有收入/掉落证据，
+    // 不能用 0 覆盖旧记录已经算出的收入与掉落（实测「1-5 发工资 + 老六」场次，
+    // 第二段把第一段的 210 金和 14 条掉落一起清成了 0）。
+    if let Some(old) = existing_value.as_ref() {
+        let old_income = old
+            .get("goldIncome")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
+        if gold_income == 0 && income_candidates.is_empty() && old_income > 0 {
+            for key in [
+                "goldIncome",
+                "incomeTime",
+                "incomeCandidates",
+                "incomeSelection",
+            ] {
+                if let Some(value) = old.get(key) {
+                    record[key] = value.clone();
+                }
+            }
+            log::info!(
+                "[DropScanner] 合并更新保留旧记录收入: {} 金（本实例窗口内无收入证据）",
+                old_income
+            );
+        }
+        let old_drops_empty = old
+            .get("drops")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| items.is_empty())
+            .unwrap_or(true);
+        if drops.is_empty() && !old_drops_empty {
+            for key in [
+                "drops",
+                "hasXuanjing",
+                "hasMount",
+                "hasSecretBook",
+                "hasPet",
+                "hasMaJu",
+                "hasPendant",
+                "hasAppearance",
+                "hasTitle",
+                "scrapsItems",
+                "scrapsValue",
+                "scrapsExpense",
+                "notes",
+            ] {
+                if let Some(value) = old.get(key) {
+                    record[key] = value.clone();
+                }
+            }
+            log::info!(
+                "[DropScanner] 合并更新保留旧记录掉落与备注（本实例窗口内无掉落证据）"
+            );
+        }
+    }
+
     let record_str = record.to_string();
-    let drops_json = serde_json::to_string(drops).unwrap_or_else(|_| "[]".to_string());
+    let drops_json = serde_json::to_string(&record["drops"]).unwrap_or_else(|_| "[]".to_string());
     let jcl_files_json =
         serde_json::to_string(&merged_jcl_files).unwrap_or_else(|_| "[]".to_string());
 
@@ -5517,6 +5662,12 @@ fn upsert_raid_drop_record(
             record_date_ms
         );
     } else {
+        // 确认要单独建档后，才把属于本场的 JCL 从被误合并的旧 pending 里剥离，
+        // 避免同一条 JCL 同时挂在两条记录上；若插入前就返回（例如被手工记录覆盖），
+        // 不能提前剥离，否则旧记录会丢失覆盖证据。
+        for candidate in &settled_overlaps {
+            detach_jcl_files_from_record(conn, &candidate.id, &filtered_jcl_files, &now)?;
+        }
         // 插入新记录
         conn.execute(
             "INSERT INTO records (id, data, raid_name, account_id, role_id, record_date, record_type, source, status, drops, jcl_files, created_at, updated_at)
@@ -6202,10 +6353,10 @@ pub fn scan_raid_drops_with_raids(
     let mut damage_candidates: HashMap<String, DamageCompletionCandidate> = HashMap::new();
     // 本轮账号扫描共享的证据包缓存：伤害补漏、结算补强、尝试结束锚三者复用同一次解析。
     let evidence = EvidenceCache::new();
-    // CD 预判：先算出本轮每个副本已被手工记录确认到哪些 BOSS。
-    // 已被确认的首领不必再补（补漏找到的新击杀写入时也会被 CD 检查丢弃），
-    // 但同一副本里尚未被确认的首领仍然要补——否则「只确认了前几个首领」的副本
-    // 会永久漏掉后面的首领（实测 25 人英雄洛阳之战的史朝义就是这样一直识别不出来）。
+    // CD 预判：先算出本轮每个副本已被手工记录明确确认到哪些 BOSS。
+    // 只有「首领本身被确认过」才跳过它的伤害补漏；bossNames 为空的记录（打了没过、
+    // 只发工资/底薪）不产生覆盖。结算补强不再参考这份预判——它是击杀证据的最后兜底，
+    // 任何情况下都必须执行（实测：底薪记录曾把整副本判成已确认，导致田承嗣击杀永久丢失）。
     let covered_raids = covered_raid_bosses(
         &conn,
         &db_identity.account_id,
@@ -6217,19 +6368,15 @@ pub fn scan_raid_drops_with_raids(
         let mut lines: Vec<String> = covered_raids
             .iter()
             .map(|(raid_full_name, coverage)| {
-                if coverage.raid_level {
-                    format!("{}（整副本）", raid_full_name)
-                } else {
-                    let mut bosses: Vec<&str> =
-                        coverage.bosses.iter().map(|name| name.as_str()).collect();
-                    bosses.sort_unstable();
-                    format!("{}（{}）", raid_full_name, bosses.join("/"))
-                }
+                let mut bosses: Vec<&str> =
+                    coverage.bosses.iter().map(|name| name.as_str()).collect();
+                bosses.sort_unstable();
+                format!("{}（{}）", raid_full_name, bosses.join("/"))
             })
             .collect();
         lines.sort_unstable();
         log::info!(
-            "[DropScanner] CD 预判: {} 个副本本周期已有手工记录，已确认的首领跳过补漏与结算补强: {}",
+            "[DropScanner] CD 预判: {} 个副本本周期已有首领被手工记录确认，仅跳过这些首领的伤害补漏: {}",
             covered_raids.len(),
             lines.join(", ")
         );
@@ -6382,10 +6529,9 @@ pub fn scan_raid_drops_with_raids(
         ts.sort_unstable();
         ts
     };
-    // CD 预判命中时把「已被手工记录覆盖的副本」传给结算补强，让它在候选阶段直接跳过。
-    // 不在这里裁剪 all_jcl_files：那份列表还用于 settlement_end_ms 计算
-    // 「下一场 JCL 的切换点」，少一个文件会放宽其余副本的结算窗口，
-    // 反而可能让本该拒绝的候选通过。
+    // 结算补强是击杀证据的最后兜底，不参考 CD 预判、任何情况下都执行：
+    // 底薪/未通关记录（bossNames 为空）不代表首领没被击杀，若在这里按覆盖跳过，
+    // 就会把已经拿到 10 金击杀奖励的首领永久漏掉。
     let settlement_promotions = settlement::select_settlement_promotions(
         &chatlogs,
         account_id,
@@ -6396,7 +6542,6 @@ pub fn scan_raid_drops_with_raids(
         end_ms,
         known_next_jcl_time,
         &evidence,
-        &covered_raids,
     );
     for file_name in &settlement_promotions {
         if let Some(analysis) = effective_jcl_analyses.get_mut(file_name) {
@@ -9878,10 +10023,10 @@ mod tests {
         );
     }
 
-    /// 老手工记录（无 bossNames/bossIds）无法定位具体首领：退回整副本覆盖，
-    /// 避免升级后把历史记录全部重扫成重复待确认。
+    /// bossNames 为空的手工记录（打了没过、只发工资/底薪）不代表任何首领被确认：
+    /// 不应产生覆盖，更不能据此跳过结算补强。
     #[test]
-    fn cd_preview_falls_back_to_raid_level_for_legacy_records() {
+    fn cd_preview_ignores_records_without_boss_info() {
         let (conn, _temp_dir) = create_scan_test_db();
         let (account_id, role_id) = create_test_account_role(&conn);
 
@@ -9921,12 +10066,9 @@ mod tests {
             boss_id: 0,
         };
         let covered = covered_raid_bosses(&conn, &account_id, &[jcl], &raids, &role_id);
-        let luoyang = covered
-            .get("10人普通洛阳之战")
-            .expect("老记录副本应参与预判");
         assert!(
-            luoyang.covers("史朝义"),
-            "无首领信息的老记录应退回整副本覆盖"
+            covered.is_empty(),
+            "无首领信息的手工记录不应产生任何覆盖"
         );
     }
 
@@ -16409,6 +16551,43 @@ mod tests {
         .expect("应写入无 jclFiles 的 confirmed 手工记录");
     }
 
+    /// 前端「新增记录」风格的确认记录：jcl_files / created_at 均为 NULL，
+    /// 用于回归「CD 检查按 String 读取导致整行被丢弃」。
+    fn insert_confirmed_manual_record_without_timestamps(
+        conn: &rusqlite::Connection,
+        account_id: &str,
+        role_id: &str,
+        record_id: &str,
+        raid_full_name: &str,
+        record_date: i64,
+        boss_names: Option<&[&str]>,
+    ) {
+        let bosses: Vec<String> = boss_names
+            .map(|names| names.iter().map(|n| n.to_string()).collect())
+            .unwrap_or_default();
+        let data = serde_json::json!({
+            "id": record_id,
+            "accountId": account_id,
+            "roleId": role_id,
+            "roleName": "少年白了发",
+            "server": "测试服",
+            "raidName": raid_full_name,
+            "date": record_date,
+            "type": "raid",
+            "source": "manual",
+            "status": "confirmed",
+            "goldIncome": 0,
+            "bossNames": bosses,
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO records (id, data, raid_name, account_id, role_id, record_date, record_type, source, status, drops)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'raid', 'manual', 'confirmed', '[]')",
+            sql_params![record_id, data, raid_full_name, account_id, role_id, record_date],
+        )
+        .expect("应写入 jcl_files/created_at 为 NULL 的 confirmed 手工记录");
+    }
+
     /// 带 incomeTime（工资发放时间，秒）的确认记录：用于「工资终结点」回归测试。
     fn insert_confirmed_manual_record_with_income_time(
         conn: &rusqlite::Connection,
@@ -16528,6 +16707,71 @@ mod tests {
             preloaded_records,
         )
         .expect("upsert 应成功");
+    }
+
+    /// 插入一条 pending 自动记录（模拟历史扫描写入的结果）。
+    fn insert_pending_auto_record(
+        conn: &rusqlite::Connection,
+        account_id: &str,
+        role_id: &str,
+        record_id: &str,
+        raid_full_name: &str,
+        record_date: i64,
+        gold_income: i64,
+        income_time_sec: Option<i64>,
+        jcl_files: &[&str],
+        drops: &[&str],
+    ) {
+        let now = chrono::Local::now().to_rfc3339();
+        let raid_name = raid_full_name
+            .trim_start_matches("10人普通")
+            .trim_start_matches("25人普通")
+            .trim_start_matches("25人英雄")
+            .to_string();
+        let data = serde_json::json!({
+            "id": record_id,
+            "accountId": account_id,
+            "roleId": role_id,
+            "roleName": "少年白了发",
+            "server": "测试服",
+            "raidName": raid_full_name,
+            "date": record_date,
+            "type": "raid",
+            "source": "auto",
+            "status": "pending",
+            "goldIncome": gold_income,
+            "incomeTime": income_time_sec,
+            "incomeCandidates": [],
+            "incomeSelection": if gold_income > 0 {
+                "automatic-single-candidate"
+            } else {
+                "none"
+            },
+            "bossNames": [],
+            "drops": drops,
+            "jclFiles": jcl_files,
+        })
+        .to_string();
+        let jcl_json =
+            serde_json::to_string(&jcl_files.iter().collect::<Vec<_>>()).expect("jcl 应可序列化");
+        let drops_json =
+            serde_json::to_string(&drops.iter().collect::<Vec<_>>()).expect("drops 应可序列化");
+        conn.execute(
+            "INSERT INTO records (id, data, raid_name, account_id, role_id, record_date, record_type, source, status, drops, jcl_files, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'raid', 'auto_scan', 'pending', ?7, ?8, ?9, ?9)",
+            sql_params![
+                record_id,
+                data,
+                raid_name,
+                account_id,
+                role_id,
+                record_date,
+                drops_json,
+                jcl_json,
+                now
+            ],
+        )
+        .expect("应写入 pending 自动记录");
     }
 
     fn record_count(conn: &rusqlite::Connection) -> i64 {
@@ -16864,6 +17108,177 @@ mod tests {
             "窗口内同场 JCL + 无新首领，不应重复建档"
         );
         assert_eq!(pending_count(&conn), 0);
+    }
+
+    /// 手工记录 jcl_files / created_at 为 NULL（前端「新增记录」不写这两列）时
+    /// 仍必须参与 CD 匹配，否则会重复建一条 pending。
+    #[test]
+    fn test_upsert_matches_manual_record_with_null_timestamps() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        let first_jcl = "2026-11-24-23-07-41-25人普通洛阳之战(835)-突利和顺(139306).jcl";
+        let record_date = parse_jcl_filename(first_jcl)
+            .expect("fixture 文件名应可解析")
+            .timestamp;
+        insert_confirmed_manual_record_without_timestamps(
+            &conn,
+            &account_id,
+            &role_id,
+            "manual-null-ts",
+            "25人普通洛阳之战",
+            record_date,
+            Some(&["突利和顺", "田承嗣", "伊曼·寂夜", "阿史那承庆"]),
+        );
+        let instance = build_upsert_test_instance(&account_id, "25人普通洛阳之战", record_date);
+        let jcl_files = vec![
+            first_jcl.to_string(),
+            "2026-11-24-23-15-22-25人普通洛阳之战(835)-阿史那承庆(139323).jcl".to_string(),
+        ];
+
+        run_upsert_with(
+            &conn,
+            &instance,
+            &role_id,
+            &jcl_files,
+            0,
+            &[
+                "突利和顺".to_string(),
+                "田承嗣".to_string(),
+                "伊曼·寂夜".to_string(),
+                "阿史那承庆".to_string(),
+            ],
+        );
+
+        assert_eq!(
+            record_count(&conn),
+            1,
+            "jcl_files/created_at 为 NULL 的手工记录仍应参与匹配，不应重复建档"
+        );
+        assert_eq!(pending_count(&conn), 0);
+    }
+
+    /// 回归：1-4 发工资后补打老六（没有第二笔工资）时，老六单独建档；
+    /// 旧记录必须保留工资收入与掉落，且不再覆盖老六的 JCL。
+    #[test]
+    fn test_upsert_splits_post_salary_boss_and_keeps_income() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        let jcl_1 = "2026-11-24-23-00-00-10人普通洛阳之战(835)-突利和顺(139306).jcl";
+        let jcl_2 = "2026-11-24-23-05-00-10人普通洛阳之战(835)-田承嗣(139310).jcl";
+        let jcl_3 = "2026-11-24-23-10-00-10人普通洛阳之战(835)-伊曼·寂夜(139311).jcl";
+        let jcl_4 = "2026-11-24-23-15-00-10人普通洛阳之战(835)-阿史那承庆(139323).jcl";
+        let jcl_5 = "2026-11-24-23-20-00-10人普通洛阳之战(835)-史朝义(139324).jcl";
+        let times: Vec<i64> = [jcl_1, jcl_2, jcl_3, jcl_4, jcl_5]
+            .iter()
+            .map(|file| {
+                parse_jcl_filename(file)
+                    .expect("fixture 文件名应可解析")
+                    .timestamp
+            })
+            .collect();
+        // 历史上被错误合并的记录：1-4 的工资 210 金 + 老六的 JCL 同时挂在一条记录上。
+        insert_pending_auto_record(
+            &conn,
+            &account_id,
+            &role_id,
+            "auto-1",
+            "10人普通洛阳之战",
+            times[0],
+            210,
+            None,
+            &[jcl_1, jcl_2, jcl_3, jcl_4, jcl_5],
+            &["玄晶"],
+        );
+        // 1-4 打完后发了底薪，之后才去打老六。
+        let salary = ChatlogRecord {
+            msg_type: "MSG_ROOM".to_string(),
+            text: "每人底薪：210金".to_string(),
+            msg: String::new(),
+            time_sec: (times[3] + 60_000) / 1000,
+            identity_verified: true,
+        };
+        let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", times[4]);
+
+        run_upsert_with_salary_records(
+            &conn,
+            &instance,
+            &role_id,
+            &[jcl_5.to_string()],
+            0,
+            None,
+            &["史朝义".to_string()],
+            &[salary],
+        );
+
+        assert_eq!(record_count(&conn), 2, "发工资后的老六应单独建档");
+        let (old_income, old_jcl, old_drops): (i64, String, String) = conn
+            .query_row(
+                "SELECT json_extract(data,'$.goldIncome'), jcl_files, drops FROM records WHERE id = 'auto-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("旧记录应仍存在");
+        assert_eq!(old_income, 210, "旧记录的工资收入不能被老六的 0 收入覆盖");
+        assert!(
+            !old_jcl.contains("史朝义"),
+            "老六的 JCL 应从旧记录中剥离"
+        );
+        assert!(old_drops.contains("玄晶"), "旧记录的掉落不能被清空");
+
+        let (new_jcl, new_income): (String, i64) = conn
+            .query_row(
+                "SELECT jcl_files, json_extract(data,'$.goldIncome') FROM records WHERE id <> 'auto-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("新记录应存在");
+        assert!(new_jcl.contains("史朝义"), "新记录应包含老六的 JCL");
+        assert_eq!(new_income, 0, "老六没有工资，新记录收入应为 0");
+    }
+
+    /// 同场局部重扫时窗口内没有收入证据，也不允许把旧记录的收入与掉落清零。
+    #[test]
+    fn test_upsert_keeps_existing_income_when_incoming_has_none() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        let jcl_1 = "2026-11-24-23-00-00-10人普通洛阳之战(835)-突利和顺(139306).jcl";
+        let start = parse_jcl_filename(jcl_1)
+            .expect("fixture 文件名应可解析")
+            .timestamp;
+        insert_pending_auto_record(
+            &conn,
+            &account_id,
+            &role_id,
+            "auto-1",
+            "10人普通洛阳之战",
+            start,
+            210,
+            Some((start + 60_000) / 1000),
+            &[jcl_1],
+            &["玄晶"],
+        );
+        let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", start);
+
+        run_upsert_with(
+            &conn,
+            &instance,
+            &role_id,
+            &[jcl_1.to_string()],
+            0,
+            &["突利和顺".to_string()],
+        );
+
+        assert_eq!(record_count(&conn), 1, "同场重扫不应新建记录");
+        let (income, income_time, drops): (i64, Option<i64>, String) = conn
+            .query_row(
+                "SELECT json_extract(data,'$.goldIncome'), json_extract(data,'$.incomeTime'), drops FROM records WHERE id = 'auto-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("记录应仍存在");
+        assert_eq!(income, 210, "无收入证据的重扫不能把已有工资清零");
+        assert_eq!(income_time, Some((start + 60_000) / 1000), "incomeTime 不能被清空");
+        assert!(drops.contains("玄晶"), "无掉落证据的重扫不能把已有掉落清空");
     }
 
     /// 窗口外的真正新一场：手工记录无 jclFiles，5 天后重复打同副本且有分金 →

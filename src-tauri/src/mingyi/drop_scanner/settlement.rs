@@ -18,8 +18,7 @@ use rusqlite::{params, Connection, OpenFlags};
 
 use super::{
     analyze_completion_candidate_cached, is_exact_boss_kill_reward_msg, match_raid_name,
-    ChatlogMeta, CompletionProof, EvidenceCache, JclAnalysis, JclFileInfo, RaidBossCoverage,
-    RaidEntry,
+    ChatlogMeta, CompletionProof, EvidenceCache, JclAnalysis, JclFileInfo, RaidEntry,
 };
 
 /// 邻近尝试边界歧义判定的重叠容差（秒）。
@@ -69,6 +68,9 @@ impl SettlementRejectReason {
 ///
 /// 输入中的所有 JCL（包括未配置副本）仅用于消除相邻尝试、切图和未闭合战斗
 /// 的歧义；若不存在目标首领候选，本函数不会读取 chatlog 或重扫其它 JCL 内容。
+///
+/// 不接收 CD 预判结果：结算补强是击杀证据的兜底，任何手工记录（尤其是
+/// `bossNames` 为空的「打了没过、只发工资」记录）都不应让它跳过。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn select_settlement_promotions(
     chatlogs: &[ChatlogMeta],
@@ -80,7 +82,6 @@ pub(super) fn select_settlement_promotions(
     scan_end_ms: i64,
     known_next_jcl_time: Option<i64>,
     evidence: &EvidenceCache,
-    covered_raids: &std::collections::HashMap<String, RaidBossCoverage>,
 ) -> HashSet<String> {
     if expected_uid.is_empty() {
         return HashSet::new();
@@ -91,17 +92,6 @@ pub(super) fn select_settlement_promotions(
         let Some(raid) = match_raid_name(&jcl.raid_display_name, raids) else {
             continue;
         };
-        // 调用方已预判该首领本 CD 周期已被手工记录确认：补强即使成功，
-        // 写入时也会被 CD 检查丢弃，直接跳过候选的 JCL 重读与 chatlog 查询。
-        // 注意只跳过「已确认的那个首领」：同副本里还没被确认的首领仍要补，
-        // 且只跳过候选判定，all_jcl_files 仍完整用于 settlement_end_ms 边界。
-        if covered_raids
-            .get(&raid.raid_id)
-            .map(|coverage| coverage.covers(&jcl.boss_name))
-            .unwrap_or(false)
-        {
-            continue;
-        }
         if !raid.bosses.iter().any(|(_, name)| name == &jcl.boss_name) {
             continue;
         }
@@ -420,7 +410,6 @@ mod tests {
             130_000,
             None,
             &EvidenceCache::new(),
-            &HashMap::new(),
         );
         assert_eq!(promotions, HashSet::from([file_name]));
         fs::remove_file(path).unwrap();
@@ -443,7 +432,6 @@ mod tests {
             130_000,
             None,
             &EvidenceCache::new(),
-            &HashMap::new(),
         );
         assert_eq!(
             promotions,
@@ -484,7 +472,6 @@ mod tests {
                 130_000,
                 None,
                 &EvidenceCache::new(),
-                &HashMap::new(),
             )
             .is_empty(),
             "窗口外的 10 金不能补记"
@@ -616,7 +603,6 @@ mod tests {
                 130_000,
                 None,
                 &EvidenceCache::new(),
-                &HashMap::new(),
             ),
             HashSet::from([file_name.clone()]),
             "中断邻居的末事件早于候选窗口时不得阻断补强"
@@ -634,7 +620,6 @@ mod tests {
                 130_000,
                 None,
                 &EvidenceCache::new(),
-                &HashMap::new(),
             )
             .is_empty(),
             "末事件落在候选结束前 30 秒内仍须视为歧义"
@@ -743,7 +728,6 @@ mod tests {
             scan_end_ms,
             None,
             &EvidenceCache::new(),
-            &HashMap::new(),
         );
         let target = "2026-11-09-20-51-00-25人普通洛阳之战(835)-史朝义(139312).jcl";
         assert!(
@@ -1002,7 +986,6 @@ mod tests {
                 hms(23, 59, 59),
                 None,
                 &EvidenceCache::new(),
-                &HashMap::new(),
             );
             println!("map_id={map_id} promotions={promotions:?}");
             assert!(
@@ -1170,7 +1153,6 @@ mod tests {
                 scan_end_ms,
                 None,
                 &EvidenceCache::new(),
-                &HashMap::new(),
             );
             if promotions.is_empty() {
                 continue;
@@ -1338,7 +1320,6 @@ mod tests {
                 scan_end_ms,
                 None,
                 &EvidenceCache::new(),
-                &HashMap::new(),
             );
             for name in &promotions {
                 if let Some(a) = analyses.get_mut(name) {
