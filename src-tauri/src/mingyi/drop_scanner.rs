@@ -1838,9 +1838,11 @@ fn normalize_treasure_boss_name(name: &str) -> String {
 
 // 不同难度的宝箱模板。洛阳原始 JCL 中，垂天浮屠宝箱与阿史那承庆宝箱曾同秒同坐标出现。
 // 使用当前副本的业务首领 ID，以区分阆风悬城的同名首领。
+// 141646=10人本、141647=25人普通、141651=25人英雄，三档模板各不相同。
 const TREASURE_BOX_ALIASES: &[(i64, &str, &str)] = &[
     (141646, "垂天浮屠", "luoyangzhizhan_4"),
     (141647, "垂天浮屠", "luoyangzhizhan_4"),
+    (141651, "垂天浮屠", "luoyangzhizhan_4"),
 ];
 
 fn match_treasure_box_alias<'a>(
@@ -11299,6 +11301,7 @@ mod tests {
         for (template, prefix, boss_id, participates, stale, expected) in [
             (141647, "垂天浮屠", owner, true, false, true),
             (141646, "垂天浮屠", owner, true, false, true),
+            (141651, "垂天浮屠", owner, true, false, true),
             (141648, "垂天浮屠", owner, true, false, false),
             (141647, "垂天浮屠幻影", owner, true, false, false),
             (
