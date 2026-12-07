@@ -1,6 +1,6 @@
 [package]
 name = "jx3-raid-manager"
-version = "2.2.14"
+version = "2.2.15"
 description = "剑网三副本管家"
 authors = ["lesswhite810"]
 license = "MIT"
