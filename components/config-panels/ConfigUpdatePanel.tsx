@@ -144,7 +144,7 @@ export const ConfigUpdatePanel: React.FC<ConfigUpdatePanelProps> = ({
                         </div>
                         <span className="text-xs text-muted">
                             {updateCheckResult!.isPortable
-                                ? '便携版请前往 GitHub 下载'
+                                ? '便携版请前往 Gitee 下载'
                                 : '确认更新后将自动下载安装'}
                         </span>
                     </div>

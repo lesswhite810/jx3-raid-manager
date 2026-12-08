@@ -511,7 +511,7 @@ function App() {
 
     if (updateCheckResult.isPortable) {
       await updaterService.openReleasePage(updateCheckResult.releaseUrl);
-      toast.info('已打开 GitHub Release 下载页');
+      toast.info('已打开 Gitee 发行版下载页');
       setShowUpdateDialog(false);
       return;
     }

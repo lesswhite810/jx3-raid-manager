@@ -435,7 +435,9 @@ jobs:
           git push origin HEAD:master
 
   mirror-code:
-    needs: release
+    needs:
+      - prepare
+      - release
     runs-on: ubuntu-latest
     concurrency:
       group: gitee-code-mirror
@@ -454,6 +456,26 @@ jobs:
       - name: Mirror GitHub master and tags to Gitee
         run: node scripts/sync-gitee-mirror.mjs --skip-if-missing-target
         env:
+          GITEE_PUSH_URL: ${{ secrets.GITEE_PUSH_URL }}
+
+      # Gitee 没有发行版时，便携版更新按钮打开的 releases/tag/vX 会 404，
+      # 因此每个版本都在 Gitee 自动创建发行版，并上传安装版、便携版与更新清单。
+      - name: Publish Gitee release
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${GITEE_PUSH_URL:-}" ]]; then
+            echo "Missing GITEE_PUSH_URL, skipping Gitee release publish"
+            exit 0
+          fi
+
+          version="${{ needs.prepare.outputs.version }}"
+          mkdir -p tmp/gitee-release-assets
+          gh release download "v${version}" --dir tmp/gitee-release-assets --clobber
+          node scripts/sync-gitee-release.mjs --version "${version}" --assets-dir tmp/gitee-release-assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITEE_PUSH_URL: ${{ secrets.GITEE_PUSH_URL }}
 
   success:

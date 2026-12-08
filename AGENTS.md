@@ -30,6 +30,7 @@ npm run lint
 npm run coverage
 npm run release:notes -- v2.1.6 release-notes/v2.1.6.md
 npm run version:prepare -- --next-patch-from 2.1.19
+node scripts/sync-gitee-release.mjs --version 2.2.14 --assets-dir tmp/gitee-release-assets
 ```
 
 - `npm run tauri build`：本地默认只生成可执行文件，不打安装包。
@@ -187,6 +188,9 @@ npm run version:prepare -- --next-patch-from 2.1.19
 - 源码镜像可由 `.github/workflows/gitee-mirror.yml` 单独触发，无需构建应用。默认保留 Gitee 独有标签；仅在确认需要清理时显式设置 `prune_tags=true`。同步后确认两端 `master` SHA、GitHub 所有标签的对象 SHA 和剥离后的目标 SHA 一致，并单列 Gitee 独有标签。仅同步 `master` 与标签，禁止用 `git push --mirror` 删除 `updater-assets` 等其他分支。
 - 自动更新发布后要确认 release 中包含 `latest.json`，不要只检查安装包和 `.sig`。
 - 自动更新相关资产标签保持一致：`latest.json` 显示“自动更新元数据”，`.sig` 显示“自动更新签名文件”。
+- 便携版不支持应用内自动更新，更新弹窗只打开 Gitee 发行版页面，因此每个版本都由 `mirror-code` 任务调用 `scripts/sync-gitee-release.mjs` 在 Gitee 自动创建发行版，并上传 `_x64-setup.exe`、`.sig`、便携版 `JX3RaidManager_v<version>.exe` 与 `latest.json`。Gitee 上没有对应发行版时，该页面会 404，便携版用户拿不到下载。
+- Gitee 会对 raw 文件与发行版正文做内容审核：命中审核词（例如网络加速客户端名称）时 raw 会直接返回 HTTP 451，客户端更新检查失败。`scripts/giteeReleaseNotes.mjs` 会在生成 Gitee 通道 `latest.json` 与发行版正文前自动替换这些表述，写入发布说明时应尽量使用“网络加速工具”“系统网络设置”等中性说法。
+- 国内用户可能无法访问 GitHub，Gitee 通道必须可用：更新清单使用 `https://gitee.com/<repo>/raw/updater-assets/updater/latest.json`，安装包使用同分支的 raw 链接（Gitee raw 免登录只支持 10MB 以内的文件，便携版因此只能挂在发行版附件里）。
 
 ## 10. 中文防乱码规则
 

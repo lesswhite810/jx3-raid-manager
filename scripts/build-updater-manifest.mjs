@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { hasGiteeBlockedKeywords, sanitizeReleaseNotesForGitee } from './giteeReleaseNotes.mjs';
+
 const [tag, channel = 'github', customOutputPath] = process.argv.slice(2);
 
 if (!tag) {
@@ -40,9 +42,17 @@ if (!fs.existsSync(signaturePath)) {
 
 const notes = fs.readFileSync(releaseNotesPath, 'utf8').trim();
 const signature = fs.readFileSync(signaturePath, 'utf8').trim();
+
+// Gitee 会对 raw 文件做内容审核，命中审核词时整个 latest.json 会变成 451，
+// 国内用户的更新检查会直接失败，所以 Gitee 通道统一使用中性表述。
+const manifestNotes = channel === 'gitee' ? sanitizeReleaseNotesForGitee(notes) : notes;
+if (channel === 'gitee' && hasGiteeBlockedKeywords(notes)) {
+  console.warn('Gitee 更新清单已替换发布说明中的敏感表述，避免文件被内容审核拦截');
+}
+
 const manifest = {
   version,
-  notes,
+  notes: manifestNotes,
   pub_date: new Date().toISOString(),
   platforms: {
     'windows-x86_64': {
