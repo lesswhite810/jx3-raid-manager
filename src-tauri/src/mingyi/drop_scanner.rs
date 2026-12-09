@@ -581,7 +581,7 @@ pub(super) struct ChatlogRecord {
 
 /// 可供待确认记录核对的非首领奖励候选。
 /// 金额保留到铜，避免 27 金 70 银 11 铜在后端候选阶段被截成 27 金。
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 struct IncomeCandidate {
     id: String,
     #[serde(rename = "time")]
@@ -4051,11 +4051,26 @@ fn collect_income_candidates(
         .collect()
 }
 
+/// 底薪收入判定结果。
+/// `salary_fallback_candidate` 仅在「有底薪公告但没有任何 ≥ 底薪的整金入账」时非空：
+/// 此时收入回退填入公告底薪值（推算值），并生成一条以 `salary-announce-` 为前缀的
+/// 伪候选注入确认弹窗，强制用户核对后再入账——公告底薪是四舍五入值，实际到账可能
+/// 更少（如分成邮件），静默填入会让用户把推算值当真实值确认。
+#[derive(Debug, PartialEq)]
+struct IncomeResolution {
+    total_gold: i64,
+    income_matched: bool,
+    income_review_required: bool,
+    income_time_sec: Option<i64>,
+    salary_fallback_candidate: Option<IncomeCandidate>,
+}
+
 fn resolve_income_amount(
     candidates: &[IncomeCandidate],
     last_jcl_sec: i64,
     base_salary: Option<i64>,
-) -> (i64, bool, bool, Option<i64>) {
+    salary_announce_sec: Option<i64>,
+) -> IncomeResolution {
     let post_jcl: Vec<&IncomeCandidate> = candidates
         .iter()
         .filter(|candidate| candidate.time_sec > last_jcl_sec)
@@ -4066,18 +4081,276 @@ fn resolve_income_amount(
         // 多笔或含银/铜的入账无法确定归属，仍转人工核对。
         if post_jcl.len() == 1 && post_jcl[0].amount_copper % 10_000 == 0 {
             let candidate = post_jcl[0];
-            return (candidate.gold, true, false, Some(candidate.time_sec));
+            return IncomeResolution {
+                total_gold: candidate.gold,
+                income_matched: true,
+                income_review_required: false,
+                income_time_sec: Some(candidate.time_sec),
+                salary_fallback_candidate: None,
+            };
         }
-        return (0, false, true, None);
+        return IncomeResolution {
+            total_gold: 0,
+            income_matched: false,
+            income_review_required: true,
+            income_time_sec: None,
+            salary_fallback_candidate: None,
+        };
     }
     match base_salary {
-        Some(salary) => candidates
-            .iter()
-            .find(|candidate| candidate.gold >= salary)
-            .map(|candidate| (candidate.gold, true, false, Some(candidate.time_sec)))
-            .unwrap_or((salary, false, false, None)),
-        None => (0, false, false, None),
+        Some(salary) => match candidates.iter().find(|candidate| candidate.gold >= salary) {
+            Some(candidate) => IncomeResolution {
+                total_gold: candidate.gold,
+                income_matched: true,
+                income_review_required: false,
+                income_time_sec: Some(candidate.time_sec),
+                salary_fallback_candidate: None,
+            },
+            None => {
+                // 有底薪公告但没匹配到实际到账：回退填入公告底薪值并强制核对。
+                // 伪候选时间取底薪播报时间（播报即分配时刻），ID 含时间戳保证重扫稳定。
+                let salary_fallback_candidate = salary_announce_sec.map(|announce_sec| {
+                    IncomeCandidate {
+                        id: format!("salary-announce-{}", announce_sec),
+                        time_sec: announce_sec,
+                        gold: salary,
+                        silver: 0,
+                        copper: 0,
+                        amount_copper: salary * 10_000,
+                    }
+                });
+                IncomeResolution {
+                    total_gold: salary,
+                    income_matched: false,
+                    income_review_required: true,
+                    income_time_sec: None,
+                    salary_fallback_candidate,
+                }
+            }
+        },
+        None => IncomeResolution {
+            total_gold: 0,
+            income_matched: false,
+            income_review_required: false,
+            income_time_sec: None,
+            salary_fallback_candidate: None,
+        },
     }
+}
+
+/// 在预加载的 chatlog 记录中查找时间窗口内最后一条「每人底薪」播报的时间（秒）。
+///
+/// 与 `extract_drops_from_records` 的底薪提取口径一致（取窗口内最后一条已核验播报），
+/// 供底薪回退伪候选使用——伪候选金额即该播报的底薪值，时间即播报时间。
+fn last_salary_announce_sec(
+    records: &[ChatlogRecord],
+    start_time_ms: i64,
+    end_time_ms: i64,
+) -> Option<i64> {
+    let start_sec = start_time_ms / 1000;
+    let end_sec = end_time_ms / 1000;
+    let start_idx = records.partition_point(|r| r.time_sec < start_sec);
+    let end_idx = records.partition_point(|r| r.time_sec <= end_sec);
+    records[start_idx..end_idx]
+        .iter()
+        .rev()
+        .find(|record| {
+            record.identity_verified
+                && (record.msg_type == "MSG_ROOM" || record.msg_type == "MSG_WHISPER")
+                && SALARY_RE.is_match(&record.text)
+        })
+        .map(|record| record.time_sec)
+}
+
+/// 从 JCL 文件中提取参战玩家名集合（type=4 玩家信息事件）。
+///
+/// JCL 每行按 TAB 分列，`event_type=4` 为玩家信息：`{玩家ID,"名字·服务器",...}`。
+/// 玩家名含"·服务器"后缀，与聊天频道消息里的名字格式一致；归一化空格后返回。
+/// 解析失败或文件不可读的条目静默跳过，返回空集合表示无法估算。
+fn extract_jcl_player_names(jcl_paths: &[PathBuf]) -> std::collections::HashSet<String> {
+    use std::io::BufRead;
+    let gbk = encoding_rs::GBK;
+    let mut players = std::collections::HashSet::new();
+    for path in jcl_paths {
+        let Ok(file) = std::fs::File::open(path) else {
+            continue;
+        };
+        let reader = std::io::BufReader::new(file);
+        for line in reader.split(b'\n') {
+            let Ok(line_bytes) = line else { continue };
+            // 按最少 TAB 分列，第 5 列为 event_type、第 6 列为 LUA_DATA
+            let mut fields_of_line: Vec<&[u8]> = Vec::with_capacity(6);
+            let mut start = 0;
+            for (i, &b) in line_bytes.iter().enumerate() {
+                if b == b'\t' {
+                    fields_of_line.push(&line_bytes[start..i]);
+                    start = i + 1;
+                    if fields_of_line.len() >= 5 {
+                        break;
+                    }
+                }
+            }
+            if fields_of_line.len() >= 5 {
+                fields_of_line.push(&line_bytes[start..]);
+            }
+            if fields_of_line.len() < 6 || fields_of_line[4] != b"4" {
+                continue;
+            }
+            let lua = gbk.decode(fields_of_line[5]).0;
+            let inner = lua
+                .trim()
+                .strip_prefix('{')
+                .and_then(|s| s.strip_suffix('}'))
+                .unwrap_or(lua.trim());
+            // {玩家ID,"名字·服务器",...}：第 2 个逗号分隔字段为玩家名
+            if let Some(name_field) = inner.split(',').nth(1) {
+                let name = normalize_role_name(name_field.trim().trim_matches('"'));
+                if !name.is_empty() {
+                    players.insert(name);
+                }
+            }
+        }
+    }
+    players
+}
+
+/// 全场拍卖购买总额估算结果。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SalaryEstimate {
+    /// 估算的平均每人工资（金，整数除法向下取整）
+    average_gold: i64,
+    /// 最后一条合格购买消息的时间（秒），用作估算伪候选的展示时间
+    last_purchase_sec: Option<i64>,
+}
+
+/// 用全场拍卖购买记录估算副本总收入。
+///
+/// 规则（与实际拍团结算一致）：
+/// - 汇总时间窗内 MSG_ROOM 的 `[买家]花费[金额]购买了[物品]` 消息；
+/// - 买家必须是 JCL 中出现的参战角色（防混入其他副本的购买消息）；
+/// - 物品必须有对应的团长分配记录 `[分配者]将[物品]以[金额]记录给了[接收者]`，
+///   且分配者与接收者都必须是 JCL 参战角色（确保是本场掉落的实际成交）；
+/// - 金额支持金砖格式（如"27金砖600金"=270600金）。
+///
+/// 返回总购买金额（金）与最后一条合格购买的时间。时间窗结束点由调用方传入
+/// （最后一个 JCL 之后的底薪播报时间，无底薪时为 chatlog_end）。
+fn estimate_raid_income_from_purchases(
+    records: &[ChatlogRecord],
+    start_time_ms: i64,
+    end_time_ms: i64,
+    jcl_players: &std::collections::HashSet<String>,
+) -> (i64, Option<i64>) {
+    let start_sec = start_time_ms / 1000;
+    let end_sec = end_time_ms / 1000;
+    let start_idx = records.partition_point(|r| r.time_sec < start_sec);
+    let end_idx = records.partition_point(|r| r.time_sec <= end_sec);
+    let relevant = &records[start_idx..end_idx];
+
+    // 第一遍：收集合格分配记录的物品名（分配者与接收者都是 JCL 参战角色）
+    let mut allocated_items: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    for record in relevant {
+        if record.msg_type != "MSG_ROOM" || !record.identity_verified {
+            continue;
+        }
+        if let Some(caps) = ALLOCATE_TO_RE.captures(&record.text) {
+            let allocater = normalize_role_name(&caps[1]);
+            let receiver = normalize_role_name(&caps[4]);
+            if jcl_players.contains(&allocater) && jcl_players.contains(&receiver) {
+                allocated_items.insert(caps[2].to_string());
+            }
+        }
+    }
+
+    // 第二遍：累加合格购买金额（买家是 JCL 角色，物品有对应分配记录）
+    let mut total_income_gold: i64 = 0;
+    let mut last_purchase_sec: Option<i64> = None;
+    for record in relevant {
+        if record.msg_type != "MSG_ROOM" || !record.identity_verified {
+            continue;
+        }
+        let Some(caps) = EXPENSE_MSG_RE.captures(&record.text) else {
+            continue;
+        };
+        let buyer = normalize_role_name(&caps[1]);
+        if !jcl_players.contains(&buyer) {
+            continue;
+        }
+        if !allocated_items.contains(caps[3].trim_matches('"')) {
+            continue;
+        }
+        total_income_gold += parse_expense_amount(&caps[2]);
+        last_purchase_sec = Some(record.time_sec);
+    }
+    (total_income_gold, last_purchase_sec)
+}
+
+/// 按工资阈值过滤收入候选并完成收入判定。
+///
+/// 阈值来源：有底薪公告时用公告值（公告本身就是 总收入÷人数 的结果）；
+/// 无公告时用购买汇总估算的平均工资。明显小于阈值的战后候选（拍卖分成、
+/// 零钱拾取）不是工资，直接排除：
+/// - 过滤后恰好剩一条整金候选 → 走单候选自动入账；
+/// - 全部候选被排除（原始候选非空）→ 收入预填估算工资并注入
+///   `salary-estimate-` 伪候选强制核对（推算值不能静默入账）。
+///
+/// 返回 (过滤后候选, 收入判定)。
+fn filter_and_resolve_income(
+    income_candidates: &[IncomeCandidate],
+    last_jcl_sec: i64,
+    base_salary: Option<i64>,
+    salary_announce_sec: Option<i64>,
+    salary_estimate: Option<SalaryEstimate>,
+) -> (Vec<IncomeCandidate>, IncomeResolution) {
+    let threshold = base_salary
+        .map(|salary| salary)
+        .or_else(|| salary_estimate.map(|estimate| estimate.average_gold));
+    let filtered: Vec<IncomeCandidate> = match threshold {
+        Some(threshold) => income_candidates
+            .iter()
+            .filter(|candidate| candidate.gold >= threshold)
+            .cloned()
+            .collect(),
+        None => income_candidates.to_vec(),
+    };
+    let mut resolution =
+        resolve_income_amount(&filtered, last_jcl_sec, base_salary, salary_announce_sec);
+
+    let original_post_jcl_count = income_candidates
+        .iter()
+        .filter(|candidate| candidate.time_sec > last_jcl_sec)
+        .count();
+    let filtered_post_jcl_count = filtered
+        .iter()
+        .filter(|candidate| candidate.time_sec > last_jcl_sec)
+        .count();
+    if base_salary.is_none()
+        && original_post_jcl_count > 0
+        && filtered_post_jcl_count == 0
+    {
+        if let Some(estimate) = salary_estimate {
+            log::info!(
+                "[DropScanner] 战后收入候选全部小于估算平均工资 {} 金，收入预填估算值待核对",
+                estimate.average_gold
+            );
+            let anchor_sec = estimate.last_purchase_sec.unwrap_or(last_jcl_sec);
+            resolution = IncomeResolution {
+                total_gold: estimate.average_gold,
+                income_matched: false,
+                income_review_required: true,
+                income_time_sec: None,
+                salary_fallback_candidate: Some(IncomeCandidate {
+                    id: format!("salary-estimate-{}", anchor_sec),
+                    time_sec: anchor_sec,
+                    gold: estimate.average_gold,
+                    silver: 0,
+                    copper: 0,
+                    amount_copper: estimate.average_gold * 10_000,
+                }),
+            };
+        }
+    }
+    (filtered, resolution)
 }
 
 /// chatlog 文件的元数据：每个文件只打开一次，读取时间范围与角色 UID。
@@ -4700,6 +4973,9 @@ fn upsert_raid_drop_record(
     gold_income: i64,
     income_time_sec: Option<i64>,
     income_candidates: &[IncomeCandidate],
+    // 收入是否需要人工核对（多候选/底薪回退）。用于 incomeSelection 标记，
+    // 前端虽不直接读该字段，但保持数据口径与 UI 强制核对机制一致。
+    income_review_required: bool,
     gold_expense: i64,
     filtered_jcl_files: &[String],
     record_status: &str,
@@ -5490,7 +5766,16 @@ fn upsert_raid_drop_record(
             parts.push(format!("购买装备: {}", purchased_equipment.join("、")));
         }
         if parts.is_empty() {
-            format!("自动扫描记录 - {}", now)
+            // 标题用副本开始时间而非扫描时刻：扫描可能发生在副本结束数小时后，
+            // 用扫描时间会让用户误以为记录时间错了（副本时间以 record_date 展示为准）
+            let start_time = chrono::DateTime::from_timestamp_millis(instance.start_time)
+                .map(|dt| {
+                    dt.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_else(|| now.clone());
+            format!("自动扫描记录 - {}", start_time)
         } else {
             parts.join(" | ")
         }
@@ -5569,7 +5854,7 @@ fn upsert_raid_drop_record(
         "goldIncome": gold_income,
         "incomeTime": income_time_sec,
         "incomeCandidates": income_candidates,
-        "incomeSelection": if gold_income == 0 && !income_candidates.is_empty() {
+        "incomeSelection": if income_review_required {
             "review-required"
         } else if income_candidates.len() == 1 {
             "automatic-single-candidate"
@@ -6766,25 +7051,108 @@ pub fn scan_raid_drops_with_raids(
         //   （团长发放底薪时的"你获得：XXX金"记录，金额通常等于或略大于底薪）
         // - 无底薪：最后一战之后恰好一笔整金入账时自动入账（单候选自动核对）；
         //   多笔或含银/铜时保留为候选，待用户核对
-        // - 找不到匹配记录时：有底薪回退到底薪值，无底薪收入记为 0（不虚高）
-        // 返回 (total_gold, income_matched, income_review_required, income_time_sec)：
+        // - 找不到匹配记录时：有底薪回退到底薪值（推算值，注入"公告底薪"伪候选强制
+        //   核对），无底薪收入记为 0（不虚高）
         // income_matched 表示是否命中真实收入记录，供副本完成判定使用；
         // income_time_sec 是命中工资的发放时间（秒），写入 data.incomeTime 作为
         // 「工资终结点」——后续扫描判定新场次时使用；未经核对的候选不能作为收入命中信号。
         all_income_records.sort_by_key(|(t, _)| *t);
         let last_jcl_sec = instance.last_jcl_time / 1000;
-        let (total_gold, income_matched, income_review_required, income_time_sec) =
-            resolve_income_amount(&income_candidates, last_jcl_sec, base_salary);
+        let salary_announce_sec = last_salary_announce_sec(
+            &preloaded_records,
+            chatlog_start,
+            chatlog_end,
+        );
+        // 无底薪公告时用全场拍卖购买汇总估算平均工资（作为候选过滤阈值）：
+        // 购买/分配双方都必须是 JCL 中出现的参战角色，时间窗覆盖
+        // [chatlog_start, 最后底薪播报（无则 chatlog_end)]。有底薪公告时
+        // 公告值本身就是 平均工资，直接作为阈值，无需估算。
+        let salary_estimate: Option<SalaryEstimate> = if base_salary.is_none() {
+            let has_post_jcl = income_candidates
+                .iter()
+                .any(|candidate| candidate.time_sec > last_jcl_sec);
+            if !has_post_jcl {
+                None
+            } else {
+                let jcl_paths: Vec<PathBuf> = instance
+                    .jcl_files
+                    .iter()
+                    .map(|file_name| combat_logs_dir.join(file_name))
+                    .collect();
+                let jcl_players = extract_jcl_player_names(&jcl_paths);
+                if jcl_players.is_empty() {
+                    None
+                } else {
+                    let estimate_window_end_ms = salary_announce_sec
+                        .map(|sec| sec * 1000)
+                        .unwrap_or(chatlog_end);
+                    let (total_income_gold, last_purchase_sec) =
+                        estimate_raid_income_from_purchases(
+                            &preloaded_records,
+                            chatlog_start,
+                            estimate_window_end_ms,
+                            &jcl_players,
+                        );
+                    let member_count = if instance.raid_display_name.contains("10人") {
+                        10
+                    } else if instance.raid_display_name.contains("25人") {
+                        25
+                    } else {
+                        0
+                    };
+                    if total_income_gold > 0 && member_count > 0 {
+                        let average_gold = total_income_gold / member_count;
+                        if average_gold > 0 {
+                            log::info!(
+                                "[DropScanner] 购买汇总估算工资: 总收入 {} 金 ÷ {} 人 = 平均 {} 金（合格购买角色均来自 JCL）",
+                                total_income_gold,
+                                member_count,
+                                average_gold
+                            );
+                            Some(SalaryEstimate {
+                                average_gold,
+                                last_purchase_sec,
+                            })
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            }
+        } else {
+            None
+        };
+        let (filtered_income_candidates, resolution) = filter_and_resolve_income(
+            &income_candidates,
+            last_jcl_sec,
+            base_salary,
+            salary_announce_sec,
+            salary_estimate,
+        );
+        let total_gold = resolution.total_gold;
+        let income_matched = resolution.income_matched;
+        let income_review_required = resolution.income_review_required;
+        let income_time_sec = resolution.income_time_sec;
         let post_jcl_income_count = income_candidates
             .iter()
             .filter(|candidate| candidate.time_sec > last_jcl_sec)
             .count();
         if income_review_required {
-            log::info!(
-                "[DropScanner] 收入候选需人工确认: last_jcl_sec={}, candidates={}",
-                last_jcl_sec,
-                post_jcl_income_count
-            );
+            if let Some(pseudo) = &resolution.salary_fallback_candidate {
+                log::info!(
+                    "[DropScanner] 有底薪公告但未匹配到实际到账，收入回退为公告底薪并待核对: amount={}金, announce_sec={}",
+                    pseudo.gold,
+                    pseudo.time_sec
+                );
+            } else {
+                log::info!(
+                    "[DropScanner] 收入候选需人工确认: last_jcl_sec={}, candidates={}",
+                    last_jcl_sec,
+                    post_jcl_income_count
+                );
+            }
         } else if base_salary.is_none() && post_jcl_income_count == 1 {
             log::info!(
                 "[DropScanner] 无底薪公告，最后一战后单笔整金入账自动入账: last_jcl_sec={}, amount={}金",
@@ -6850,8 +7218,8 @@ pub fn scan_raid_drops_with_raids(
 
         let role_id_opt: Option<String> = Some(db_identity.role_id.clone());
         let drops_vec: Vec<String> = drops.into_iter().collect();
-        let review_income_candidates: Vec<IncomeCandidate> = if income_review_required {
-            income_candidates
+        let mut review_income_candidates: Vec<IncomeCandidate> = if income_review_required {
+            filtered_income_candidates
                 .iter()
                 .filter(|candidate| candidate.time_sec > last_jcl_sec)
                 .cloned()
@@ -6859,6 +7227,13 @@ pub fn scan_raid_drops_with_raids(
         } else {
             Vec::new()
         };
+        // 工资推算伪候选（公告底薪回退 / 无底薪购买汇总估算）：注入确认弹窗
+        // 强制用户核对，避免静默把推算值当真实到账入账。
+        if let Some(pseudo) = resolution.salary_fallback_candidate {
+            if !review_income_candidates.iter().any(|c| c.id == pseudo.id) {
+                review_income_candidates.push(pseudo);
+            }
+        }
 
         if let Err(e) = upsert_raid_drop_record(
             &conn,
@@ -6876,6 +7251,7 @@ pub fn scan_raid_drops_with_raids(
             total_gold,
             income_time_sec,
             &review_income_candidates,
+            income_review_required,
             total_expense,
             &filtered_jcl_files,
             record_status,
@@ -11805,23 +12181,301 @@ mod tests {
         ];
         // 多笔战后入账：无法确定归属，仍需人工核对
         assert_eq!(
-            resolve_income_amount(&candidates, 100, None),
-            (0, false, true, None)
+            resolve_income_amount(&candidates, 100, None, None),
+            IncomeResolution {
+                total_gold: 0,
+                income_matched: false,
+                income_review_required: true,
+                income_time_sec: None,
+                salary_fallback_candidate: None,
+            }
         );
         // 恰好一笔整金入账（b，0银0铜）：单候选自动入账
         assert_eq!(
-            resolve_income_amount(&candidates[1..], 100, None),
-            (1540, true, false, Some(102))
+            resolve_income_amount(&candidates[1..], 100, None, None),
+            IncomeResolution {
+                total_gold: 1540,
+                income_matched: true,
+                income_review_required: false,
+                income_time_sec: Some(102),
+                salary_fallback_candidate: None,
+            }
         );
         // 恰好一笔但带银/铜（a）：零钱拾取不能自动当作工资
         assert_eq!(
-            resolve_income_amount(&candidates[..1], 100, None),
-            (0, false, true, None)
+            resolve_income_amount(&candidates[..1], 100, None, None),
+            IncomeResolution {
+                total_gold: 0,
+                income_matched: false,
+                income_review_required: true,
+                income_time_sec: None,
+                salary_fallback_candidate: None,
+            }
         );
         assert_eq!(
-            resolve_income_amount(&candidates, 100, Some(100)),
-            (1540, true, false, Some(102))
+            resolve_income_amount(&candidates, 100, Some(100), None),
+            IncomeResolution {
+                total_gold: 1540,
+                income_matched: true,
+                income_review_required: false,
+                income_time_sec: Some(102),
+                salary_fallback_candidate: None,
+            }
         );
+    }
+
+    /// 构造一条已核验的房间频道消息记录。
+    fn room_rec(text: &str, time_sec: i64) -> ChatlogRecord {
+        let mut record = chat_rec("MSG_ROOM", text, time_sec);
+        record.identity_verified = true;
+        record
+    }
+
+    /// 估算购买汇总：买家与分配双方都必须是 JCL 参战角色，物品必须有
+    /// 对应的团长分配记录，金额支持金砖格式。
+    ///
+    /// 回归场景：2026-12-08 少年白了发 10人洛阳之战，全场购买汇总 7600 金。
+    #[test]
+    fn estimate_raid_income_requires_jcl_roles_and_allocation_records() {
+        let mut players = std::collections::HashSet::new();
+        players.insert("桃蜜·梦江南".to_string());
+        players.insert("玄盾·破阵子".to_string());
+        players.insert("砚予予·绝代天骄".to_string());
+
+        let records = vec![
+            // 合格分配 + 对应购买：1000 金
+            room_rec("[桃蜜·梦江南]将[泽天陨铁]以[1000金]记录给了[砚予予·绝代天骄]", 200),
+            room_rec("[砚予予·绝代天骄]花费[1000金]购买了[泽天陨铁]", 201),
+            // 合格分配 + 金砖购买：1金砖500金 = 10500 金
+            room_rec("[桃蜜·梦江南]将[镇渊石]以[10500金]记录给了[玄盾·破阵子]", 202),
+            room_rec("[玄盾·破阵子]花费[1金砖500金]购买了[镇渊石]", 203),
+            // 买家不在 JCL 玩家中：不计入（其他副本的消息）
+            room_rec("[路人甲·梦江南]花费[500金]购买了[泽天陨铁]", 204),
+            // 分配者不在 JCL 玩家中：物品不进分配集合，对应购买不计入
+            room_rec("[陌生人·梦江南]将[幻影甲]以[300金]记录给了[玄盾·破阵子]", 205),
+            room_rec("[玄盾·破阵子]花费[300金]购买了[幻影甲]", 206),
+            // 物品无任何分配记录：不计入
+            room_rec("[玄盾·破阵子]花费[200金]购买了[无分配物]", 207),
+            // 时间窗外（估算窗口 [0, 100秒]）的合格购买：不计入
+            room_rec("[桃蜜·梦江南]将[窗外物]以[800金]记录给了[玄盾·破阵子]", 400),
+            room_rec("[玄盾·破阵子]花费[800金]购买了[窗外物]", 401),
+        ];
+
+        let (total, last_sec) =
+            estimate_raid_income_from_purchases(&records, 0, 300_000, &players);
+        // 时间窗 [0, 300s]：窗内合格购买 = 泽天陨铁(1000) + 镇渊石(10500)
+        assert_eq!(total, 11_500, "仅合计 JCL 角色且有分配记录的购买（1000+10500）");
+        assert_eq!(last_sec, Some(203), "最后一条合格购买时间为 203");
+    }
+
+    /// 无底薪时用购买汇总估算平均工资过滤候选：全部候选小于估算工资时，
+    /// 收入预填估算值并注入估算伪候选强制核对。
+    ///
+    /// 回归场景：少年白了发 10人洛阳之战，9 条整金候选（100/64/32×4/64/1/1）
+    /// 全部是拍卖分成，小于估算平均工资，应全部排除。
+    #[test]
+    fn estimate_salary_filters_out_all_split_income_candidates() {
+        let candidates: Vec<IncomeCandidate> = [100, 64, 32, 32, 32, 32, 64, 1, 1]
+            .iter()
+            .enumerate()
+            .map(|(idx, gold)| IncomeCandidate {
+                id: format!("c-{}", idx),
+                time_sec: 200 + idx as i64,
+                gold: *gold,
+                silver: 0,
+                copper: 0,
+                amount_copper: gold * 10_000,
+            })
+            .collect();
+        let (filtered, resolution) = filter_and_resolve_income(
+            &candidates,
+            100, // last_jcl_sec：全部候选都在战后
+            None,
+            None,
+            Some(SalaryEstimate {
+                average_gold: 760,
+                last_purchase_sec: Some(207),
+            }),
+        );
+        assert!(
+            filtered.iter().filter(|c| c.time_sec > 100).count() == 0,
+            "小于估算工资的战后候选应全部被过滤"
+        );
+        assert_eq!(resolution.total_gold, 760, "收入预填估算平均工资");
+        assert!(resolution.income_review_required, "估算值必须强制核对");
+        assert_eq!(resolution.income_time_sec, None, "推算值不能作为工资终结点");
+        let pseudo = resolution
+            .salary_fallback_candidate
+            .expect("应注入估算伪候选");
+        assert_eq!(pseudo.id, "salary-estimate-207");
+        assert_eq!(pseudo.gold, 760);
+    }
+
+    /// 候选中大于估算工资的那条保留：过滤后恰好一条整金 → 自动入账。
+    #[test]
+    fn estimate_salary_keeps_candidate_above_threshold() {
+        let candidates = vec![
+            IncomeCandidate {
+                id: "small".into(),
+                time_sec: 101,
+                gold: 100,
+                silver: 0,
+                copper: 0,
+                amount_copper: 1_000_000,
+            },
+            IncomeCandidate {
+                id: "salary".into(),
+                time_sec: 102,
+                gold: 800,
+                silver: 0,
+                copper: 0,
+                amount_copper: 8_000_000,
+            },
+        ];
+        let (filtered, resolution) = filter_and_resolve_income(
+            &candidates,
+            100,
+            None,
+            None,
+            Some(SalaryEstimate {
+                average_gold: 706,
+                last_purchase_sec: Some(105),
+            }),
+        );
+        assert_eq!(
+            filtered.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec!["salary"],
+            "小于估算工资的候选被过滤，大于的保留"
+        );
+        assert_eq!(resolution.total_gold, 800);
+        assert!(resolution.income_matched, "过滤后单条整金候选自动入账");
+        assert!(!resolution.income_review_required);
+        assert_eq!(resolution.income_time_sec, Some(102));
+    }
+
+    /// 有底薪公告时公告值即过滤阈值：小于底薪的分成候选被过滤，
+    /// 大于底薪的候选正常匹配入账。
+    #[test]
+    fn announced_salary_used_as_filter_threshold() {
+        let candidates = vec![
+            IncomeCandidate {
+                id: "split".into(),
+                time_sec: 101,
+                gold: 100,
+                silver: 0,
+                copper: 0,
+                amount_copper: 1_000_000,
+            },
+            IncomeCandidate {
+                id: "salary".into(),
+                time_sec: 102,
+                gold: 1540,
+                silver: 0,
+                copper: 0,
+                amount_copper: 15_400_000,
+            },
+        ];
+        let (filtered, resolution) = filter_and_resolve_income(
+            &candidates,
+            100,
+            Some(1290),
+            None,
+            None,
+        );
+        assert_eq!(filtered.len(), 1, "小于底薪的候选被过滤");
+        assert_eq!(resolution.total_gold, 1540);
+        assert!(resolution.income_matched);
+    }
+
+    /// 原本就没有战后候选时不注入估算伪候选（无收入证据不虚填）。
+    #[test]
+    fn no_estimate_pseudo_candidate_without_original_candidates() {
+        let candidates = vec![IncomeCandidate {
+            id: "pre-jcl".into(),
+            time_sec: 50, // 战斗中入账，非战后候选
+            gold: 100,
+            silver: 0,
+            copper: 0,
+            amount_copper: 1_000_000,
+        }];
+        let (_, resolution) = filter_and_resolve_income(
+            &candidates,
+            100,
+            None,
+            None,
+            Some(SalaryEstimate {
+                average_gold: 760,
+                last_purchase_sec: Some(207),
+            }),
+        );
+        assert_eq!(resolution.total_gold, 0, "无战后候选时不预填估算值");
+        assert!(!resolution.income_review_required);
+        assert!(resolution.salary_fallback_candidate.is_none());
+    }
+
+    /// 有底薪公告但没有任何 ≥ 底薪的整金入账（如分成邮件金额均小于公告值）：
+    /// 收入回退填入公告底薪值，并生成"公告底薪"伪候选强制用户核对，
+    /// 而不是静默把推算值当真实到账。
+    ///
+    /// 回归来源：2026-12-08 洛阳之战 10人本，公告底薪与实际分成入账对不上，
+    /// 旧逻辑静默回退导致确认时毫无感知。
+    #[test]
+    fn salary_fallback_without_matching_income_injects_pseudo_candidate() {
+        let candidates = vec![IncomeCandidate {
+            id: "split-1".into(),
+            time_sec: 102,
+            gold: 100,
+            silver: 0,
+            copper: 0,
+            amount_copper: 1_000_000,
+        }];
+        // 底薪 1290，唯一候选 100 < 1290 → 回退并注入伪候选
+        let resolution =
+            resolve_income_amount(&candidates, 100, Some(1290), Some(2_000));
+        assert_eq!(resolution.total_gold, 1290, "收入应回退为公告底薪值");
+        assert!(!resolution.income_matched, "回退不是真实命中，不能作为收入命中信号");
+        assert!(
+            resolution.income_review_required,
+            "回退场景必须标记待核对，让用户在确认弹窗里核对"
+        );
+        assert_eq!(resolution.income_time_sec, None, "推算值不能作为工资终结点");
+        let pseudo = resolution
+            .salary_fallback_candidate
+            .expect("应生成公告底薪伪候选");
+        assert_eq!(pseudo.id, "salary-announce-2000");
+        assert_eq!(pseudo.time_sec, 2_000);
+        assert_eq!(pseudo.gold, 1290);
+        assert_eq!(pseudo.amount_copper, 12_900_000, "伪候选必须是整金，保证 UI 可勾选");
+    }
+
+    /// 拿不到底薪播报时间时回退不再注入伪候选，但仍标记待核对。
+    #[test]
+    fn salary_fallback_without_announce_time_still_requires_review() {
+        let candidates: Vec<IncomeCandidate> = Vec::new();
+        let resolution = resolve_income_amount(&candidates, 100, Some(710), None);
+        assert_eq!(resolution.total_gold, 710);
+        assert!(resolution.income_review_required);
+        assert!(resolution.salary_fallback_candidate.is_none());
+    }
+
+    /// 无底薪播报时间的场景：last_salary_announce_sec 与底薪提取口径一致，
+    /// 取窗口内最后一条已核验的「每人底薪」播报。
+    #[test]
+    fn last_salary_announce_sec_takes_latest_verified_announcement() {
+        let mut early = chat_rec("MSG_ROOM", "【团队】每人底薪：500金，都有都有", 100);
+        early.identity_verified = true;
+        let mut late = chat_rec("MSG_ROOM", "拍团目前总收入为：7100金，每人底薪：710金。", 200);
+        late.identity_verified = true;
+        let mut unverified = chat_rec("MSG_ROOM", "【团队】每人底薪：999金", 300);
+        unverified.identity_verified = false;
+
+        let records = vec![early, late, unverified];
+        assert_eq!(
+            last_salary_announce_sec(&records, 0, 400_000),
+            Some(200),
+            "应取窗口内最后一条已核验播报，未核验消息不计"
+        );
+        assert_eq!(last_salary_announce_sec(&records, 400_000, 800_000), None);
     }
 
     #[test]
@@ -11836,8 +12490,14 @@ mod tests {
             amount_copper: 15_403_050,
         }];
         assert_eq!(
-            resolve_income_amount(&candidates, 100, None),
-            (0, false, true, None)
+            resolve_income_amount(&candidates, 100, None, None),
+            IncomeResolution {
+                total_gold: 0,
+                income_matched: false,
+                income_review_required: true,
+                income_time_sec: None,
+                salary_fallback_candidate: None,
+            }
         );
     }
 
@@ -16821,6 +17481,7 @@ mod tests {
             gold_income,
             income_time_sec,
             &[],
+            false,
             0,
             jcl_files,
             "pending",
@@ -16906,6 +17567,45 @@ mod tests {
             |row| row.get(0),
         )
         .expect("pending 计数查询应成功")
+    }
+
+    /// 无特殊掉落时标题使用副本开始时间（本地时区 "YYYY-MM-DD HH:MM"），而非扫描时刻。
+    ///
+    /// 回归来源：2026-12-08 用户反馈 13:03 打的 10人洛阳之战，标题却显示
+    /// 「自动扫描记录 - 2026-12-08T21:58:12」（扫描发生在副本结束数小时后），
+    /// 被误认为记录时间错误。record_date 本身一直是准确的副本起点。
+    #[test]
+    fn test_upsert_notes_fallback_uses_instance_start_time() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        let start_time = 1_700_000_000_000_i64;
+        let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", start_time);
+        let jcl_files = vec!["boss-1.jcl".to_string()];
+
+        run_upsert_with(&conn, &instance, &role_id, &jcl_files, 0, &["史朝义".to_string()]);
+
+        let notes: String = conn
+            .query_row(
+                "SELECT json_extract(data, '$.notes') FROM records WHERE status = 'pending'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("应能读取 pending 记录的 notes");
+        let expected_start = chrono::DateTime::from_timestamp_millis(start_time)
+            .expect("测试时间戳应合法")
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M")
+            .to_string();
+        assert_eq!(
+            notes,
+            format!("自动扫描记录 - {}", expected_start),
+            "无特殊掉落时标题应为副本开始时间，而非扫描时刻"
+        );
+        assert!(
+            !notes.contains('T'),
+            "标题不应包含 RFC3339 扫描时刻（如 2026-...T21:58:12）: {}",
+            notes
+        );
     }
 
     /// 已有手工确认记录（1-5 打完）+ 单 JCL 重复打 5 且有 12000 金分账 → 单独建一条 pending。
