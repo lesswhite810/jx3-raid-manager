@@ -6,7 +6,11 @@ use std::collections::HashMap;
 const ACTIVITY_LEASE_MS: i64 = 90_000;
 const EVENT_LEASE_MS: i64 = 90_000;
 const VISUAL_UNCERTAINTY_MS: i64 = 1_000;
-const STARTUP_GRACE_MS: i64 = 2_000;
+/// 终局事件（JCL 落盘）早于结算面板弹出：最后一次关卡打完到评分/翻牌面板
+/// 出现之间还有宝箱与结算动画，实测可差十几秒。这个等待窗口内「有效但看不见
+/// 面板」不能当作面板已关闭，否则整轮采集会在两三帧后被立刻退休——实测
+/// 中间层通关全部以 `检查2~3次, 有效2~3帧` 结束，一条观测都没留下。
+const PANEL_WAIT_MS: i64 = 20_000;
 
 pub(super) enum CaptureFrame {
     Present,
@@ -54,9 +58,18 @@ impl CapturePresence {
         self.uncertain_since = None;
     }
 
-    /// 已确认选择器消失/进程退出后退休本次终局；同一轮的迟到奖励只关联旧证据。
-    pub(super) fn end_capture(&mut self, at: i64) {
+    /// 停止采集时记录原因：过去只能看到「检查3次就结束」，无法判断是哪条
+    /// 门槛把这一轮收掉的，排查一次通关要重打好几层。
+    fn stop_with(&mut self, at: i64, reason: &str) {
+        if self.target.is_some() {
+            log::info!("[TrialCapture] 停止采集({reason}): at={at}");
+        }
         self.stop(at);
+    }
+
+    /// 已确认选择器消失/进程退出后退休本次终局；同一轮的迟到奖励只关联旧证据。
+    pub(super) fn end_capture(&mut self, at: i64, reason: &str) {
+        self.stop_with(at, reason);
         self.clearance = None;
     }
 
@@ -65,7 +78,7 @@ impl CapturePresence {
             return;
         }
         if self.process_start != start || self.uid != uid {
-            self.stop(at);
+            self.stop_with(at, "角色或进程变化");
             self.scene = None;
             self.clearance = None;
             self.battle_boundary = None;
@@ -104,7 +117,7 @@ impl CapturePresence {
         }
         self.scene = Some((at, trial));
         if !trial {
-            self.stop(at);
+            self.stop_with(at, "离开试炼场景");
             self.clearance = None;
         } else if self
             .clearance
@@ -127,7 +140,7 @@ impl CapturePresence {
             .as_ref()
             .is_some_and(|(_, terminal)| at > *terminal)
         {
-            self.stop(at);
+            self.stop_with(at, "新的关卡边界");
             self.clearance = None;
             self.closed
                 .entry(uid.to_owned())
@@ -241,7 +254,7 @@ impl CapturePresence {
             self.panel_seen = false;
             // 只允许新鲜终局的首次采集资格等待 UI 出现。追加翻牌和重复扫描
             // 都不得重开或延长这个窗口，避免迟到回执复活已经退休的终局。
-            self.bootstrap_until = bootstrap.then_some(now.saturating_add(STARTUP_GRACE_MS));
+            self.bootstrap_until = bootstrap.then_some(now.saturating_add(PANEL_WAIT_MS));
             self.uncertain_since = None;
             self.event_until = 0;
         }
@@ -258,7 +271,7 @@ impl CapturePresence {
             && (self.panel_seen || now <= self.event_until)
     }
 
-    /// 新鲜终局刚取得采集资格、但尚未看到有效面板时的短暂启动窗口。
+    /// 新鲜终局刚取得采集资格、但尚未看到有效面板时的等待窗口（PANEL_WAIT_MS）。
     /// 调用方可据此将首次取样频率降为 500ms，窗口外继续沿用普通调度。
     pub(super) fn is_starting(&self, now: i64) -> bool {
         self.target.as_ref().is_some_and(|target| {
@@ -274,14 +287,17 @@ impl CapturePresence {
                 self.panel_seen = true;
                 self.uncertain_since = None;
             }
-            // 新鲜终局可能先于 UI 被 JCL 识别：首次两秒内的有效缺席不退休。
-            // 已见面板后，或窗口到期后的任一有效缺席，仍在当帧立即停止。
-            CaptureFrame::Absent if !self.is_starting(now) => self.end_capture(now),
+            // 新鲜终局总是先于 UI 被 JCL 识别：等待窗口（PANEL_WAIT_MS）内的
+            // 有效缺席不退休。已见面板后，或窗口到期后的任一有效缺席，
+            // 仍在当帧立即停止。
+            CaptureFrame::Absent if !self.is_starting(now) => {
+                self.end_capture(now, "连续有效帧确认结算页已关闭")
+            }
             CaptureFrame::Absent => {}
             CaptureFrame::Uncertain => match self.uncertain_since {
                 // 必须由后续有效帧复核；不能只按墙钟把失焦当成面板关闭。
                 Some(since) if now.saturating_sub(since) >= VISUAL_UNCERTAINTY_MS => {
-                    self.end_capture(now);
+                    self.end_capture(now, "模糊帧超时未复核");
                 }
                 None => self.uncertain_since = Some(now),
                 _ => {}
@@ -415,24 +431,26 @@ mod tests {
     }
 
     #[test]
-    fn initial_absence_waits_only_until_the_startup_deadline() {
+    fn initial_absence_waits_only_until_the_panel_deadline() {
         let (mut gate, target) = ready();
         assert!(gate.cleared(&target, 10_000, 10_000));
         gate.frame(10_000, CaptureFrame::Absent);
         assert!(gate.allows(&target, 10_000));
         assert!(gate.is_starting(10_000));
-        gate.frame(11_999, CaptureFrame::Absent);
-        assert!(gate.allows(&target, 11_999));
-        gate.frame(12_000, CaptureFrame::Absent);
-        assert!(!gate.allows(&target, 12_000));
-        assert!(!gate.is_starting(12_000));
-        assert!(!gate.cleared(&target, 10_000, 12_250));
-        assert!(!gate.draw(&target, 10_000, 10_250, 12_250));
+        gate.frame(29_999, CaptureFrame::Absent);
+        assert!(gate.allows(&target, 29_999));
+        gate.frame(30_000, CaptureFrame::Absent);
+        assert!(!gate.allows(&target, 30_000));
+        assert!(!gate.is_starting(30_000));
+        assert!(!gate.cleared(&target, 10_000, 30_250));
+        assert!(!gate.draw(&target, 10_000, 10_250, 30_250));
     }
 
     #[test]
     fn startup_window_captures_a_panel_that_appears_after_a_short_delay() {
-        for appeared_at in [10_300, 11_500] {
+        // 结算面板可能比 JCL 终局晚十几秒弹出（宝箱与结算动画），
+        // 等待窗口内出现的面板必须还能被采到。
+        for appeared_at in [10_300, 11_500, 25_000] {
             let (mut gate, target) = ready();
             assert!(gate.cleared(&target, 10_000, 10_000));
             gate.frame(appeared_at - 1, CaptureFrame::Absent);
@@ -452,14 +470,14 @@ mod tests {
     fn repeated_clearance_and_draw_do_not_extend_or_restart_startup_window() {
         let (mut gate, target) = ready();
         assert!(gate.cleared(&target, 10_000, 10_000));
-        gate.frame(11_999, CaptureFrame::Absent);
-        assert!(gate.is_starting(11_999));
-        assert!(gate.cleared(&target, 10_000, 11_999));
-        assert!(gate.draw(&target, 10_000, 11_999, 11_999));
-        gate.frame(12_000, CaptureFrame::Absent);
-        assert!(!gate.allows(&target, 12_000));
-        assert!(!gate.cleared(&target, 10_000, 12_001));
-        assert!(!gate.draw(&target, 10_000, 12_000, 12_001));
+        gate.frame(29_999, CaptureFrame::Absent);
+        assert!(gate.is_starting(29_999));
+        assert!(gate.cleared(&target, 10_000, 29_999));
+        assert!(gate.draw(&target, 10_000, 29_999, 29_999));
+        gate.frame(30_000, CaptureFrame::Absent);
+        assert!(!gate.allows(&target, 30_000));
+        assert!(!gate.cleared(&target, 10_000, 30_001));
+        assert!(!gate.draw(&target, 10_000, 30_000, 30_001));
     }
 
     #[test]
@@ -486,7 +504,7 @@ mod tests {
         let (mut gate, target) = ready();
         gate.cleared(&target, 10_000, 10_000);
         gate.frame(10_000, CaptureFrame::Present);
-        gate.end_capture(10_250);
+        gate.end_capture(10_250, "测试: 进程退出");
         assert!(!gate.allows(&target, 10_250));
         assert!(!gate.draw(&target, 10_000, 11_000, 11_000));
         assert!(!gate.cleared(&target, 10_000, 11_000));

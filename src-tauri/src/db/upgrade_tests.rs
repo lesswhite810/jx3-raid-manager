@@ -784,6 +784,89 @@ mod tests {
         println!("保存护栏语义验证通过：默认不删、显式才删、非空正常写入");
     }
 
+    /// 保存账号时，同账号同区服同名但 id 不同的角色不能触发唯一索引让整批回滚：
+    /// 应复用已有角色行并补写字段；区服为空（NULL）不受唯一索引保护，也要兜住。
+    #[test]
+    fn test_save_accounts_reuses_role_with_same_name_instead_of_failing() {
+        let db_path = get_test_dir().join("save-account-role-conflict.db");
+        remove_with_retry(&db_path).expect("清理旧的测试数据库失败");
+
+        let mut conn = crate::db::create_latest_schema_for_test(&db_path).expect("建库失败");
+
+        let first = r#"[{"id":"acc-1","accountName":"主账号","type":"OWN","roles":[
+            {"id":"role-old","name":"戏鲤","server":"绝代天骄","region":"电信一区","martial":"冰心诀","equipmentScore":18000,"level":120},
+            {"id":"role-null-1","name":"无区服角色","level":120}
+        ]}]"#;
+        crate::db::save_accounts_with_conn(&mut conn, first, None).expect("首次保存账号失败");
+
+        // 同一账号换新 id 再写同名同区服角色，另外新增一个不同名字的角色；
+        // 区服为空的角色同样换 id 重写一次（NULL 互不相等，唯一索引拦不住）。
+        let second = r#"[{"id":"acc-1","accountName":"主账号改名","type":"OWN","roles":[
+            {"id":"role-new","name":"戏鲤","server":"绝代天骄","region":"电信一区","martial":"云裳心经","equipmentScore":19500,"level":120},
+            {"id":"role-null-2","name":"无区服角色","level":120},
+            {"id":"role-2","name":"阿胎","server":"绝代天骄","region":"电信一区","level":120}
+        ]}]"#;
+        crate::db::save_accounts_with_conn(&mut conn, second, None)
+            .expect("同名角色换 id 保存不应让整批账号失败");
+
+        let same_name_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM roles WHERE account_id = 'acc-1' \
+                 AND name = '戏鲤' AND server = '绝代天骄'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(same_name_count, 1, "同账号同区服同名角色不得出现两行");
+
+        let (role_id, martial, score): (String, Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT id, martial, equipment_score FROM roles \
+                 WHERE account_id = 'acc-1' AND name = '戏鲤'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(role_id, "role-old", "应保留已有角色 id，历史副本记录仍挂在它上面");
+        assert_eq!(
+            martial.as_deref(),
+            Some("云裳心经"),
+            "本次携带的心法应补写到已有行"
+        );
+        assert_eq!(score, Some(19500), "本次携带的装分应补写到已有行");
+
+        let null_server_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM roles WHERE account_id = 'acc-1' \
+                 AND name = '无区服角色' AND server IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(null_server_count, 1, "区服为空的同名角色同样只能保留一行");
+
+        let new_role_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM roles WHERE id = 'role-2'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(new_role_count, 1, "不同名字的新角色应正常写入");
+
+        let account_name: String = conn
+            .query_row(
+                "SELECT account_name FROM accounts WHERE id = 'acc-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(account_name, "主账号改名", "同批次里的账号更新应照常生效");
+
+        drop(conn);
+        remove_with_retry(&db_path).expect("删除测试数据库失败");
+    }
+
     /// 构造一个「真实的 V18 结构」数据库。
     ///
     /// 做法：先建出最新的完整 schema，再**逐项回退** V19~V22 的增量改动，
@@ -1030,7 +1113,60 @@ mod tests {
             "V22 未创建 trial_draw_equipment_manual_overrides 表"
         );
 
-        // ---- 6) 数据零丢失 + 历史牌面未被重写 ----
+        // ---- 6) V26：roles 增加 mingyi_uid 列与索引，历史行保持 NULL ----
+        let has_mingyi_uid: bool = conn
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM pragma_table_info('roles') WHERE name='mingyi_uid'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("检查 roles.mingyi_uid 失败");
+        assert!(has_mingyi_uid, "V26 未添加 roles.mingyi_uid 列");
+
+        let has_uid_index: bool = conn
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM sqlite_master
+                 WHERE type='index' AND name='idx_roles_mingyi_uid'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("检查 idx_roles_mingyi_uid 失败");
+        assert!(has_uid_index, "V26 未创建 idx_roles_mingyi_uid 索引");
+
+        let has_unique_role_index: bool = conn
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM sqlite_master
+                 WHERE type='index' AND name='idx_roles_account_name_server'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("检查 idx_roles_account_name_server 失败");
+        assert!(
+            has_unique_role_index,
+            "V26 未创建同账号同区服角色名唯一索引"
+        );
+
+        let duplicate_groups: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM (
+                    SELECT 1 FROM roles GROUP BY account_id, name, server HAVING COUNT(*) > 1
+                 )",
+                [],
+                |row| row.get(0),
+            )
+            .expect("统计重复角色失败");
+        assert_eq!(duplicate_groups, 0, "V26 合并后不应残留重复角色");
+
+        let null_uid_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM roles WHERE mingyi_uid IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .expect("统计 roles.mingyi_uid 失败");
+        assert_eq!(null_uid_rows, 0, "V26 迁移不应回填 uid（回填在运行时执行）");
+
+        // ---- 7) 数据零丢失 + 历史牌面未被重写 ----
         let rows_after: i64 = conn
             .query_row("SELECT COUNT(*) FROM trial_records", [], |row| row.get(0))
             .expect("统计升级后记录数失败");
@@ -1045,7 +1181,7 @@ mod tests {
             .expect("查询历史牌面失败");
         assert_eq!(card_a, "旧牌面A", "升级改写了历史牌面，属于数据破坏");
 
-        // ---- 7) 升级后校验必须通过 ----
+        // ---- 8) 升级后校验必须通过 ----
         crate::db::validate_post_upgrade_for_test(&conn, 18)
             .expect("升级后校验未通过，说明结构不完整");
 

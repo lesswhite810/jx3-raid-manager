@@ -171,7 +171,10 @@ test('release and manual workflows use the shared secret-bound mirror script aft
   expect(mirrorJobEnd).toBeGreaterThan(mirrorJobStart);
   const mirrorJob = release.slice(mirrorJobStart, mirrorJobEnd);
 
-  expect(mirrorJob).toMatch(/needs: release/);
+  // mirror-code 必须等 release 完成：needs 既可能是单行字符串，也可能是 YAML 列表
+  const mirrorNeeds = mirrorJob.slice(mirrorJob.indexOf('needs:'), mirrorJob.indexOf('runs-on:'));
+  expect(mirrorNeeds).toMatch(/^\s*needs:/);
+  expect(mirrorNeeds).toMatch(/\brelease\b/);
   expect(mirrorJob).toMatch(/group: gitee-code-mirror/);
   expect(mirrorJob).toMatch(/node scripts\/sync-gitee-mirror\.mjs --skip-if-missing-target/);
   expect(mirrorJob).toMatch(/GITEE_PUSH_URL:\s*\$\{\{ secrets\.GITEE_PUSH_URL \}\}/);

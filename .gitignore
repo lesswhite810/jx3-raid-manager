@@ -115,3 +115,10 @@ docs/
 # 视频抽帧/裁剪产物（AI 视频分析临时文件）
 .video_crops/
 .video_frames/
+
+# 本地工具与临时目录（含浏览器调试配置，不入版本控制）
+.jx3-edge-cdp-profile/
+.tmp-feedback/
+.trae-html-share-packages/
+jx3-app-site/
+jx3-raid-manager-manual/

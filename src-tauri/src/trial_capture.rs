@@ -37,6 +37,8 @@ const MAX_RECEIPT_DELAY_MS: i64 = WATCH_MS;
 const DRAW_SETTLE_MS: i64 = 60_000;
 const IDLE_SAMPLE_INTERVAL: Duration = Duration::from_millis(1_000);
 const PANEL_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
+/// 结算面板在场但还没读到周翻牌次数时的补帧间隔，见 `CaptureSchedule::delay`。
+const PANEL_COUNT_INTERVAL: Duration = Duration::from_millis(500);
 const STARTUP_SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 // 翻牌动画可能短暂隐藏底边，保留快档，不能在两次翻牌之间退回慢档。
 const PANEL_FAST_TAIL_MS: i64 = 3_000;
@@ -80,15 +82,22 @@ struct CaptureSchedule {
     fast_until: Option<i64>,
     tooltip_needed: bool,
     last_full_frame: Option<i64>,
+    /// 需要一张完整帧给出定论。ROI 帧只复制结算面板中部牌列，页眉与底部
+    /// 数字行之外的证据都在裁切范围外，无法据此判断结算页是否真的关闭，
+    /// 也可能读不到落在 ROI 之外的周翻牌次数。
+    full_requested: bool,
+    /// 上一帧是否确认结算面板在场。
+    panel_present: bool,
+    /// 本轮观察是否已读到周翻牌次数。
+    flip_count_seen: bool,
 }
 
 impl CaptureSchedule {
     fn mode(&self, now: i64) -> window::CaptureMode {
-        if self.tooltip_needed
-            && self
-                .last_full_frame
-                .is_none_or(|last| now.saturating_sub(last) >= TOOLTIP_FRAME_INTERVAL_MS)
-        {
+        let full_due = self
+            .last_full_frame
+            .is_none_or(|last| now.saturating_sub(last) >= TOOLTIP_FRAME_INTERVAL_MS);
+        if full_due && (self.tooltip_needed || self.full_requested) {
             window::CaptureMode::Full
         } else {
             window::CaptureMode::Cards
@@ -98,14 +107,32 @@ impl CaptureSchedule {
     fn captured(&mut self, mode: window::CaptureMode, now: i64) {
         if mode == window::CaptureMode::Full {
             self.last_full_frame = Some(now);
+            self.full_requested = false;
         }
+    }
+
+    fn request_full_frame(&mut self) {
+        self.full_requested = true;
     }
 
     fn observed(&mut self, now: i64, panel_visible: bool, tooltip_needed: bool) {
         if panel_visible {
             self.fast_until = Some(now.saturating_add(PANEL_FAST_TAIL_MS));
         }
+        self.panel_present = panel_visible;
         self.tooltip_needed = panel_visible && tooltip_needed;
+    }
+
+    /// 本帧是否读到了周翻牌次数。读到后立刻回落到普通限速。
+    fn note_flip_count(&mut self, recognized: bool) {
+        if recognized {
+            self.flip_count_seen = true;
+        }
+    }
+
+    /// 新一轮结算从「还没读到次数」重新开始补帧。
+    fn reset_flip_count(&mut self) {
+        self.flip_count_seen = false;
     }
 
     fn recheck_uncertain_frame(&mut self, now: i64) {
@@ -123,13 +150,23 @@ impl CaptureSchedule {
 
     /// 慢取帧/分析后主动休息，串行识别的工作时间约占该周期至多1/10。
     /// 这是墙钟耗时的保守限速，不是整机CPU使用率或游戏FPS保证。
+    ///
+    /// 例外：结算面板在场但本轮还没读到周翻牌次数时改按 500ms 补帧。玩家常在
+    /// 面板弹出后一两秒就点掉，而「单帧耗时×9」在单帧 200ms 时等于两秒一帧，
+    /// 最多只抓到两帧，数字行还在动画或被遮挡，整轮都读不到次数。读到数字后
+    /// 立即回落到普通限速。
     fn delay(&self, now: i64, starting: bool, work: Duration) -> Duration {
         let base = if starting {
             STARTUP_SAMPLE_INTERVAL
         } else {
             self.interval(now)
         };
-        base.max(work.saturating_mul(9))
+        let normal = base.max(work.saturating_mul(9));
+        if !starting && self.panel_present && !self.flip_count_seen {
+            // 本轮休息上限压到 500ms，同时不短于基础间隔与单帧耗时本身。
+            return normal.min(base.max(work).max(PANEL_COUNT_INTERVAL));
+        }
+        normal
     }
 }
 
@@ -599,6 +636,8 @@ struct Session {
     equipment_reviews: Vec<EquipmentReview>,
     /// 结算页数字连续稳定计数（提前终止依据）。
     settle: SettleCounter,
+    /// 最近一次已用于补插值的（采集会话, 周翻牌次数）锚点。
+    last_flip_anchor: Option<(String, i64)>,
 }
 
 impl Session {
@@ -1018,6 +1057,8 @@ fn run(app: tauri::AppHandle, receiver: mpsc::Receiver<Message>, mut enabled: bo
                         .is_none_or(|watch| watch.target != target || watch.at != at);
                     if presence.cleared(&target, at, now) {
                         session.watch(target.clone(), at, at + WATCH_MS);
+                        // 新一轮结算重新从「还没读到次数」开始优先补帧。
+                        schedule.reset_flip_count();
                         // 注册本轮采集会话，供扫描侧在 ChatLog 封存落盘后补查迟到回执。
                         match crate::db::init_db() {
                             Ok(conn) => {
@@ -1107,13 +1148,25 @@ fn run(app: tauri::AppHandle, receiver: mpsc::Receiver<Message>, mut enabled: bo
                 let tooltip_needed = card
                     .as_ref()
                     .is_some_and(|card| card.hovered_slot.is_some());
-                // 周翻牌次数只在结算面板在场时识别（纯像素，微秒级），
-                // ROI 轻量帧裁掉了底部行，只有 Full 帧才可信。
-                let numbers = if panel_visible && mode == window::CaptureMode::Full {
-                    weekly::settlement_numbers(&frame.pixels, frame.width, frame.height)
+                // 周翻牌次数只在结算面板在场时识别（纯像素，微秒级）。
+                // ROI 轻量帧的纵向范围 18%~75% 同样覆盖「周翻牌次数」所在的
+                // 底部行，不必等悬停装备触发的完整帧：完整帧只在需要 OCR
+                // 悬停装备时才抓，鼠标不压牌时整轮都读不到次数（实测
+                // 「有效27帧(完整0)」→ 次数恒为 -1）。ROI 外的像素是黑色，
+                // 数字行不在裁切范围内时识别自然返回 None，不会猜数。
+                let numbers = if panel_visible {
+                    let numbers =
+                        weekly::settlement_numbers(&frame.pixels, frame.width, frame.height);
+                    if numbers.0.is_none() && mode == window::CaptureMode::Cards {
+                        // 少数分辨率/UI 缩放下数字行可能落在 ROI 之外，
+                        // 读不到时补一张完整帧，避免整轮都没有次数。
+                        schedule.request_full_frame();
+                    }
+                    numbers
                 } else {
                     (None, None)
                 };
+                schedule.note_flip_count(numbers.0.is_some());
                 let item = if mode == window::CaptureMode::Full {
                     if let Some(card) = card.as_ref() {
                         tooltip.observe_async(frame, card, &mut tooltip_worker)
@@ -1149,11 +1202,27 @@ fn run(app: tauri::AppHandle, receiver: mpsc::Receiver<Message>, mut enabled: bo
             if observation.is_none() {
                 tooltip.key = None;
             }
+            // ROI 帧只复制结算面板中部牌列，页眉与底部按钮锚点都在裁切范围外，
+            // 所以牌列消失时 selector 的 Some(false) 只代表「这一帧看不见牌」。
+            // 翻牌动画中牌列会整体短暂消失，若按面板关闭处理会立刻退休整轮
+            // 采集（实测第 27 帧被误判，20 秒即结束）。这类帧先按不确定处理，
+            // 并补一张完整帧用页眉/按钮锚点给出定论。
+            let cards_hidden = mode == window::CaptureMode::Cards
+                && observation
+                    .as_ref()
+                    .is_some_and(|(_, _, panel_visible, _, _, _, _)| !*panel_visible);
+            if cards_hidden {
+                schedule.request_full_frame();
+            }
             if capture.session_ended() {
                 // 进程退出/被替换已由无像素检查确认，不等待角色日志轮询。
-                presence.end_capture(sample_at);
+                presence.end_capture(sample_at, "游戏进程退出或被替换");
             } else {
                 let frame = match observation.as_ref() {
+                    Some((_, _, panel_visible, _, _, _, _)) if *panel_visible => {
+                        presence::CaptureFrame::Present
+                    }
+                    Some(_) if cards_hidden => presence::CaptureFrame::Uncertain,
                     Some((_, _, _, _, _, selector, _)) => (*selector).into(),
                     None => presence::CaptureFrame::Unavailable,
                 };
@@ -1224,8 +1293,17 @@ fn run(app: tauri::AppHandle, receiver: mpsc::Receiver<Message>, mut enabled: bo
                         // 每次识别到次数（包括 0）都尝试补插值：后锚点出现时，
                         // 之前识别不到的帧才能被前后锚点约束出来。会话内锚点
                         // 不足时按角色 uid 跨会话兜底（周内单调递减取最近识别）。
-                        // 重复调用幂等（已补的帧主键吸收）。
-                        if weekly_flip_count >= 0 {
+                        // 重复调用幂等（已补的帧主键吸收）。ROI 帧也会识别数字，
+                        // 同一锚点会在多帧上重复出现，只在锚点变化时重跑补录。
+                        let anchor_changed =
+                            session
+                                .last_flip_anchor
+                                .as_ref()
+                                .is_none_or(|(key, count)| {
+                                    key != &run_key || *count != weekly_flip_count
+                                });
+                        if weekly_flip_count >= 0 && anchor_changed {
+                            session.last_flip_anchor = Some((run_key.clone(), weekly_flip_count));
                             let uid = watch_target.uid.clone();
                             match crate::db::db_backfill_trial_capture_flip_counts_with_connection(
                                 &conn,
@@ -1246,7 +1324,7 @@ fn run(app: tauri::AppHandle, receiver: mpsc::Receiver<Message>, mut enabled: bo
                 }
             }
             schedule.observed(sample_at, selector == Some(true), tooltip_needed);
-            if visual_uncertain {
+            if visual_uncertain || cards_hidden {
                 schedule.recheck_uncertain_frame(sample_at);
             }
             session.samples.push_back(Sample {

@@ -27,6 +27,7 @@ import { ScrapsItemsEditor } from './ScrapsItemsEditor';
 import {
   hasUnreviewedIncomeCandidates,
   formatIncomeCandidateAmount,
+  isEstimatedIncomeCandidate,
   selectableIncomeCandidates,
   sumIncomeCandidates,
   toggleIncomeCandidateSelection,
@@ -660,6 +661,10 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                 const bosses = record.bossNames?.filter(n => n) ?? [];
                 const isScanning = record.status === 'scanning';
                 const incomeCandidates = selectableIncomeCandidates(record.incomeCandidates);
+                // 推算候选（公告底薪回退/估算工资）金额与已填收入相同，再提示
+                // 「N 笔收入待核对」会与收入显示重复，改用单独的预估提示。
+                const estimatedOnly = incomeCandidates.length > 0
+                  && incomeCandidates.every(isEstimatedIncomeCandidate);
 
                 return (
                   <div
@@ -696,8 +701,8 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                         </span>
                       </span>
                       {incomeCandidates.length > 0 && (
-                        <span className="text-xs text-ds-warning-strong" title="扫描发现多笔待核对收入，确认前请打开编辑查看">
-                          {incomeCandidates.length} 笔收入待核对
+                        <span className="text-xs text-ds-warning-strong" title={estimatedOnly ? '当前收入是按工资公告推算的预估金额，确认前请核对实际到账' : '扫描发现多笔待核对收入，确认前请打开编辑查看'}>
+                          {estimatedOnly ? '收入为预估待核对' : `${incomeCandidates.length} 笔收入待核对`}
                         </span>
                       )}
                       <span className="flex items-center gap-1">
@@ -908,6 +913,11 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                               {selected && <Check className="h-3 w-3" />}
                             </span>
                             <span>{getIncomeCandidateDate(candidate)}</span>
+                            {isEstimatedIncomeCandidate(candidate) && (
+                              <span className="rounded border border-ds-warning-soft px-1 text-[11px] text-ds-warning-strong">
+                                预估
+                              </span>
+                            )}
                           </span>
                           <span className="font-mono font-semibold">{formatIncomeCandidateAmount(candidate)}</span>
                         </button>

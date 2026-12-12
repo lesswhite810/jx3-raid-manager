@@ -3,6 +3,7 @@ import { IncomeCandidate } from '../types';
 import {
   formatIncomeCandidateAmount,
   hasUnreviewedIncomeCandidates,
+  isEstimatedIncomeCandidate,
   isWholeGoldIncomeCandidate,
   selectableIncomeCandidates,
   sumIncomeCandidates,
@@ -35,6 +36,12 @@ describe('incomeCandidateUtils', () => {
     expect(hasUnreviewedIncomeCandidates({ incomeCandidates: candidates })).toBe(true);
     expect(hasUnreviewedIncomeCandidates({ incomeCandidates: candidates, selectedIncomeCandidateIds: [] })).toBe(false);
     expect(hasUnreviewedIncomeCandidates({})).toBe(false);
+  });
+
+  it('tells estimated placeholders apart from real chatlog income', () => {
+    expect(isEstimatedIncomeCandidate({ id: 'salary-announce-1797001954', time: 1, amount: 30908 })).toBe(true);
+    expect(isEstimatedIncomeCandidate({ id: 'salary-estimate-207', time: 1, amount: 760 })).toBe(true);
+    expect(isEstimatedIncomeCandidate({ id: 'money-101-15400000-abc', time: 1, amount: 1540 })).toBe(false);
   });
 
   it('shows original gold, silver, copper precision when available', () => {

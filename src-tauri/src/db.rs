@@ -23,7 +23,7 @@ const LOG_FILE_NAME: &str = "jx3-raid-manager.log";
 const LEGACY_DATA_DIR_BOOTSTRAP_FILE: &str = "data-dir.json";
 
 /// 当前数据库 schema 版本
-pub const CURRENT_SCHEMA_VERSION: i32 = 25;
+pub const CURRENT_SCHEMA_VERSION: i32 = 26;
 
 /// 数据库连接单例
 static DB_INITIALIZED: Mutex<bool> = Mutex::new(false);
@@ -1423,7 +1423,10 @@ fn validate_pre_upgrade(conn: &Connection, current_version: i32) -> Result<(), S
 ///
 /// 唯一索引承担数据去重语义，缺失不会让升级「看起来失败」，而是让数据
 /// 在后续写入中静默出现重复，因此不能与普通索引一样只告警。
-const UNIQUE_INDEXES: [&str; 1] = ["idx_trial_records_source_key"];
+const UNIQUE_INDEXES: [&str; 2] = [
+    "idx_trial_records_source_key",
+    "idx_roles_account_name_server",
+];
 
 /// 升级后验证：检查数据库结构和数据完整性
 fn validate_post_upgrade(conn: &Connection) -> Result<(), String> {
@@ -1480,6 +1483,8 @@ fn validate_post_upgrade(conn: &Connection) -> Result<(), String> {
 
     let expected_indexes = [
         "idx_roles_account_id",
+        "idx_roles_mingyi_uid",
+        "idx_roles_account_name_server",
         "idx_accounts_name",
         "idx_accounts_sort_order",
         "idx_riv_role_id",
@@ -2172,6 +2177,7 @@ fn ensure_critical_columns(conn: &Connection) -> Result<(), String> {
         ("roles", "equipment_score", "INTEGER"),
         ("roles", "disabled", "INTEGER DEFAULT 0"),
         ("roles", "level", "INTEGER"),
+        ("roles", "mingyi_uid", "TEXT"),
         ("game_versions", "level_cap", "INTEGER"),
         ("raids", "season_id", "INTEGER"),
         ("drop_items", "season_id", "INTEGER"),
@@ -2208,6 +2214,31 @@ fn ensure_critical_columns(conn: &Connection) -> Result<(), String> {
 
     if added > 0 {
         log::info!("[CRITICAL-COLUMNS] 共补齐 {} 个缺失列", added);
+    }
+
+    // V26：按茗伊 uid 精确匹配角色的索引；降级/结构修复路径不走增量迁移，
+    // 这里显式兜底，保证已有数据库也能补上索引
+    if table_exists(conn, "roles")? {
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_roles_mingyi_uid ON roles(mingyi_uid)",
+            [],
+        )
+        .map_err(|e| format!("创建角色 uid 索引失败: {}", e))?;
+
+        // V26：同账号同区服的角色名唯一。降级库里可能残留历史重复行，
+        // 创建失败只告警（应用侧仍按「取最新」兜底），不阻断启动
+        if column_exists(conn, "roles", "server")? {
+            if let Err(e) = conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_roles_account_name_server \
+                 ON roles(account_id, name, server)",
+                [],
+            ) {
+                log::warn!(
+                    "[CRITICAL-COLUMNS] 创建角色唯一索引失败（可能存在历史重复角色）: {}",
+                    e
+                );
+            }
+        }
     }
 
     if table_exists(conn, "trial_records")? {
@@ -2514,6 +2545,7 @@ fn create_latest_schema(conn: &Connection) -> Result<(), String> {
             equipment_score INTEGER,
             disabled INTEGER DEFAULT 0,
             level INTEGER,
+            mingyi_uid TEXT,
             created_at TEXT,
             updated_at TEXT,
             FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
@@ -2640,6 +2672,10 @@ fn create_latest_schema(conn: &Connection) -> Result<(), String> {
 
         -- ===== 索引 =====
         CREATE INDEX IF NOT EXISTS idx_roles_account_id ON roles(account_id);
+        CREATE INDEX IF NOT EXISTS idx_roles_mingyi_uid ON roles(mingyi_uid);
+        -- 同账号同区服的角色名唯一（V26）：从结构上阻止重复导入产生重复角色
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_roles_account_name_server
+            ON roles(account_id, name, server);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_trial_records_source_key
             ON trial_records(source_key) WHERE source_key IS NOT NULL;
         CREATE TABLE IF NOT EXISTS trial_auto_scan_tombstones (
@@ -5830,6 +5866,56 @@ pub(crate) fn save_accounts_with_conn(
                 let equipment_score = role["equipmentScore"].as_i64();
                 let level = role["level"].as_i64();
 
+                // V26 唯一约束：同账号同区服只能有一行同名角色。
+                // 重新导入/前端重新生成 id 时会带着新 id 再来一次，直接 INSERT 会被
+                // 唯一索引拦住并让整批账号保存回滚。这里改为复用已有行：保留原有 id
+                // （历史副本记录挂在它上面），只把本次携带的字段补写过去。
+                // 同一批数据内的重复角色同样由这条查询兜住（本事务内已插入的行可见），
+                // 因此不需要额外的内存去重表。
+                let existing_role_id: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM roles \
+                         WHERE account_id = ?1 AND name = ?2 \
+                           AND COALESCE(server, '') = COALESCE(?3, '') \
+                         ORDER BY updated_at DESC, id DESC LIMIT 1",
+                        params![id, name, server],
+                        |row| row.get(0),
+                    )
+                    .ok();
+                if let Some(existing_role_id) =
+                    existing_role_id.filter(|existing| existing != &role_id)
+                {
+                    // 不改 name/server（本来就相同），也不动 disabled：
+                    // 这里是替身行合并，用户对已有角色的启停设置应保持原样。
+                    tx.execute(
+                        "UPDATE roles SET \
+                            region = COALESCE(?1, region), \
+                            sect = COALESCE(?2, sect), \
+                            martial = COALESCE(?3, martial), \
+                            equipment_score = COALESCE(?4, equipment_score), \
+                            level = COALESCE(?5, level), \
+                            updated_at = ?6 \
+                         WHERE id = ?7",
+                        params![
+                            region,
+                            sect,
+                            martial,
+                            equipment_score,
+                            level,
+                            timestamp,
+                            existing_role_id
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    log::warn!(
+                        "[SaveAccounts] 同账号同区服已存在同名角色，复用已有记录: {} ({:?}) -> {}",
+                        name,
+                        server,
+                        existing_role_id
+                    );
+                    continue;
+                }
+
                 // 使用 INSERT ... ON CONFLICT DO UPDATE 避免触发级联删除
                 tx.execute(
                     "INSERT INTO roles (id, account_id, name, server, region, sect, martial, equipment_score, disabled, level, updated_at)
@@ -6314,6 +6400,21 @@ pub fn db_save_role_structured(role_json: String) -> Result<(), String> {
             },
         )
         .unwrap_or(true);
+
+    // V26 唯一约束：同账号同区服不能重名，提前给出中文提示，避免暴露底层约束错误
+    if let Some(server) = server.as_deref() {
+        let duplicate: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM roles \
+                 WHERE account_id = ?1 AND name = ?2 AND server = ?3 AND id <> ?4",
+                params![account_id, name, server, id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if duplicate > 0 {
+            return Err("该账号下该区服已存在同名角色，请换一个名字".to_string());
+        }
+    }
 
     conn.execute(
         "INSERT INTO roles (id, account_id, name, server, region, sect, martial, equipment_score, disabled, level, updated_at)

@@ -78,6 +78,126 @@ fn capture_area(mode: CaptureMode, width: usize, height: usize) -> Option<Captur
     })
 }
 
+/// 屏幕坐标矩形（右/下为开区间），描述游戏窗口上方仍可见的外部窗口。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScreenRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+/// 把游戏窗口上方外部窗口覆盖到的像素涂黑，而不是整帧放弃。
+///
+/// 结算期间桌面上常驻按键提示、录屏角标、输入法候选等浮窗，它们通常并不压住
+/// 翻牌区。旧实现只要客户区被任意窗口压住就放弃整帧，导致这类浮窗在场时
+/// 试炼采图永远拿不到画面；现在照常取帧，只清掉外部窗口的像素，
+/// 既保留「不把别人窗口内容当作牌面或装备」的约束，也不因无关浮窗漏掉整轮结算。
+fn mask_foreign_pixels(
+    frame: &mut WindowFrame,
+    client_left: i32,
+    client_top: i32,
+    rects: &[ScreenRect],
+) {
+    if frame.width == 0 || frame.height == 0 {
+        return;
+    }
+    for rect in rects {
+        let left = rect.left.max(client_left) - client_left;
+        let right = rect.right - client_left;
+        let top = rect.top.max(client_top) - client_top;
+        let bottom = rect.bottom - client_top;
+        if right <= left || bottom <= top {
+            continue;
+        }
+        let left = usize::try_from(left).unwrap_or(0);
+        let top = usize::try_from(top).unwrap_or(0);
+        let right = usize::try_from(right).unwrap_or(0).min(frame.width);
+        let bottom = usize::try_from(bottom).unwrap_or(0).min(frame.height);
+        if right <= left || bottom <= top {
+            continue;
+        }
+        for y in top..bottom {
+            let start = (y * frame.width + left) * 4;
+            let end = (y * frame.width + right) * 4;
+            frame.pixels[start..end].fill(0);
+        }
+    }
+}
+
+/// 外部窗口是否把整个截图区域涂黑。
+///
+/// 全屏透明覆盖层（录屏、远控浮层等）会把翻牌区整块抹黑，画面里自然
+/// 「看不见牌」。这种帧没有可信证据，不能当成「结算面板已关闭」，
+/// 必须保持旧行为：取不到有效画面就继续等待，直到覆盖层消失。
+fn capture_area_fully_masked(
+    area: CaptureArea,
+    client_left: i32,
+    client_top: i32,
+    rects: &[ScreenRect],
+) -> bool {
+    if rects.is_empty() {
+        return false;
+    }
+    let (area_left, area_top, area_right, area_bottom) = (
+        area.left as i64,
+        area.top as i64,
+        area.right as i64,
+        area.bottom as i64,
+    );
+    let client_left = client_left as i64;
+    let client_top = client_top as i64;
+    let mut clipped: Vec<(i64, i64, i64, i64)> = Vec::new();
+    let mut ys: Vec<i64> = vec![area_top, area_bottom];
+    for rect in rects {
+        let left = (rect.left as i64).max(client_left + area_left);
+        let right = (rect.right as i64).min(client_left + area_right);
+        let top = (rect.top as i64).max(client_top + area_top);
+        let bottom = (rect.bottom as i64).min(client_top + area_bottom);
+        if right <= left || bottom <= top {
+            continue;
+        }
+        clipped.push((left, top, right, bottom));
+        ys.push(top);
+        ys.push(bottom);
+    }
+    if clipped.is_empty() {
+        return false;
+    }
+    ys.sort_unstable();
+    ys.dedup();
+    // 按 y 边界切段：每一段内被矩形覆盖的 x 区间都必须连成整条，才算整块盖住。
+    for band in ys.windows(2) {
+        let (band_top, band_bottom) = (band[0], band[1]);
+        if band_bottom <= band_top {
+            continue;
+        }
+        let mut intervals: Vec<(i64, i64)> = clipped
+            .iter()
+            .filter(|(_, top, _, bottom)| *top <= band_top && *bottom >= band_bottom)
+            .map(|(left, _, right, _)| (*left, *right))
+            .collect();
+        if intervals.is_empty() {
+            return false;
+        }
+        intervals.sort_unstable();
+        let mut covered_to = area_left;
+        for (left, right) in intervals {
+            if left > covered_to {
+                return false;
+            }
+            covered_to = covered_to.max(right);
+            if covered_to >= area_right {
+                break;
+            }
+        }
+        if covered_to < area_right {
+            return false;
+        }
+    }
+    true
+}
+
 /// 准备可复用的完整客户区缓冲。只有 Cards 紧接 Full、首次取帧或尺寸变化时
 /// 才清空整张缓冲；连续 Cards 的区域外已经是黑色，无需再写一遍。
 fn prepare_frame_pixels(
@@ -180,14 +300,14 @@ mod platform {
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowRect,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, WindowFromPoint, GA_ROOT, GW_HWNDPREV,
+        GetClientRect, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowRect,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, GW_HWNDPREV,
     };
 
     use super::{
-        capture_area, capture_dimensions_allowed, discard_cpu_buffers, prepare_frame_pixels,
-        session_process_decision, CaptureArea, CaptureMode, Jx3ProcessState,
-        SessionProcessDecision, WindowFrame,
+        capture_area, capture_area_fully_masked, capture_dimensions_allowed, discard_cpu_buffers,
+        mask_foreign_pixels, prepare_frame_pixels, session_process_decision, CaptureArea,
+        CaptureMode, Jx3ProcessState, ScreenRect, SessionProcessDecision, WindowFrame,
     };
 
     const JX3_PROCESS_NAME: &str = "JX3ClientX64.exe";
@@ -441,42 +561,48 @@ mod platform {
         (x < width && y < height).then_some((x, y))
     }
 
-    fn rectangles_intersect(first: &RECT, second: &RECT) -> bool {
-        first.left < second.right
-            && first.right > second.left
-            && first.top < second.bottom
-            && first.bottom > second.top
-    }
-
-    fn client_area_is_unobscured(hwnd: HWND, rect: &RECT) -> bool {
+    /// 枚举游戏窗口上方仍可见的外部窗口矩形（屏幕坐标）。
+    ///
+    /// 只描述「谁压在上面」，不据此放弃取帧：上层会把这些矩形里的像素涂黑，
+    /// 让浮窗既不污染牌面识别，也不会因为位置和翻牌区无关就整轮丢掉画面。
+    fn foreign_window_rects(hwnd: HWND, client_rect: &RECT) -> Vec<ScreenRect> {
+        let mut rects = Vec::new();
         let mut candidate = unsafe { GetWindow(hwnd, GW_HWNDPREV) };
         let mut checked = 0usize;
         while !candidate.is_null() && checked < 128 {
             checked += 1;
             if unsafe { IsWindowVisible(candidate) } != 0 && unsafe { IsIconic(candidate) } == 0 {
-                let mut candidate_rect = RECT {
+                let mut rect = RECT {
                     left: 0,
                     top: 0,
                     right: 0,
                     bottom: 0,
                 };
-                if unsafe { GetWindowRect(candidate, &mut candidate_rect) } == 0
-                    || rectangles_intersect(rect, &candidate_rect)
+                if unsafe { GetWindowRect(candidate, &mut rect) } != 0
+                    && rect.right > rect.left
+                    && rect.bottom > rect.top
                 {
-                    return false;
+                    rects.push(ScreenRect {
+                        left: rect.left,
+                        top: rect.top,
+                        right: rect.right,
+                        bottom: rect.bottom,
+                    });
                 }
             }
             candidate = unsafe { GetWindow(candidate, GW_HWNDPREV) };
         }
         if !candidate.is_null() {
-            return false;
+            // 上方窗口数量异常多时无法逐一确认，保守地把整块客户区涂黑，
+            // 宁可这一帧没有证据，也不让未登记的外部窗口混进牌面或装备。
+            rects.push(ScreenRect {
+                left: client_rect.left,
+                top: client_rect.top,
+                right: client_rect.right,
+                bottom: client_rect.bottom,
+            });
         }
-        let center = POINT {
-            x: rect.left + (rect.right - rect.left) / 2,
-            y: rect.top + (rect.bottom - rect.top) / 2,
-        };
-        let hit = unsafe { WindowFromPoint(center) };
-        !hit.is_null() && unsafe { GetAncestor(hit, GA_ROOT) } == hwnd
+        rects
     }
 
     #[derive(Default)]
@@ -539,7 +665,7 @@ mod platform {
                 }
             }
             let (hwnd, pid, width, height, client_rect) = foreground_window()?;
-            if self.bound_pid != Some(pid) || !client_area_is_unobscured(hwnd, &client_rect) {
+            if self.bound_pid != Some(pid) {
                 return None;
             }
             self.reset_for_resolution_change(width, height);
@@ -605,7 +731,6 @@ mod platform {
                 || verified_rect.top != client_rect.top
                 || verified_rect.right != client_rect.right
                 || verified_rect.bottom != client_rect.bottom
-                || !client_area_is_unobscured(hwnd, &client_rect)
             {
                 return None;
             }
@@ -617,6 +742,12 @@ mod platform {
                 }
                 _ => None,
             };
+            // 外部窗口的矩形必须在借用 frame 之前取好，取帧后再涂黑。
+            let foreign = foreign_window_rects(hwnd, &client_rect);
+            // 整块截图区域被盖住时这帧没有可信画面：不能当成「面板已关闭」，
+            // 按取帧失败处理，让采集继续等待覆盖层消失。
+            let fully_masked =
+                capture_area_fully_masked(area, client_rect.left, client_rect.top, &foreign);
             {
                 let frame = self.frame.as_mut()?;
                 frame.cursor = cursor;
@@ -629,6 +760,10 @@ mod platform {
                             .copy_from_slice(&self.readback[source..source + row_bytes]);
                     }
                 }
+                mask_foreign_pixels(frame, client_rect.left, client_rect.top, &foreign);
+            }
+            if fully_masked {
+                return None;
             }
             self.last_mode = Some(mode);
             self.frame.as_ref()
@@ -646,14 +781,164 @@ pub(super) use platform::CaptureSession;
 #[cfg(test)]
 mod tests {
     use super::{
-        capture_area, capture_dimensions_allowed, discard_cpu_buffers, prepare_frame_pixels,
-        session_process_decision, CaptureMode, Jx3ProcessState, SessionProcessDecision,
-        WindowFrame, MAX_CAPTURE_PIXELS,
+        capture_area, capture_area_fully_masked, capture_dimensions_allowed, discard_cpu_buffers,
+        mask_foreign_pixels, prepare_frame_pixels, session_process_decision, CaptureMode,
+        Jx3ProcessState, ScreenRect, SessionProcessDecision, WindowFrame, MAX_CAPTURE_PIXELS,
     };
 
     #[test]
-    fn cards_area_contains_the_vision_bounds_with_padding() {
+    fn foreign_window_pixels_are_masked_instead_of_discarding_the_whole_frame() {
+        let mut frame = WindowFrame {
+            pid: 1,
+            width: 10,
+            height: 8,
+            cursor: None,
+            pixels: vec![255; 10 * 8 * 4],
+        };
+        // 客户区左上角在屏幕 (100,100)，外部浮窗压住客户区内的 (2,2)-(5,4)。
+        mask_foreign_pixels(
+            &mut frame,
+            100,
+            100,
+            &[ScreenRect {
+                left: 102,
+                top: 102,
+                right: 105,
+                bottom: 104,
+            }],
+        );
+        for y in 0..8 {
+            for x in 0..10 {
+                let offset = (y * 10 + x) * 4;
+                let masked = (2..5).contains(&x) && (2..4).contains(&y);
+                assert_eq!(
+                    frame.pixels[offset],
+                    if masked { 0 } else { 255 },
+                    "x={x}, y={y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn foreign_rects_outside_the_client_area_are_clipped_without_touching_pixels() {
+        let mut frame = WindowFrame {
+            pid: 1,
+            width: 10,
+            height: 8,
+            cursor: None,
+            pixels: vec![255; 10 * 8 * 4],
+        };
+        mask_foreign_pixels(
+            &mut frame,
+            100,
+            100,
+            &[
+                // 完全落在客户区左上方之外。
+                ScreenRect {
+                    left: 0,
+                    top: 0,
+                    right: 100,
+                    bottom: 100,
+                },
+                // 右下越界，只应遮住客户区内的 (8,6)-(10,8)。
+                ScreenRect {
+                    left: 108,
+                    top: 106,
+                    right: 400,
+                    bottom: 400,
+                },
+            ],
+        );
+        for y in 0..8 {
+            for x in 0..10 {
+                let offset = (y * 10 + x) * 4;
+                let masked = (8..10).contains(&x) && (6..8).contains(&y);
+                assert_eq!(
+                    frame.pixels[offset],
+                    if masked { 0 } else { 255 },
+                    "x={x}, y={y}"
+                );
+            }
+        }
+    }
+
+    /// 全屏透明覆盖层把整个翻牌区罩住：这帧没有可信画面，必须按取帧失败处理，
+    /// 否则会被当成「面板已关闭」让采集提前结束。
+    #[test]
+    fn fully_covered_capture_area_reports_no_evidence() {
         let area = capture_area(CaptureMode::Cards, 2560, 1369).unwrap();
+        // 覆盖整个客户区的全屏浮层
+        let fullscreen = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1369,
+        };
+        assert!(capture_area_fully_masked(area, 0, 0, &[fullscreen]));
+
+        // 多个浮层拼起来也能把翻牌区完全盖住
+        let stitched = [
+            ScreenRect {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom: 1369 / 2,
+            },
+            ScreenRect {
+                left: 0,
+                top: 1369 / 2,
+                right: 2560,
+                bottom: 1369,
+            },
+        ];
+        assert!(capture_area_fully_masked(area, 0, 0, &stitched));
+    }
+
+    /// 只压住一部分时仍应照常取帧，让识别继续工作。
+    #[test]
+    fn partially_covered_capture_area_still_produces_a_frame() {
+        let area = capture_area(CaptureMode::Cards, 2560, 1369).unwrap();
+        // 只在左上角压住一小块
+        assert!(!capture_area_fully_masked(
+            area,
+            0,
+            0,
+            &[ScreenRect {
+                left: 0,
+                top: 0,
+                right: 400,
+                bottom: 300,
+            }]
+        ));
+        // 完整盖住整行但只覆盖翻牌区的上半部分
+        assert!(!capture_area_fully_masked(
+            area,
+            0,
+            0,
+            &[ScreenRect {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom: 600,
+            }]
+        ));
+        // 完全不与翻牌区相交的浮层
+        assert!(!capture_area_fully_masked(
+            area,
+            0,
+            0,
+            &[ScreenRect {
+                left: 0,
+                top: 0,
+                right: 200,
+                bottom: 200,
+            }]
+        ));
+    }
+
+    #[test]
+    fn cards_area_contains_the_vision_bounds_with_padding() {        let area = capture_area(CaptureMode::Cards, 2560, 1369).unwrap();
         assert_eq!(
             (area.left, area.top, area.right, area.bottom),
             (433, 244, 2126, 1028)

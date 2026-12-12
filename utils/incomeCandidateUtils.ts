@@ -20,6 +20,20 @@ export function selectableIncomeCandidates(
   return (candidates ?? []).filter(isWholeGoldIncomeCandidate);
 }
 
+/**
+ * 是否为收入推算占位候选（公告底薪回退 / 估算工资）。
+ *
+ * 这类候选不是聊天记录里的真实入账，只是把扫描推算的收入预填到 `goldIncome`
+ * 后注入的待核对项，金额与记录收入相同，列表里再提示「N 笔收入待核对」
+ * 会和已填收入重复，需要单独文案。
+ */
+export function isEstimatedIncomeCandidate(candidate: IncomeCandidate): boolean {
+  return (
+    candidate.id.startsWith('salary-announce-')
+    || candidate.id.startsWith('salary-estimate-')
+  );
+}
+
 export function hasUnreviewedIncomeCandidates(record: {
   incomeCandidates?: IncomeCandidate[];
   selectedIncomeCandidateIds?: string[];

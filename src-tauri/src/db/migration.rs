@@ -40,6 +40,7 @@ pub fn apply_migration(conn: &Connection, version: i32) -> Result<(), String> {
         23 => migrations::v23::migrate(conn),
         24 => migrations::v24::migrate(conn),
         25 => migrations::v25::migrate(conn),
+        26 => migrations::v26::migrate(conn),
         _ => Err(format!("未知的迁移版本: {}", version)),
     }
 }

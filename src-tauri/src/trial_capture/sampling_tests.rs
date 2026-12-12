@@ -129,6 +129,55 @@ fn backs_switch_to_fast_sampling_and_animation_keeps_the_fast_tail() {
     cold.recheck_uncertain_frame(20_000);
     assert_eq!(cold.interval(20_000), Duration::from_millis(250));
     assert_eq!(cold.mode(20_000), window::CaptureMode::Cards);
+    // ROI 帧看不见牌列或读不到周翻牌次数时，会主动要一张完整帧定论；
+    // 它与悬停触发的完整帧共用同一个最小间隔，请求被消费后回到 ROI 帧。
+    let mut probe = CaptureSchedule::default();
+    probe.request_full_frame();
+    assert_eq!(probe.mode(30_000), window::CaptureMode::Full);
+    probe.captured(window::CaptureMode::Full, 30_000);
+    assert_eq!(probe.mode(30_200), window::CaptureMode::Cards);
+    assert_eq!(
+        probe.mode(30_600),
+        window::CaptureMode::Cards,
+        "请求只能产生一张完整帧"
+    );
+}
+
+#[test]
+fn unread_flip_count_keeps_the_panel_sampling_at_half_a_second() {
+    let mut schedule = CaptureSchedule::default();
+    // 面板在场但本轮还没读到次数：单帧 200ms 时普通限速是 1.8 秒一帧，
+    // 玩家一两秒内点掉面板就只剩一帧，次数行还在动画里读不到。
+    schedule.observed(10_000, true, false);
+    assert_eq!(
+        schedule.delay(10_000, false, Duration::from_millis(200)),
+        Duration::from_millis(500)
+    );
+    // 单帧本身超过 500ms 时不能重叠，仍按实际耗时等待。
+    assert_eq!(
+        schedule.delay(10_000, false, Duration::from_millis(900)),
+        Duration::from_millis(900)
+    );
+    // 读到次数后立刻回落到「单帧耗时×9」的普通限速。
+    schedule.note_flip_count(true);
+    schedule.observed(10_500, true, false);
+    assert_eq!(
+        schedule.delay(10_500, false, Duration::from_millis(200)),
+        Duration::from_millis(1_800)
+    );
+    // 新一轮重置后重新优先补帧。
+    schedule.reset_flip_count();
+    schedule.observed(11_000, true, false);
+    assert_eq!(
+        schedule.delay(11_000, false, Duration::from_millis(200)),
+        Duration::from_millis(500)
+    );
+    // 面板不在场时回到普通限速。
+    schedule.observed(20_000, false, false);
+    assert_eq!(
+        schedule.delay(20_000, false, Duration::ZERO),
+        Duration::from_secs(1)
+    );
 }
 
 #[test]
@@ -143,9 +192,10 @@ fn startup_and_slow_frames_have_bounded_work_without_catchup() {
         schedule.delay(10_000, false, Duration::from_millis(4)),
         Duration::from_millis(250)
     );
+    // 面板在场且还没读到次数时，休息上限是 500ms。
     assert_eq!(
         schedule.delay(10_000, false, Duration::from_millis(80)),
-        Duration::from_millis(720)
+        Duration::from_millis(500)
     );
     assert_eq!(
         schedule.delay(10_000, true, Duration::from_millis(80)),

@@ -10,7 +10,10 @@ use chrono::Datelike;
 
 use crate::app_config;
 use crate::db;
-use crate::game_directory::{read_mingyi_owner_levels, MINGYI_ACCOUNTS_BASE_PATH};
+use crate::game_directory::{
+    find_registered_role_id_by_uid, find_registered_role_row, read_mingyi_owner_levels,
+    sync_registered_role_identity, MINGYI_ACCOUNTS_BASE_PATH,
+};
 use crate::mingyi::active_detector::parse_info_jx3dat;
 use crate::trial_capture;
 
@@ -768,8 +771,9 @@ enum RoleIdentityLookup {
 /// 但 records 表的 account_id/role_id 是 UUID 格式。
 /// 必须通过 role_name + server 查询 roles 表得到 UUID。
 ///
-/// **严格匹配，永不回退**：角色名（去空格、清掉「·区服」后缀后）+ 区服
-/// 必须同时相等。不做「只按角色名」匹配，也不对 NULL 区服做兜底 ——
+/// **严格匹配**：角色名（去空格、清掉「·区服」后缀后）+ 区服必须同时相等；
+/// 不同账号在同一区服可有同名角色，因此账号目录名可对上时联表 `accounts`
+/// 精确消歧。不做「只按角色名」匹配，也不对 NULL 区服做兜底 ——
 /// 不同区服存在同名角色，任何放宽都会把副本记录写到别的角色身上。
 /// 匹配失败只产出诊断信息，由用户修正登记的区服。
 fn resolve_db_role_identity(
@@ -789,18 +793,75 @@ fn resolve_db_role_identity(
         }
     };
 
-    // 唯一一次查询：角色名（先清掉「·区服」后缀与空格）+ 区服必须同时相等。
-    // 这里没有任何回退分支 —— 名字清洗只改变写法，区服条件始终参与比对。
+    // 角色名（先清掉「·区服」后缀与空格）+ 区服必须同时相等。
+    // 名字清洗只改变写法，区服条件始终参与比对。
+    // 不同账号在同一区服可以有同名角色（角色名只在同账号同区服唯一），
+    // 因此先按账号目录名精确消歧，避免把副本记录挂到另一个账号的同名角色。
     let normalized_name = strip_matching_server_suffix(&identity.role_name, &identity.server);
-    let resolved: Option<(String, String)> = conn
-        .query_row(
-            "SELECT r.id, r.account_id FROM roles r \
-             WHERE REPLACE(REPLACE(r.name, ' ', ''), '\u{3000}', '') = REPLACE(REPLACE(?1, ' ', ''), '\u{3000}', '') \
-             AND r.server = ?2 LIMIT 1",
-            params![normalized_name, identity.server],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .ok();
+    // 账号名用于按账号消歧：茗伊目录名只是角色 uid（如 432345564255147961@zhcn_hd），
+    // 不是游戏账号名；真实账号取自角色快照的 account 字段，取不到时才退回目录名。
+    let account_name = crate::mingyi::role_snapshot::read_role_snapshot_from_dir(account_dir)
+        .map(|snapshot| snapshot.account.trim().to_string())
+        .filter(|account| !account.is_empty())
+        .unwrap_or_else(|| {
+            account_dir
+                .file_name()
+                .map(|name| name.to_string_lossy().trim_end_matches("@zhcn_hd").to_string())
+                .unwrap_or_default()
+        });
+
+    let (resolved, matched_by_account) = match find_registered_role_id_by_uid(conn, &identity.uid)
+        .and_then(|role_id| {
+            conn.query_row(
+                "SELECT account_id FROM roles WHERE id = ?1",
+                params![role_id],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .map(|account_id| (role_id, account_id))
+        }) {
+        // uid 命中：角色改名 / 转服后仍指向同一条角色记录，
+        // 顺便把库里的角色名与区服同步为当前身份（改名跟随）
+        Some(row) => {
+            if let Err(error) = sync_registered_role_identity(
+                conn,
+                &identity.uid,
+                &normalized_name,
+                &identity.server,
+                &db::get_local_timestamp(),
+            ) {
+                log::warn!(
+                    "[DropScanner] 同步角色名/区服失败 uid={}: {}",
+                    identity.uid,
+                    error
+                );
+            }
+            (Some(row), true)
+        }
+        None => find_registered_role_row(conn, &normalized_name, &identity.server, &account_name),
+    };
+
+    if !matched_by_account && resolved.is_some() {
+        // 账号名对不上时（旧数据账号名与登录账号写法不一致）退回按名字 + 区服匹配，
+        // 但同服同名多于一个时结果仍然不可靠，留下可排查的告警
+        let same_name_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM roles r \
+                 WHERE REPLACE(REPLACE(r.name, ' ', ''), '\u{3000}', '') = REPLACE(REPLACE(?1, ' ', ''), '\u{3000}', '') \
+                 AND r.server = ?2",
+                params![normalized_name, identity.server],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if same_name_count > 1 {
+            log::warn!(
+                "[DropScanner] 区服 {} 下存在 {} 个同名角色，账号目录 {} 无法确定归属，已按查询顺序取第一个，请检查账号名是否与游戏账号一致",
+                identity.server,
+                same_name_count,
+                account_dir.display()
+            );
+        }
+    }
 
     match resolved {
         Some((role_id, account_id)) => {
@@ -1245,7 +1306,7 @@ fn has_salary_between(chatlogs: &[ChatlogMeta], start_ms: i64, end_ms: i64) -> b
         }
         if let Ok(conn) = Connection::open(&meta.path) {
             let has = conn.query_row(
-                "SELECT COUNT(*) FROM ChatLog WHERE time >= ?1 AND time <= ?2 AND (type = 'MSG_ROOM' OR type = 'MSG_WHISPER') AND text LIKE '%每人底薪%'",
+                "SELECT COUNT(*) FROM ChatLog WHERE time >= ?1 AND time <= ?2 AND type IN ('MSG_ROOM', 'MSG_WHISPER', 'MSG_TEAM') AND text LIKE '%每人底薪%'",
                 params![start_sec, end_sec],
                 |row| row.get::<_, i64>(0),
             ).unwrap_or(0) > 0;
@@ -1267,9 +1328,7 @@ pub(super) fn has_salary_in_records(records: &[ChatlogRecord], start_ms: i64, en
     records[start_idx..]
         .iter()
         .take_while(|r| r.time_sec <= end_sec)
-        .any(|r| {
-            (r.msg_type == "MSG_ROOM" || r.msg_type == "MSG_WHISPER") && r.text.contains("每人底薪")
-        })
+        .any(|r| is_salary_channel(&r.msg_type) && r.text.contains("每人底薪"))
 }
 
 pub(super) fn cluster_raid_instances(
@@ -3361,6 +3420,14 @@ fn parse_money_from_msg(msg: &str) -> Option<(i64, i64, i64)> {
 const COMPLETION_REWARD_BEFORE_SECS: i64 = 45;
 const COMPLETION_REWARD_AFTER_SECS: i64 = 60;
 
+/// 「秘境宝藏碎片」物品：每个首领被击杀后，参战成员都会收到
+/// `你获得：[秘境宝藏碎片·<副本名>]`。
+///
+/// 它与精确 10 金同属击杀结算奖励，但覆盖 10 金缺失的场景：25 人英雄
+/// 史朝义等首领的击杀奖励会被分成/邮件结算合并成非整 10 金入账，
+/// 此时碎片是唯一可靠的击杀旁证（实测 2026-12-11 英雄洛阳之战）。
+const TREASURE_SHARD_ITEM_MARKER: &str = "你获得：[秘境宝藏碎片·";
+
 /// 从已核实角色身份的聊天库读取精确 10 金首领击杀奖励的时间。
 ///
 /// 这是完成候选的补充证据，故不能复用财务预加载：预加载允许多个可读文件参与收入
@@ -3445,6 +3512,34 @@ fn read_role_verified_completion_reward_times(
                     reward_times.push(time);
                 }
             }
+        }
+
+        // 秘境宝藏碎片：首领击杀后发给全体参战成员的物品，与精确 10 金并列作为
+        // 结算奖励时间点。名字含副本名（如「秘境宝藏碎片·英雄洛阳之战」），
+        // 同一账号同一时刻只会打一个副本，且唯一归属校验会排除相邻尝试，
+        // 因此不再额外按副本名过滤。
+        let mut shard_statement = match conn.prepare(
+            "SELECT time FROM ChatLog \
+             WHERE time BETWEEN ?1 AND ?2 \
+             AND type = 'MSG_ITEM' AND text LIKE ?3",
+        ) {
+            Ok(statement) => statement,
+            Err(error) => {
+                log::warn!(
+                    "[DropScanner] 补漏查询秘境宝藏碎片失败: {} - {}",
+                    path.display(),
+                    error
+                );
+                continue;
+            }
+        };
+        let shard_pattern = format!("%{}%", TREASURE_SHARD_ITEM_MARKER);
+        let shard_rows = shard_statement
+            .query_map(params![first_sec, last_sec, shard_pattern], |row| {
+                row.get::<_, i64>(0)
+            });
+        if let Ok(shard_rows) = shard_rows {
+            reward_times.extend(shard_rows.flatten());
         }
     }
     reward_times.sort_unstable();
@@ -3629,7 +3724,7 @@ fn extract_drops_from_chatlog(
 
     // 查询 MSG_ITEM（物品分配）、MSG_MONEY（金币获得）和 MSG_ROOM/MSG_WHISPER（底薪/支出）
     // MSG_MONEY 只查询 text 以"你获得："开头的收入消息（精确过滤，跳过修理等支出）
-    // MSG_ROOM/MSG_WHISPER 查询包含"每人底薪"、"花费["且"购买了"（直接购买支出）、"记录给了"（团长分配支出）的消息
+    // MSG_ROOM/MSG_WHISPER 查询包含"每人底薪"、"本次分配确认"（团长补贴）、"花费["且"购买了"（直接购买支出）、"记录给了"（团长分配支出）的消息
     // 支出消息可能出现在 MSG_ROOM（房间频道）或 MSG_WHISPER（密语频道），两种都需要查询
     let mut stmt = conn
         .prepare(
@@ -3638,9 +3733,12 @@ fn extract_drops_from_chatlog(
                type = 'MSG_ITEM' \
                OR (type = 'MSG_MONEY' AND text LIKE '你获得：%') \
                OR ((type = 'MSG_ROOM' OR type = 'MSG_WHISPER') AND ( \
-                 text LIKE '%每人底薪%' \
-                 OR (text LIKE '%花费[%' AND text LIKE '%购买了%') \
+                 (text LIKE '%花费[%' AND text LIKE '%购买了%') \
                  OR text LIKE '%记录给了%' \
+               )) \
+               OR (type IN ('MSG_ROOM', 'MSG_WHISPER', 'MSG_TEAM') AND ( \
+                 text LIKE '%每人底薪%' \
+                 OR text LIKE '%本次分配确认%' \
                )) \
              )",
         )
@@ -3732,9 +3830,12 @@ fn preload_chatlog_records(
                type = 'MSG_ITEM' \
                OR (type = 'MSG_MONEY' AND text LIKE '你获得：%') \
                OR ((type = 'MSG_ROOM' OR type = 'MSG_WHISPER') AND ( \
-                 text LIKE '%每人底薪%' \
-                 OR (text LIKE '%花费[%' AND text LIKE '%购买了%') \
+                 (text LIKE '%花费[%' AND text LIKE '%购买了%') \
                  OR text LIKE '%记录给了%' \
+               )) \
+               OR (type IN ('MSG_ROOM', 'MSG_WHISPER', 'MSG_TEAM') AND ( \
+                 text LIKE '%每人底薪%' \
+                 OR text LIKE '%本次分配确认%' \
                )) \
              )",
         ) {
@@ -3883,8 +3984,10 @@ fn extract_drops_from_records(
                     income_records.push((time_sec, gold));
                 }
             }
-        } else if msg_type == "MSG_ROOM" || msg_type == "MSG_WHISPER" {
-            // 拍团底薪/支出消息可能出现在房间频道(MSG_ROOM)或密语频道(MSG_WHISPER)
+        } else if is_salary_channel(msg_type) {
+            // 拍团底薪/补贴确认可能出现在房间频道(MSG_ROOM)、密语(MSG_WHISPER)
+            // 或团队频道(MSG_TEAM)：团长在房间发公告、在团队频道补确认时要能接上，
+            // 否则补贴漏算会让推算到手额偏高、最终回退成公告底薪。
             // 金融字段只接受当前 UID 已核验的 chatlog；MSG_ROOM 的物品分配
             // 仍保留 legacy 解析，避免历史掉落记录丢失。
             if record.identity_verified {
@@ -3895,8 +3998,11 @@ fn extract_drops_from_records(
                 }
             }
             // 支出消息（直接购买格式）：[角色名]花费[金额]购买了[物品名]
-            // 这是唯一确认的支出格式，"记录给了"只是团长分配记录不代表实际购买
-            if record.identity_verified {
+            // 这是唯一确认的支出格式，"记录给了"只是团长分配记录不代表实际购买。
+            // 只认房间/密语频道，团队频道的闲聊不能当成支出。
+            if record.identity_verified
+                && (msg_type == "MSG_ROOM" || msg_type == "MSG_WHISPER")
+            {
                 if let Some(caps) = EXPENSE_MSG_RE.captures(text) {
                     let buyer_name = normalize_role_name(&caps[1]);
                     // 匹配角色名（buyer_name 格式为"角色名·服务器"，检查前缀）
@@ -4065,11 +4171,61 @@ struct IncomeResolution {
     salary_fallback_candidate: Option<IncomeCandidate>,
 }
 
+/// 拍团分配公告明细（`每人底薪` 同一条消息里的完整分配信息）：
+/// `拍团目前总收入为：772700金，补贴总费用：0金，实际可用分配金额：772700金，
+///  分配人数：25，每人底薪：30908金。`
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SalaryDistribution {
+    total_income: i64,
+    /// 公告里声明的补贴总费用（团长可能在公告后再追加补贴，需与确认消息取较大值）
+    declared_subsidy: i64,
+    headcount: i64,
+    /// 公告里的「实际可用分配金额」（= 总收入 - 已声明的补贴总费用），
+    /// 游戏结算就是按这个金额平分的，优先用它推算实际到手。
+    available_income: Option<i64>,
+}
+
+static TOTAL_INCOME_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"总收入为：(\d+)金").unwrap());
+static SUBSIDY_TOTAL_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"补贴总费用：(\d+)金").unwrap());
+static AVAILABLE_INCOME_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"实际可用分配金额：(\d+)金").unwrap());
+static HEADCOUNT_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"分配人数：(\d+)").unwrap());
+/// 单条补贴确认：`本次分配确认：[苗疆小火锅]的补贴为[3金砖8635金]。`
+static SUBSIDY_CONFIRM_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"的补贴为\[([^\]]+)\]").unwrap());
+/// 聊天文本的发言人：`[房间][木零五·天鹅坪]：...` 的第二个方括号。
+static CHAT_SPEAKER_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"^\[[^\]]+\]\[([^\]]+)\]：").unwrap());
+
+/// 可能承载「拍团底薪公告 / 补贴确认」的聊天频道。
+///
+/// 底薪公告通常出现在团队房间（拍团），但补贴确认也可能被团长发到团队频道：
+/// 两类消息不在同一频道时，只认房间/密语会让补贴漏算，推算到手额偏高，
+/// 最终回退成公告底薪（收入虚高）。
+///
+/// 只扩大分配/补贴消息的频道范围；购买与分配播报仍严格限定在原有频道，
+/// 避免团队频道的闲聊被当成掉落或支出。
+fn is_salary_channel(msg_type: &str) -> bool {
+    matches!(msg_type, "MSG_ROOM" | "MSG_WHISPER" | "MSG_TEAM")
+}
+
+/// 提取聊天文本里的发言人（去频道前缀），用于把补贴确认限定到公告的同一团长。
+fn chat_speaker(text: &str) -> Option<&str> {
+    CHAT_SPEAKER_RE
+        .captures(text)
+        .and_then(|captures| captures.get(1))
+        .map(|matched| matched.as_str())
+}
+
 fn resolve_income_amount(
     candidates: &[IncomeCandidate],
     last_jcl_sec: i64,
     base_salary: Option<i64>,
     salary_announce_sec: Option<i64>,
+    subsidized_salary: Option<i64>,
 ) -> IncomeResolution {
     let post_jcl: Vec<&IncomeCandidate> = candidates
         .iter()
@@ -4098,36 +4254,49 @@ fn resolve_income_amount(
         };
     }
     match base_salary {
-        Some(salary) => match candidates.iter().find(|candidate| candidate.gold >= salary) {
-            Some(candidate) => IncomeResolution {
-                total_gold: candidate.gold,
-                income_matched: true,
-                income_review_required: false,
-                income_time_sec: Some(candidate.time_sec),
-                salary_fallback_candidate: None,
-            },
-            None => {
-                // 有底薪公告但没匹配到实际到账：回退填入公告底薪值并强制核对。
-                // 伪候选时间取底薪播报时间（播报即分配时刻），ID 含时间戳保证重扫稳定。
-                let salary_fallback_candidate = salary_announce_sec.map(|announce_sec| {
-                    IncomeCandidate {
-                        id: format!("salary-announce-{}", announce_sec),
-                        time_sec: announce_sec,
-                        gold: salary,
-                        silver: 0,
-                        copper: 0,
-                        amount_copper: salary * 10_000,
-                    }
+        Some(salary) => {
+            // 低于公告底薪的唯一合法场景是「补贴」：团长在公告后再给特定成员发补贴，
+            // 补贴从总收入中扣除后重新平均，导致其余成员实际到账小于公告底薪。
+            // 该差额由 `subsidized_salary`（按补贴公告推算出的实际到手额）精确匹配，
+            // 不用百分比容差，避免把拍卖分成等小额入账误当工资。
+            let matched = candidates
+                .iter()
+                .find(|candidate| candidate.gold >= salary)
+                .or_else(|| {
+                    subsidized_salary.and_then(|expected| {
+                        candidates.iter().find(|candidate| candidate.gold == expected)
+                    })
                 });
-                IncomeResolution {
-                    total_gold: salary,
-                    income_matched: false,
-                    income_review_required: true,
-                    income_time_sec: None,
-                    salary_fallback_candidate,
+            match matched {
+                Some(candidate) => IncomeResolution {
+                    total_gold: candidate.gold,
+                    income_matched: true,
+                    income_review_required: false,
+                    income_time_sec: Some(candidate.time_sec),
+                    salary_fallback_candidate: None,
+                },
+                None => {
+                    // 有底薪公告但没匹配到实际到账：回退填入公告底薪值并强制核对。
+                    // 伪候选时间取底薪播报时间（播报即分配时刻），ID 含时间戳保证重扫稳定。
+                    let salary_fallback_candidate =
+                        salary_announce_sec.map(|announce_sec| IncomeCandidate {
+                            id: format!("salary-announce-{}", announce_sec),
+                            time_sec: announce_sec,
+                            gold: salary,
+                            silver: 0,
+                            copper: 0,
+                            amount_copper: salary * 10_000,
+                        });
+                    IncomeResolution {
+                        total_gold: salary,
+                        income_matched: false,
+                        income_review_required: true,
+                        income_time_sec: None,
+                        salary_fallback_candidate,
+                    }
                 }
             }
-        },
+        }
         None => IncomeResolution {
             total_gold: 0,
             income_matched: false,
@@ -4156,10 +4325,94 @@ fn last_salary_announce_sec(
         .rev()
         .find(|record| {
             record.identity_verified
-                && (record.msg_type == "MSG_ROOM" || record.msg_type == "MSG_WHISPER")
+                && is_salary_channel(&record.msg_type)
                 && SALARY_RE.is_match(&record.text)
         })
         .map(|record| record.time_sec)
+}
+
+/// 解析拍团分配公告的完整明细（取不到总收入或人数时返回 None）。
+fn parse_salary_distribution(text: &str) -> Option<SalaryDistribution> {
+    let total_income = TOTAL_INCOME_RE
+        .captures(text)?
+        .get(1)?
+        .as_str()
+        .parse::<i64>()
+        .ok()?;
+    let headcount = HEADCOUNT_RE
+        .captures(text)?
+        .get(1)?
+        .as_str()
+        .parse::<i64>()
+        .ok()?;
+    let declared_subsidy = SUBSIDY_TOTAL_RE
+        .captures(text)
+        .and_then(|captures| captures.get(1)?.as_str().parse::<i64>().ok())
+        .unwrap_or(0);
+    let available_income = AVAILABLE_INCOME_RE
+        .captures(text)
+        .and_then(|captures| captures.get(1)?.as_str().parse::<i64>().ok());
+    if total_income <= 0 || headcount <= 0 {
+        return None;
+    }
+    Some(SalaryDistribution {
+        total_income,
+        declared_subsidy,
+        headcount,
+        available_income,
+    })
+}
+
+/// 推算「扣除补贴后每人实际到手工资」。
+///
+/// 拍团分配流程：先公告 `每人底薪`，随后团长逐条确认补贴
+/// （`本次分配确认：[X]的补贴为[Y]`），补贴先从总收入中扣除，剩余金额再按人数平分，
+/// 因此实际到账 = (实际可用分配金额 - 公告后追加的补贴) ÷ 人数（向下取整），
+/// 可能小于公告底薪。
+/// 实测两场：
+/// - 887100 金 / 公告补贴 23500 金 / 25 人 → 34544 金（与公告底薪一致）；
+/// - 772700 金 / 公告补贴 0 金、公告后追加 38635 金 / 25 人 → 29362 金（公告 30908）。
+///
+/// 补贴确认只统计「与公告发言人相同的团长」发出的消息：同一场可能有团员复述或
+/// 其他团长消息，混入会把到手金额算低。补贴取公告声明值与同团长确认合计的较大值。
+fn subsidized_income_per_member(
+    records: &[ChatlogRecord],
+    announce_sec: i64,
+    window_end_sec: i64,
+) -> Option<i64> {
+    let start_idx = records.partition_point(|r| r.time_sec < announce_sec);
+    let end_idx = records.partition_point(|r| r.time_sec <= window_end_sec);
+    let window = &records[start_idx..end_idx];
+    let announcement = window
+        .iter()
+        .find(|record| record.time_sec == announce_sec && SALARY_RE.is_match(&record.text))?;
+    let distribution = parse_salary_distribution(&announcement.text)?;
+    let leader = chat_speaker(&announcement.text);
+    let confirmed_subsidy: i64 = window
+        .iter()
+        .filter(|record| {
+            record.identity_verified
+                && is_salary_channel(&record.msg_type)
+                // 团长是同一个人：只认公告发言人自己发的确认，避免团员复述/他人消息混入
+                && leader.is_some()
+                && chat_speaker(&record.text) == leader
+        })
+        .filter_map(|record| {
+            let amount = SUBSIDY_CONFIRM_RE.captures(&record.text)?.get(1)?.as_str();
+            Some(parse_expense_amount(amount.trim()))
+        })
+        .sum();
+    // 公告里已扣除的补贴 = max(声明值, 同团长确认合计)，超出部分才是公告后追加的
+    let extra_subsidy = (confirmed_subsidy - distribution.declared_subsidy).max(0);
+    let distributable = distribution
+        .available_income
+        .unwrap_or(distribution.total_income - distribution.declared_subsidy);
+    let expected = (distributable - extra_subsidy) / distribution.headcount;
+    if expected > 0 {
+        Some(expected)
+    } else {
+        None
+    }
 }
 
 /// 从 JCL 文件中提取参战玩家名集合（type=4 玩家信息事件）。
@@ -4289,7 +4542,8 @@ fn estimate_raid_income_from_purchases(
 ///
 /// 阈值来源：有底薪公告时用公告值（公告本身就是 总收入÷人数 的结果）；
 /// 无公告时用购买汇总估算的平均工资。明显小于阈值的战后候选（拍卖分成、
-/// 零钱拾取）不是工资，直接排除：
+/// 零钱拾取）不是工资，直接排除；唯一例外是按补贴公告推算出的实际到手额
+/// （见 `subsidized_income_per_member`），它会小于公告底薪但确实是工资：
 /// - 过滤后恰好剩一条整金候选 → 走单候选自动入账；
 /// - 全部候选被排除（原始候选非空）→ 收入预填估算工资并注入
 ///   `salary-estimate-` 伪候选强制核对（推算值不能静默入账）。
@@ -4301,6 +4555,7 @@ fn filter_and_resolve_income(
     base_salary: Option<i64>,
     salary_announce_sec: Option<i64>,
     salary_estimate: Option<SalaryEstimate>,
+    subsidized_salary: Option<i64>,
 ) -> (Vec<IncomeCandidate>, IncomeResolution) {
     let threshold = base_salary
         .map(|salary| salary)
@@ -4308,13 +4563,20 @@ fn filter_and_resolve_income(
     let filtered: Vec<IncomeCandidate> = match threshold {
         Some(threshold) => income_candidates
             .iter()
-            .filter(|candidate| candidate.gold >= threshold)
+            .filter(|candidate| {
+                candidate.gold >= threshold || Some(candidate.gold) == subsidized_salary
+            })
             .cloned()
             .collect(),
         None => income_candidates.to_vec(),
     };
-    let mut resolution =
-        resolve_income_amount(&filtered, last_jcl_sec, base_salary, salary_announce_sec);
+    let mut resolution = resolve_income_amount(
+        &filtered,
+        last_jcl_sec,
+        base_salary,
+        salary_announce_sec,
+        subsidized_salary,
+    );
 
     let original_post_jcl_count = income_candidates
         .iter()
@@ -7124,12 +7386,37 @@ pub fn scan_raid_drops_with_raids(
         } else {
             None
         };
+        // 补贴推算：团长发放工资时可能先给特定成员发补贴（如团长补贴 = 总收入 5%），
+        // 补贴从总收入扣除后再平分，实际到账必然小于公告底薪。只有这条路径允许
+        // 「小于底薪」的到账被当作工资，不再用百分比容差。
+        let subsidized_salary = match (base_salary, salary_announce_sec) {
+            (Some(_), Some(announce_sec)) => {
+                let window_end_sec = (announce_sec + 300).min(chatlog_end / 1000);
+                log::debug!(
+                    "[DropScanner] 补贴推算窗口: announce_sec={}, window_end_sec={}, chatlog_end={}",
+                    announce_sec,
+                    window_end_sec,
+                    chatlog_end
+                );
+                let expected =
+                    subsidized_income_per_member(&preloaded_records, announce_sec, window_end_sec);
+                if let Some(expected) = expected {
+                    log::info!(
+                        "[DropScanner] 检测到拍团补贴分配，按（总收入 - 补贴）÷ 人数 推算每人实际到手 {} 金",
+                        expected
+                    );
+                }
+                expected
+            }
+            _ => None,
+        };
         let (filtered_income_candidates, resolution) = filter_and_resolve_income(
             &income_candidates,
             last_jcl_sec,
             base_salary,
             salary_announce_sec,
             salary_estimate,
+            subsidized_salary,
         );
         let total_gold = resolution.total_gold;
         let income_matched = resolution.income_matched;
@@ -11857,9 +12144,6 @@ mod tests {
         let ten_gold_fixture: serde_json::Value =
             serde_json::from_str(include_str!("drop_scanner/fixtures/luoyang/ten-gold.json"))
                 .expect("10金 fixture 应为合法 JSON");
-        let role_uid = ten_gold_fixture["roleUid"]
-            .as_str()
-            .expect("10金 fixture 应含 roleUid");
         let reward_times: Vec<i64> = ten_gold_fixture["times"]
             .as_array()
             .expect("10金 fixture 应含 times")
@@ -12098,6 +12382,41 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
+    /// 首领击杀后的「秘境宝藏碎片」物品与精确 10 金同等作为结算奖励证据。
+    /// 回归来源：2026-12-11 25 人英雄洛阳之战，史朝义击杀奖励被分成合并，
+    /// 聊天里没有 10 金整额，只有碎片物品，导致该首领被判未击杀。
+    #[test]
+    fn treasure_shard_item_confirms_damage_candidates() {
+        let path = std::env::temp_dir().join(format!("jx3-shard-{}.db", uuid::Uuid::new_v4()));
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ChatInfo(key TEXT, value TEXT);
+             INSERT INTO ChatInfo VALUES ('user_global_id', '123456');
+             CREATE TABLE ChatLog(type TEXT, text TEXT, msg TEXT, time INTEGER);
+             INSERT INTO ChatLog VALUES ('MSG_ITEM', '你获得：[秘境宝藏碎片·英雄洛阳之战]。 ', NULL, 1005);
+             INSERT INTO ChatLog VALUES ('MSG_ITEM', '某队友获得：[秘境宝藏碎片·英雄洛阳之战]。 ', NULL, 1006);",
+        )
+        .unwrap();
+        drop(conn);
+        let files = build_chatlog_meta(std::slice::from_ref(&path));
+        let candidate = DamageCompletionCandidate {
+            boss_name: "史朝义".into(),
+            fight_end_ms: 1_000_000,
+            kill_sec: 1_000,
+            chest_seen: false,
+        };
+        let candidates = std::slice::from_ref(&candidate);
+        let rewards = read_role_verified_completion_reward_times(&files, "123456", candidates);
+        assert_eq!(rewards, vec![1005], "只统计本角色获得的碎片，队友的不算");
+        let by_file = HashMap::from([("史朝义.jcl".to_string(), candidate)]);
+        assert_eq!(
+            select_damage_reward_promotions(&by_file, &[1_000_000], &rewards).len(),
+            1,
+            "碎片时间应能确认唯一归属的击杀"
+        );
+        fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn test_chatlog_user_global_id_normalization_is_strict() {
         assert_eq!(
@@ -12181,7 +12500,7 @@ mod tests {
         ];
         // 多笔战后入账：无法确定归属，仍需人工核对
         assert_eq!(
-            resolve_income_amount(&candidates, 100, None, None),
+            resolve_income_amount(&candidates, 100, None, None, None),
             IncomeResolution {
                 total_gold: 0,
                 income_matched: false,
@@ -12192,7 +12511,7 @@ mod tests {
         );
         // 恰好一笔整金入账（b，0银0铜）：单候选自动入账
         assert_eq!(
-            resolve_income_amount(&candidates[1..], 100, None, None),
+            resolve_income_amount(&candidates[1..], 100, None, None, None),
             IncomeResolution {
                 total_gold: 1540,
                 income_matched: true,
@@ -12203,7 +12522,7 @@ mod tests {
         );
         // 恰好一笔但带银/铜（a）：零钱拾取不能自动当作工资
         assert_eq!(
-            resolve_income_amount(&candidates[..1], 100, None, None),
+            resolve_income_amount(&candidates[..1], 100, None, None, None),
             IncomeResolution {
                 total_gold: 0,
                 income_matched: false,
@@ -12213,7 +12532,7 @@ mod tests {
             }
         );
         assert_eq!(
-            resolve_income_amount(&candidates, 100, Some(100), None),
+            resolve_income_amount(&candidates, 100, Some(100), None, None),
             IncomeResolution {
                 total_gold: 1540,
                 income_matched: true,
@@ -12296,6 +12615,7 @@ mod tests {
                 average_gold: 760,
                 last_purchase_sec: Some(207),
             }),
+            None,
         );
         assert!(
             filtered.iter().filter(|c| c.time_sec > 100).count() == 0,
@@ -12341,6 +12661,7 @@ mod tests {
                 average_gold: 706,
                 last_purchase_sec: Some(105),
             }),
+            None,
         );
         assert_eq!(
             filtered.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
@@ -12381,6 +12702,7 @@ mod tests {
             Some(1290),
             None,
             None,
+            None,
         );
         assert_eq!(filtered.len(), 1, "小于底薪的候选被过滤");
         assert_eq!(resolution.total_gold, 1540);
@@ -12407,6 +12729,7 @@ mod tests {
                 average_gold: 760,
                 last_purchase_sec: Some(207),
             }),
+            None,
         );
         assert_eq!(resolution.total_gold, 0, "无战后候选时不预填估算值");
         assert!(!resolution.income_review_required);
@@ -12431,7 +12754,7 @@ mod tests {
         }];
         // 底薪 1290，唯一候选 100 < 1290 → 回退并注入伪候选
         let resolution =
-            resolve_income_amount(&candidates, 100, Some(1290), Some(2_000));
+            resolve_income_amount(&candidates, 100, Some(1290), Some(2_000), None);
         assert_eq!(resolution.total_gold, 1290, "收入应回退为公告底薪值");
         assert!(!resolution.income_matched, "回退不是真实命中，不能作为收入命中信号");
         assert!(
@@ -12448,11 +12771,210 @@ mod tests {
         assert_eq!(pseudo.amount_copper, 12_900_000, "伪候选必须是整金，保证 UI 可勾选");
     }
 
+    /// 拍团补贴造成的「实际到账小于公告底薪」：按补贴公告推算出的到手额精确命中。
+    /// 回归来源：2026-12-11 25 人英雄洛阳之战，公告底薪 30908 金，
+    /// 团长随后确认 38635 金补贴，实际到账 (772700-38635)÷25 = 29362 金。
+    #[test]
+    fn salary_match_accepts_subsidized_actual_income() {
+        let candidates = vec![IncomeCandidate {
+            id: "actual".into(),
+            time_sec: 102,
+            gold: 29362,
+            silver: 0,
+            copper: 0,
+            amount_copper: 293_620_000,
+        }];
+        let resolution = resolve_income_amount(&candidates, 100, Some(30908), Some(2_000), Some(29362));
+        assert_eq!(resolution.total_gold, 29362, "应采用真实到账而不是公告推算值");
+        assert!(resolution.income_matched, "补贴推算值命中视为真实到账");
+        assert!(!resolution.income_review_required, "真实命中不需要再核对");
+        assert_eq!(resolution.income_time_sec, Some(102));
+        assert!(resolution.salary_fallback_candidate.is_none());
+    }
+
+    /// 没有补贴依据时，小于公告底薪的入账（如拍卖分成）不能被当工资。
+    #[test]
+    fn salary_match_rejects_lower_income_without_subsidy() {
+        let candidates = vec![IncomeCandidate {
+            id: "split".into(),
+            time_sec: 102,
+            gold: 1000,
+            silver: 0,
+            copper: 0,
+            amount_copper: 10_000_000,
+        }];
+        let resolution = resolve_income_amount(&candidates, 100, Some(30908), Some(2_000), None);
+        assert_eq!(resolution.total_gold, 30908, "无补贴依据仍回退公告值");
+        assert!(resolution.income_review_required);
+        assert!(resolution.salary_fallback_candidate.is_some());
+    }
+
+    /// 解析分配公告与补贴确认，并推算实际到手工资（公告后才追加补贴的场景）。
+    #[test]
+    fn subsidized_income_uses_subsidy_confirmation_after_announcement() {
+        let records = vec![
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][头像是我聊不·梦江南]：拍团目前总收入为：772700金，补贴总费用：0金， 实际可用分配金额：772700金， 分配人数：25， 每人底薪：30908金。 ",
+                2_000,
+            ),
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][头像是我聊不·梦江南]：本次分配确认：[苗疆小火锅]的补贴为[3金砖8635金]。 ",
+                2_029,
+            ),
+        ];
+        assert_eq!(
+            parse_salary_distribution(&records[0].text),
+            Some(SalaryDistribution {
+                total_income: 772_700,
+                declared_subsidy: 0,
+                headcount: 25,
+                available_income: Some(772_700),
+            })
+        );
+        assert_eq!(
+            subsidized_income_per_member(&records, 2_000, 2_300),
+            Some(29362),
+            "(772700 - 38635) ÷ 25 = 29362"
+        );
+    }
+
+    /// 补贴确认发在团队频道（公告仍在房间频道）：频道不同也必须算入补贴，
+    /// 否则推算到手额偏高、退回公告底薪。
+    #[test]
+    fn subsidized_income_reads_confirmation_from_team_channel() {
+        let records = vec![
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][头像是我聊不·梦江南]：拍团目前总收入为：772700金，补贴总费用：0金， 实际可用分配金额：772700金， 分配人数：25， 每人底薪：30908金。 ",
+                2_000,
+            ),
+            chat_rec(
+                "MSG_TEAM",
+                "[团队][头像是我聊不·梦江南]：本次分配确认：[苗疆小火锅]的补贴为[3金砖8635金]。 ",
+                2_029,
+            ),
+        ];
+        assert_eq!(
+            subsidized_income_per_member(&records, 2_000, 2_300),
+            Some(29362),
+            "团队频道的补贴确认必须计入，频道不同不能漏算"
+        );
+    }
+
+    /// 底薪公告本身也可能发在团队频道，播报时间与金额都要能被识别。
+    #[test]
+    fn salary_announcement_in_team_channel_is_recognized() {
+        let mut record = chat_rec(
+            "MSG_TEAM",
+            "[团队][木零五·天鹅坪]：拍团目前总收入为：887100金，每人底薪：35484金。",
+            200,
+        );
+        record.identity_verified = true;
+        assert_eq!(
+            last_salary_announce_sec(&[record], 0, 400_000),
+            Some(200),
+            "团队频道的底薪公告也应作为播报时间"
+        );
+    }
+
+
+    /// 补贴在公告前已确认（公告已扣除补贴）：直接按公告的「实际可用分配金额」平分，
+    /// 与图片实证一致——887100 金、补贴 23500 金、25 人 → 每人 34544 金。
+    #[test]
+    fn subsidized_income_uses_available_income_from_announcement() {
+        let leader = "[房间][木零五·天鹅坪]：";
+        let records = vec![
+            chat_rec(
+                "MSG_ROOM",
+                &format!(
+                    "{}拍团目前总收入为：887100金，补贴总费用：23500金， 实际可用分配金额：863600金， 分配人数：25， 每人底薪：34544金。 ",
+                    leader
+                ),
+                2_000,
+            ),
+            chat_rec(
+                "MSG_ROOM",
+                &format!("{}本次分配确认：[站着把钱挣了]的补贴为[3500金]。 ", leader),
+                2_004,
+            ),
+            chat_rec(
+                "MSG_ROOM",
+                &format!("{}本次分配确认：[秦丘]的补贴为[3000金]。 ", leader),
+                2_004,
+            ),
+            chat_rec(
+                "MSG_ROOM",
+                &format!("{}本次分配确认：[木零五]的补贴为[8000金]。 ", leader),
+                2_004,
+            ),
+        ];
+        assert_eq!(
+            subsidized_income_per_member(&records, 2_000, 2_300),
+            Some(34544),
+            "863600 ÷ 25 = 34544，已声明的补贴不重复扣减"
+        );
+    }
+
+    /// 团长是同一个人：其他发言人的「补贴为」消息不计入，避免到手金额被算低。
+    #[test]
+    fn subsidized_income_ignores_other_speakers_subsidy_confirmation() {
+        let leader = "[房间][木零五·天鹅坪]：";
+        let records = vec![
+            chat_rec(
+                "MSG_ROOM",
+                &format!(
+                    "{}拍团目前总收入为：887100金，补贴总费用：23500金， 实际可用分配金额：863600金， 分配人数：25， 每人底薪：34544金。 ",
+                    leader
+                ),
+                2_000,
+            ),
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][路人甲·天鹅坪]：本次分配确认：[路人甲]的补贴为[30000金]。 ",
+                2_004,
+            ),
+            chat_rec(
+                "MSG_ROOM",
+                &format!("{}本次分配确认：[木零五]的补贴为[8000金]。 ", leader),
+                2_005,
+            ),
+        ];
+        assert_eq!(
+            subsidized_income_per_member(&records, 2_000, 2_300),
+            Some(34544),
+            "同一团长只看公告发言人自己的确认，其他人发言不影响结果"
+        );
+    }
+
+    /// 公告里已声明补贴总费用时，取公告值与确认合计的较大者，不重复相加。
+    #[test]
+    fn subsidized_income_uses_declared_subsidy_total() {
+        let records = vec![
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][宴鸢·梦江南]：拍团目前总收入为：788400金，补贴总费用：5000金， 实际可用分配金额：783400金， 分配人数：24， 每人底薪：32850金。 ",
+                2_000,
+            ),
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][宴鸢·梦江南]：本次分配确认：[宴鸢]的补贴为[5000金]。 ",
+                2_018,
+            ),
+        ];
+        assert_eq!(
+            subsidized_income_per_member(&records, 2_000, 2_300),
+            Some(32641),
+            "(788400 - 5000) ÷ 24 = 32641，与确认合计一致不重复扣减"
+        );
+    }
+
     /// 拿不到底薪播报时间时回退不再注入伪候选，但仍标记待核对。
     #[test]
     fn salary_fallback_without_announce_time_still_requires_review() {
         let candidates: Vec<IncomeCandidate> = Vec::new();
-        let resolution = resolve_income_amount(&candidates, 100, Some(710), None);
+        let resolution = resolve_income_amount(&candidates, 100, Some(710), None, None);
         assert_eq!(resolution.total_gold, 710);
         assert!(resolution.income_review_required);
         assert!(resolution.salary_fallback_candidate.is_none());
@@ -12490,7 +13012,7 @@ mod tests {
             amount_copper: 15_403_050,
         }];
         assert_eq!(
-            resolve_income_amount(&candidates, 100, None, None),
+            resolve_income_amount(&candidates, 100, None, None, None),
             IncomeResolution {
                 total_gold: 0,
                 income_matched: false,
@@ -17933,6 +18455,100 @@ mod tests {
             0,
             "不应产生多余的待确认记录"
         );
+    }
+
+    /// 同服同名角色分属不同账号时，必须按账号目录名精确消歧。
+    /// 回归来源：两个账号都有「戏鲤」，副本身份被映射到另一个账号，
+    /// 副本记录挂错账号。
+    #[test]
+    fn test_resolve_role_identity_disambiguates_same_name_by_account() {
+        let conn = Connection::open_in_memory().expect("创建内存数据库失败");
+        conn.execute_batch(
+            "CREATE TABLE accounts (id TEXT PRIMARY KEY, account_name TEXT NOT NULL);
+             CREATE TABLE roles (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL, server TEXT, updated_at TEXT);
+             INSERT INTO accounts (id, account_name) VALUES ('acc-a', '18857159762');
+             INSERT INTO accounts (id, account_name) VALUES ('acc-b', 'dengdeng0614');
+             INSERT INTO roles (id, account_id, name, server, updated_at) VALUES ('role-a', 'acc-a', '戏鲤', '绝代天骄', '2026-01-01 00:00:00');
+             INSERT INTO roles (id, account_id, name, server, updated_at) VALUES ('role-b', 'acc-b', '戏鲤', '绝代天骄', '2026-01-02 00:00:00');",
+        )
+        .expect("初始化测试库失败");
+
+        assert_eq!(
+            crate::game_directory::find_registered_role_row(
+                &conn,
+                "戏鲤",
+                "绝代天骄",
+                "18857159762"
+            ),
+            (Some(("role-a".to_string(), "acc-a".to_string())), true),
+            "必须按账号名命中自己的角色"
+        );
+        assert_eq!(
+            crate::game_directory::find_registered_role_row(
+                &conn,
+                "戏鲤",
+                "绝代天骄",
+                "dengdeng0614"
+            ),
+            (Some(("role-b".to_string(), "acc-b".to_string())), true),
+            "另一个账号必须命中它自己的同名角色"
+        );
+
+        // 账号名对不上时退回按名字 + 区服匹配，并标记为非精确命中
+        let (fallback, exact) = crate::game_directory::find_registered_role_row(
+            &conn,
+            "戏鲤",
+            "绝代天骄",
+            "unknown",
+        );
+        assert!(fallback.is_some(), "应退回按名字 + 区服匹配");
+        assert!(!exact, "退回匹配不得标记为账号精确命中");
+    }
+
+    /// uid 是角色的稳定身份：改名、转服后仍应命中同一条角色记录，
+    /// 并把库里登记的角色名与区服同步为当前身份。
+    #[test]
+    fn test_resolve_role_identity_prefers_uid_and_follows_rename() {
+        let conn = Connection::open_in_memory().expect("创建内存数据库失败");
+        conn.execute_batch(
+            "CREATE TABLE accounts (id TEXT PRIMARY KEY, account_name TEXT NOT NULL);
+             CREATE TABLE roles (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL,
+                                 server TEXT NOT NULL, mingyi_uid TEXT, updated_at TEXT);
+             CREATE TABLE records (id TEXT PRIMARY KEY, role_id TEXT, account_id TEXT, data TEXT);
+             INSERT INTO accounts (id, account_name) VALUES ('acc-a', 'werhua520');
+             INSERT INTO roles (id, account_id, name, server, mingyi_uid)
+                 VALUES ('role-a', 'acc-a', '旧名字', '旧区服', '888');",
+        )
+        .expect("初始化测试库失败");
+
+        let temp_dir = std::env::temp_dir().join(format!("p2-uid-identity-{}", Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).expect("创建临时目录失败");
+        let info = "return {region=\"电信区\",uid=\"888\",name=\"新名字\",server=\"梦江南\"}";
+        let (encoded, _, _) = encoding_rs::GBK.encode(info);
+        fs::write(temp_dir.join("info.jx3dat"), encoded.as_ref()).expect("写入 info.jx3dat 失败");
+
+        let result = match resolve_db_role_identity(&conn, &temp_dir, &temp_dir)
+            .expect("身份解析应成功")
+        {
+            RoleIdentityLookup::Matched(identity) => identity,
+            RoleIdentityLookup::Unparsed => panic!("info.jx3dat 应可解析"),
+            RoleIdentityLookup::Unregistered(info) => panic!(
+                "uid 命中时应匹配到角色，实际未登记: name={}, server={}",
+                info.role_name, info.server
+            ),
+        };
+        assert_eq!(result.role_id, "role-a");
+        assert_eq!(result.account_id, "acc-a");
+
+        let (name, server): (String, String) = conn
+            .query_row("SELECT name, server FROM roles WHERE id = 'role-a'", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("读取角色记录失败");
+        assert_eq!(name, "新名字", "应按 uid 跟随改名");
+        assert_eq!(server, "梦江南", "应按 uid 跟随转服");
+
+        fs::remove_dir_all(&temp_dir).ok();
     }
 
     /// 隐式覆盖窗口（±12h）：手工记录无 jclFiles 时，record_date 前后 12 小时内的

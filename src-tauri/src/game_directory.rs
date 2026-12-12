@@ -36,6 +36,8 @@ static KUNGFU_DESC_REGEX: LazyLock<Regex> =
 // 茗伊数据库的角色信息
 #[derive(Debug, Clone)]
 pub struct MingYiRoleInfo {
+    // 角色 uid（OwnerInfo.ownerkey）：稳定身份，改名/卖号不变，用于同名角色去重
+    pub owner_key: i64,
     pub owner_name: String,
     pub server_name: String,
     pub force_id: i32,
@@ -295,8 +297,10 @@ pub fn read_mingyi_owner_levels(game_directory: &Path) -> std::collections::Hash
 #[derive(Debug, Clone)]
 struct RoleStatData {
     // ===== 标识字段 =====
+    /// 角色稳定身份：快照 guid 非空用 guid，否则用目录名（见 select_authoritative_role_stats）
+    uid: String,
     guid: String,
-    #[allow(dead_code)]
+    /// 角色归属账号（茗伊快照 account 字段，与游戏 userdata 账号目录同名）
     account: String,
     #[allow(dead_code)]
     region: String,
@@ -333,7 +337,7 @@ struct RoleStatData {
     role_stamina_max: i32,
 
     // ===== 元数据 =====
-    #[allow(dead_code)]
+    /// 快照落盘时间（Unix 秒），仅随角色本人登录更新，用于权威身份判定
     time: i64,
     #[allow(dead_code)]
     version: String,
@@ -490,6 +494,7 @@ fn parse_role_stat_blob(blob: &[u8]) -> Option<RoleStatData> {
     );
 
     Some(RoleStatData {
+        uid: String::new(), // 由调用方按目录名回填（guid 缺失时的身份兜底）
         guid,
         account,
         region,
@@ -516,11 +521,11 @@ fn parse_role_stat_blob(blob: &[u8]) -> Option<RoleStatData> {
 /// 遍历所有 *@zhcn_hd/userdata/userdata.db，从 RoleStat BLOB 读取角色装分
 ///
 /// 覆盖所有角色目录（含非满级、未登录角色），与 !all-users 全局库互补。
-/// 返回 HashMap<角色名, RoleStatData>，键为角色名（不含服务器后缀）。
+/// 返回原始快照列表（含同名/同身份多目录残留），身份去重与权威身份选择
+/// 统一由 select_authoritative_role_stats 处理，不再在此处按 guid 首见去重。
 fn read_role_stat_from_all_userdata(game_directory: &Path) -> Vec<RoleStatData> {
     let my_data_path = game_directory.join(GKP_BASE_PATH);
     let mut results = Vec::new();
-    let mut seen_guids = std::collections::HashSet::new();
 
     let entries = match read_directory_entries(&my_data_path) {
         Ok(e) => e,
@@ -574,19 +579,23 @@ fn read_role_stat_from_all_userdata(game_directory: &Path) -> Vec<RoleStatData> 
         );
 
         match parse_role_stat_blob(&blob) {
-            Some(stat) => {
-                // 按 guid 去重（同一角色可能在多个目录出现）
-                if !stat.guid.is_empty() && seen_guids.contains(&stat.guid) {
-                    continue;
-                }
-                if !stat.guid.is_empty() {
-                    seen_guids.insert(stat.guid.clone());
+            Some(mut stat) => {
+                // 稳定身份：快照 guid 优先（改名/卖号均不变），缺失时回退目录名
+                // （注意旧账号迁移残留目录内可能存有当前角色 guid 的旧写入）
+                if stat.uid.is_empty() {
+                    stat.uid = if stat.guid.is_empty() {
+                        dir_name.trim_end_matches("@zhcn_hd").to_string()
+                    } else {
+                        stat.guid.clone()
+                    };
                 }
                 log::info!(
-                    "[AnalyzeRoles] 解析成功: {} (server={}, score={})",
+                    "[AnalyzeRoles] 解析成功: {} (server={}, uid={}, score={}, time={})",
                     stat.name,
                     stat.server,
-                    stat.equip_score
+                    stat.uid,
+                    stat.equip_score,
+                    stat.time
                 );
                 results.push(stat);
             }
@@ -597,7 +606,7 @@ fn read_role_stat_from_all_userdata(game_directory: &Path) -> Vec<RoleStatData> 
     }
 
     log::info!(
-        "[AnalyzeRoles] 从角色目录 userdata.db 读取到 {} 个角色统计",
+        "[AnalyzeRoles] 从角色目录 userdata.db 读取到 {} 条原始快照",
         results.len()
     );
     results
@@ -757,6 +766,7 @@ fn read_mingyi_role_info(game_directory: &Path) -> Result<Vec<MingYiRoleInfo>, S
         };
 
         roles.push(MingYiRoleInfo {
+            owner_key: role_info.owner_key,
             owner_name: normalized_name,
             server_name: role_info.server_name,
             force_id: role_info.force_id,
@@ -771,15 +781,426 @@ fn read_mingyi_role_info(game_directory: &Path) -> Result<Vec<MingYiRoleInfo>, S
     Ok(roles)
 }
 
-// 根据角色名称和服务器查找茗伊数据库中的角色信息
+/// 权威身份表：(角色名, 区服) → 当前持有该名字的角色 uid
+type RoleAuthority = std::collections::HashMap<(String, String), String>;
+
+/// 判断茗伊装备库某一行是否属于当前持有该名字的角色
+///
+/// 没有权威信息（该名字在角色目录里没有任何快照）时视为可用，
+/// 维持旧行为，避免只有全局库数据的用户被误伤。
+fn is_authoritative_mingyi_row(mingyi_role: &MingYiRoleInfo, authority: &RoleAuthority) -> bool {
+    match authority.get(&(
+        mingyi_role.owner_name.clone(),
+        mingyi_role.server_name.clone(),
+    )) {
+        Some(uid) => mingyi_role.owner_key.to_string() == *uid,
+        None => true,
+    }
+}
+
+/// 在茗伊装备库中查找角色信息（权威身份优先）
+///
+/// - (name, server) 命中权威身份时，**仅按 uid 精确匹配**，匹配不到直接返回 None：
+///   同名旧角色（已卖号 / 名字被新角色改名复用）的装备库行绝不能串到当前角色；
+/// - 无权威信息时维持原有 name+server 匹配，并在区服名写法不一致时回退仅按名字。
 fn find_mingyi_role<'a>(
     mingyi_roles: &'a [MingYiRoleInfo],
+    authority: &RoleAuthority,
     role_name: &str,
     server_name: &str,
 ) -> Option<&'a MingYiRoleInfo> {
+    if let Some(uid) = authority.get(&(role_name.to_string(), server_name.to_string())) {
+        // 解析一次 uid，避免对每个候选角色都做一次 i64 → String 分配
+        return uid
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .and_then(|owner_key| mingyi_roles.iter().find(|r| r.owner_key == owner_key));
+    }
     mingyi_roles
         .iter()
         .find(|r| r.owner_name == role_name && r.server_name == server_name)
+        .or_else(|| mingyi_roles.iter().find(|r| r.owner_name == role_name))
+}
+
+/// 按 uid 精确匹配装备库记录
+///
+/// uid 是角色实体身份，改名、换账号都不变，是消歧的首选依据。
+fn find_mingyi_role_by_uid<'a>(
+    mingyi_roles: &'a [MingYiRoleInfo],
+    uid: Option<&str>,
+) -> Option<&'a MingYiRoleInfo> {
+    let owner_key = uid?.trim().parse::<i64>().ok()?;
+    mingyi_roles.iter().find(|r| r.owner_key == owner_key)
+}
+
+/// 为某个角色解析装备库记录：已知 uid 时**只按 uid 匹配**，未知时回退权威身份。
+///
+/// 已知 uid 却不按 uid 命中的情况只有两种：该角色没有装备库记录（从未被
+/// 装备库采集），或装备库数据过期。此时直接返回 None，绝不回退到名字匹配 ——
+/// 否则同名角色分属不同账号时，会把另一个角色的门派/装分写进来。
+fn find_mingyi_role_for<'a>(
+    mingyi_roles: &'a [MingYiRoleInfo],
+    authority: &RoleAuthority,
+    uid: Option<&str>,
+    role_name: &str,
+    server_name: &str,
+) -> Option<&'a MingYiRoleInfo> {
+    match uid.map(str::trim) {
+        Some(uid) if !uid.is_empty() => find_mingyi_role_by_uid(mingyi_roles, Some(uid)),
+        _ => find_mingyi_role(mingyi_roles, authority, role_name, server_name),
+    }
+}
+
+/// 同名角色身份去重与权威身份选择（纯函数，便于回归测试）
+///
+/// 背景：JX3 同区服角色名唯一，但名字可以跨时间被复用（角色被卖、新角色改名顶上），
+/// my#data 下会残留同名旧角色的冻结快照；角色目录快照仅随本人登录更新，
+/// 因此「同名中快照时间最新者」即当前持有该名字的角色。
+///
+/// 规则：
+/// 1. 同 uid（快照 guid，缺失时用目录名）的多条快照取时间最新 —— 旧账号迁移残留
+///    目录会保留同一角色的旧写入；
+/// 2. 同 (name, server) 的多个 uid 取时间最新 —— 被卖掉的旧角色文件夹永远冻结
+///    在卖出前，绝不应再胜出。
+///
+/// 返回 (权威快照列表, 权威身份表)。
+fn select_authoritative_role_stats(stats: Vec<RoleStatData>) -> (Vec<RoleStatData>, RoleAuthority) {
+    // 第一步：同 uid 取快照时间最新（时间相同时按 uid 排序保证确定性）
+    let mut best_by_uid: std::collections::HashMap<String, RoleStatData> =
+        std::collections::HashMap::new();
+    for stat in stats {
+        let newer = match best_by_uid.get(&stat.uid) {
+            Some(prev) => (stat.time, &stat.uid) > (prev.time, &prev.uid),
+            None => true,
+        };
+        if newer {
+            best_by_uid.insert(stat.uid.clone(), stat);
+        }
+    }
+
+    // 第二步：同 (name, server) 取快照时间最新 → 当前持有该名字的角色
+    let mut best_by_name: std::collections::HashMap<(String, String), RoleStatData> =
+        std::collections::HashMap::new();
+    for stat in best_by_uid.into_values() {
+        let key = (stat.name.clone(), stat.server.clone());
+        let newer = match best_by_name.get(&key) {
+            Some(prev) => (stat.time, &stat.uid) > (prev.time, &prev.uid),
+            None => true,
+        };
+        if newer {
+            best_by_name.insert(key, stat);
+        }
+    }
+
+    let authority: RoleAuthority = best_by_name
+        .iter()
+        .map(|(key, stat)| (key.clone(), stat.uid.clone()))
+        .collect();
+    (best_by_name.into_values().collect(), authority)
+}
+
+/// 角色 uid 索引
+///
+/// - `by_account`：(账号, 角色名, 区服) → uid，精确匹配，回填历史 roles 行只能用它；
+/// - `by_name_server`：(角色名, 区服) → (uid, 候选数)，用于快照 account 是历史账号、
+///   账号维度匹配不到时的唯一候选回退（同服同名一般唯一，存在多个候选则不猜）。
+#[derive(Debug, Clone, Default)]
+struct UidIndex {
+    by_account: std::collections::HashMap<(String, String, String), String>,
+    by_name_server: std::collections::HashMap<(String, String), (String, usize)>,
+}
+
+impl UidIndex {
+    /// 是否没有任何可回填的账号维度映射
+    fn is_empty(&self) -> bool {
+        self.by_account.is_empty()
+    }
+
+    /// 解析某账号下某角色对应的 uid
+    ///
+    /// 1. 账号维度精确命中；
+    /// 2. 快照 account 可能是历史账号（角色改过账号名或长期未登录），
+    ///    此时若该（名字, 区服）只有一个候选 uid，直接采用（同服角色名唯一）；
+    /// 3. 存在多个候选说明确有名重复，返回 None，交给权威身份兜底，绝不猜测。
+    fn resolve(&self, account: &str, name: &str, server: &str) -> Option<&str> {
+        let trimmed_name = name.trim();
+        let trimmed_server = server.trim();
+        if let Some(uid) = self.by_account.get(&(
+            account.to_string(),
+            trimmed_name.to_string(),
+            trimmed_server.to_string(),
+        )) {
+            return Some(uid);
+        }
+        match self
+            .by_name_server
+            .get(&(trimmed_name.to_string(), trimmed_server.to_string()))
+        {
+            Some((uid, 1)) => Some(uid),
+            _ => None,
+        }
+    }
+}
+
+/// 从角色目录快照中选出「每个账号下每个角色名」当前对应的 uid
+///
+/// 规则与 select_authoritative_role_stats 一致：
+/// 1. 同 uid 的多条快照取时间最新（旧账号迁移残留目录）；
+/// 2. 同 (账号, 角色名, 区服) 的多个 uid 取时间最新（改名前的旧角色不会胜出）。
+///
+/// account 或 guid 缺失的快照无法用于回填，直接跳过。
+fn select_uid_index(stats: &[RoleStatData]) -> UidIndex {
+    // 第一步：同 uid 取快照时间最新
+    let mut best_by_uid: std::collections::HashMap<&str, &RoleStatData> =
+        std::collections::HashMap::new();
+    for stat in stats {
+        if stat.account.is_empty() || stat.guid.is_empty() {
+            continue;
+        }
+        let newer = match best_by_uid.get(stat.uid.as_str()) {
+            Some(prev) => (stat.time, stat.uid.as_str()) > (prev.time, prev.uid.as_str()),
+            None => true,
+        };
+        if newer {
+            best_by_uid.insert(stat.uid.as_str(), stat);
+        }
+    }
+
+    // 第二步：同 (账号, 角色名, 区服) 取快照时间最新
+    let mut best_by_account: std::collections::HashMap<(&str, &str, &str), &RoleStatData> =
+        std::collections::HashMap::new();
+    for stat in best_by_uid.into_values() {
+        let key = (stat.account.as_str(), stat.name.trim(), stat.server.trim());
+        let newer = match best_by_account.get(&key) {
+            Some(prev) => (stat.time, stat.uid.as_str()) > (prev.time, prev.uid.as_str()),
+            None => true,
+        };
+        if newer {
+            best_by_account.insert(key, stat);
+        }
+    }
+
+    let mut index = UidIndex::default();
+    for ((account, name, server), stat) in best_by_account {
+        index.by_account.insert(
+            (account.to_string(), name.to_string(), server.to_string()),
+            stat.guid.clone(),
+        );
+
+        // 同（名字, 区服）的候选计数：只有唯一候选时 resolve 才会采用该 uid
+        let entry = index
+            .by_name_server
+            .entry((name.to_string(), server.to_string()))
+            .or_insert_with(|| (stat.guid.clone(), 0));
+        entry.1 += 1;
+    }
+    index
+}
+
+/// 角色目录快照派生出的身份信息
+///
+/// 一次读取同时产出两份映射：
+/// - authority：同名角色只保留当前持有人，用于解析门派/心法/装分；
+/// - uids：账号维度 uid 索引，用于回填 roles.mingyi_uid 与扫描/导入时识别角色。
+#[derive(Debug, Clone, Default)]
+struct RoleIdentities {
+    authority: RoleAuthority,
+    uids: UidIndex,
+}
+
+/// 读取角色身份信息（权威身份 + uid 索引）
+fn read_role_identities(game_directory: &Path) -> RoleIdentities {
+    let stats = read_role_stat_from_all_userdata(game_directory);
+    let uids = select_uid_index(&stats);
+    let (_, authority) = select_authoritative_role_stats(stats);
+    RoleIdentities { authority, uids }
+}
+
+/// 回填历史 roles 行的 mingyi_uid（幂等）
+///
+/// 只填 mingyi_uid 为空的记录，已有 uid 的行绝不覆盖（避免把当前身份写回历史角色）；
+/// 通过 accounts.account_name 限定账号，同名角色分属不同账号时各填各的 uid。
+/// 角色名按去掉空格（含全角空格）归一化后比较，兼容目录名残留空格。
+///
+/// 返回实际回填的行数。
+fn backfill_role_mingyi_uids(
+    conn: &rusqlite::Connection,
+    index: &UidIndex,
+) -> Result<usize, String> {
+    if index.is_empty() {
+        return Ok(0);
+    }
+    // 单事务批量回填：每条 UPDATE 单独提交会产生 N 次 WAL 写入与锁获取，
+    // 并在与其它命令并发时放大 SQLITE_BUSY 概率
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("回填角色 uid 事务开启失败: {}", e))?;
+    let mut updated = 0;
+    for ((account, name, server), uid) in &index.by_account {
+        let affected = tx
+            .execute(
+                "UPDATE roles SET mingyi_uid = ?1 \
+                 WHERE mingyi_uid IS NULL \
+                   AND server = ?3 \
+                   AND REPLACE(REPLACE(name, ' ', ''), '　', '') = REPLACE(REPLACE(?2, ' ', ''), '　', '') \
+                   AND account_id IN (SELECT id FROM accounts WHERE account_name = ?4)",
+                params![uid, name, server, account],
+            )
+            .map_err(|e| format!("回填角色 uid 失败: {}", e))?;
+        updated += affected;
+    }
+    tx.commit()
+        .map_err(|e| format!("回填角色 uid 提交失败: {}", e))?;
+    if updated > 0 {
+        log::info!("[GameDirectory] 已回填 {} 个历史角色的茗伊 uid", updated);
+    }
+    Ok(updated)
+}
+
+/// 按茗伊 uid 查已登记角色的主键
+///
+/// uid 绑定角色实体：改名、转服都不变，因此是读取侧最可靠的身份线索。
+/// 同一 uid 存在重复行（历史重复导入）时取最近更新的那一条。
+/// 返回 None 表示库中没有该 uid（历史数据未回填或不是本机登记的角色）。
+pub(crate) fn find_registered_role_id_by_uid(
+    conn: &rusqlite::Connection,
+    uid: &str,
+) -> Option<String> {
+    let uid = uid.trim();
+    if uid.is_empty() {
+        return None;
+    }
+    conn.query_row(
+        "SELECT id FROM roles WHERE mingyi_uid = ? ORDER BY updated_at DESC, id DESC LIMIT 1",
+        params![uid],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+/// 按 uid 同步已登记角色的角色名与区服（改名、转服跟随）
+///
+/// 仅当 uid 命中且名称/区服确实变化时才更新，返回是否发生更新。
+/// 名称或区服为空时跳过，避免把快照里的空值写成正式数据。
+pub(crate) fn sync_registered_role_identity(
+    conn: &rusqlite::Connection,
+    uid: &str,
+    name: &str,
+    server: &str,
+    timestamp: &str,
+) -> Result<bool, String> {
+    let uid = uid.trim();
+    let name = name.trim();
+    let server = server.trim();
+    if uid.is_empty() || name.is_empty() || server.is_empty() {
+        return Ok(false);
+    }
+    let affected = conn
+        .execute(
+            "UPDATE OR IGNORE roles SET name = ?2, server = ?3, updated_at = ?4 \
+             WHERE mingyi_uid = ?1 AND (name <> ?2 OR server <> ?3)",
+            params![uid, name, server, timestamp],
+        )
+        .map_err(|e| format!("同步角色身份失败: {}", e))?;
+    if affected == 0 {
+        // 区分「本来就不需要更新」与「目标名字已被同账号另一个角色占用」
+        let pending: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM roles WHERE mingyi_uid = ?1 AND (name <> ?2 OR server <> ?3)",
+                params![uid, name, server],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if pending > 0 {
+            log::warn!(
+                "[GameDirectory] 角色改名/转服被唯一约束阻止（目标名字已存在）: uid={}, name={}, server={}",
+                uid,
+                name,
+                server
+            );
+        }
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// 在 roles 表中按「角色名 + 区服」严格定位角色记录。
+///
+/// 不同账号在同一区服可以有同名角色（角色名只在同账号同区服唯一），
+/// 因此已知账号名时联表 `accounts` 精确消歧；账号名对不上时才退回
+/// 「名字 + 区服」匹配。名字比较忽略半角/全角空格。
+///
+/// 返回 (角色主键, 账号主键) 以及是否由账号名精确命中（供调用方判断结果是否可能歧义）。
+///
+/// 扫描路径（info.jx3dat 身份）与导入/刷新路径共用这一份实现，避免两处判定漂移；
+/// 「仅按名字」的宽松回退只由 [`find_registered_role_id`] 在明确需要时追加。
+pub(crate) fn find_registered_role_row(
+    conn: &rusqlite::Connection,
+    role_name: &str,
+    server_name: &str,
+    account_name: &str,
+) -> (Option<(String, String)>, bool) {
+    if !account_name.is_empty() {
+        let by_account = conn
+            .query_row(
+                "SELECT r.id, r.account_id FROM roles r \
+                 JOIN accounts a ON a.id = r.account_id \
+                 WHERE REPLACE(REPLACE(r.name, ' ', ''), '\u{3000}', '') = REPLACE(REPLACE(?1, ' ', ''), '\u{3000}', '') \
+                 AND r.server = ?2 AND a.account_name = ?3 \
+                 ORDER BY r.updated_at DESC, r.id DESC LIMIT 1",
+                params![role_name, server_name, account_name],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
+        if by_account.is_some() {
+            return (by_account, true);
+        }
+    }
+    let by_name = conn
+        .query_row(
+            "SELECT r.id, r.account_id FROM roles r \
+             WHERE REPLACE(REPLACE(r.name, ' ', ''), '\u{3000}', '') = REPLACE(REPLACE(?1, ' ', ''), '\u{3000}', '') \
+             AND r.server = ?2 ORDER BY r.updated_at DESC, r.id DESC LIMIT 1",
+            params![role_name, server_name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok();
+    (by_name, false)
+}
+
+/// 按角色名 + 区服查已登记角色的主键
+///
+/// 优先级：茗伊 uid（改名/转服后仍命中）→ 账号 + 名字 + 区服 →
+/// 名字 + 区服 → 仅名字。已知归属账号时必须联表 `accounts` 精确匹配，
+/// 避免把门派/装分更新到另一个账号的同名角色身上。
+///
+/// 同一区服一般不允许多个同名角色，出现多行只可能是历史重复数据，
+/// 因此每一级都按 `updated_at` 取最近更新的一行，保证结果确定。
+fn find_registered_role_id(
+    conn: &rusqlite::Connection,
+    role_name: &str,
+    server_name: &str,
+    account_name: &str,
+    mingyi_uid: &str,
+) -> Option<String> {
+    if let Some(role_id) = find_registered_role_id_by_uid(conn, mingyi_uid) {
+        return Some(role_id);
+    }
+    if let Some((role_id, _)) =
+        find_registered_role_row(conn, role_name, server_name, account_name).0
+    {
+        return Some(role_id);
+    }
+    // 回退：仅按 name 查找（server 可能为空或不一致）。
+    // 这条宽松回退只用于导入/刷新装分，扫描路径不追加，避免把记录写到别的区服。
+    conn.query_row(
+        "SELECT id FROM roles WHERE REPLACE(REPLACE(name, ' ', ''), '\u{3000}', '') = REPLACE(REPLACE(?1, ' ', ''), '\u{3000}', '') \
+         ORDER BY updated_at DESC, id DESC LIMIT 1",
+        params![role_name],
+        |row| row.get(0),
+    )
+    .ok()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -795,6 +1216,7 @@ pub struct ParsedRole {
     pub level: Option<i32>,          // 角色等级
     pub score: Option<i32>,          // 装备分数（第一套）
     pub scores: Option<Vec<i32>>,    // 所有套装的装备分数 [第1套, 第2套, 第3套, 第4套]
+    pub mingyi_uid: Option<String>,  // 茗伊角色 uid（稳定身份，用于区分同名角色）
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -908,6 +1330,7 @@ fn parse_gkp_file_name(file_name: &str) -> Option<(i64, i32, String)> {
 fn scan_userdata_directory(
     game_directory: &Path,
     mingyi_roles: &[MingYiRoleInfo],
+    identities: &RoleIdentities,
 ) -> Result<Vec<ParsedAccount>, String> {
     let userdata_path = game_directory.join(USERDATA_BASE_PATH);
     let mut accounts = Vec::new();
@@ -956,8 +1379,22 @@ fn scan_userdata_directory(
 
                     let role_name = role_entry.file_name().to_string_lossy().to_string();
 
-                    // 尝试从茗伊数据库获取职业和装备分数信息
-                    let mingyi_info = find_mingyi_role(mingyi_roles, &role_name, &server_name);
+                    // 该账号下这个角色名对应的 uid（改名前的旧角色不会命中；
+                    // 快照账号是历史账号时按同服同名唯一候选回退）
+                    let mingyi_uid = identities
+                        .uids
+                        .resolve(&account_name, &role_name, &server_name)
+                        .map(str::to_string);
+
+                    // 从茗伊数据库获取职业和装备分数信息：uid 精确优先，
+                    // 未知 uid 时才按（名字, 区服）的权威身份匹配
+                    let mingyi_info = find_mingyi_role_for(
+                        mingyi_roles,
+                        &identities.authority,
+                        mingyi_uid.as_deref(),
+                        &role_name,
+                        &server_name,
+                    );
 
                     // 获取当前套装对应的装分（effective_suit 指向当前使用的套装）
                     let current_score = mingyi_info
@@ -990,10 +1427,10 @@ fn scan_userdata_directory(
                     });
 
                     if let Some(idx) = duplicate_idx {
-                        // 已存在同名角色，保留装分更高的
-                        let existing_score = roles[idx].score.unwrap_or(0);
-                        let new_score = score.unwrap_or(0);
-                        if new_score > existing_score {
+                        // 同账号同区服下重名只可能来自不可见字符目录或历史残留，
+                        // 已按权威身份解析过的信息才是可信的，不再比较装分高低
+                        // （旧实现保留装分更高项，会把同名旧角色的高装分顶上来）
+                        if force_id.is_some() {
                             roles[idx].force_id = force_id;
                             roles[idx].force_name = force_name;
                             roles[idx].kungfu_id = kungfu_id;
@@ -1002,8 +1439,11 @@ fn scan_userdata_directory(
                             roles[idx].score = score;
                             roles[idx].scores = scores;
                         }
+                        if mingyi_uid.is_some() {
+                            roles[idx].mingyi_uid = mingyi_uid;
+                        }
                         log::warn!(
-                            "扫描角色目录：发现重复角色 {}/{}，已合并保留装分更高项",
+                            "扫描角色目录：发现重复角色 {}/{}，已合并",
                             server_name,
                             role_name
                         );
@@ -1019,6 +1459,7 @@ fn scan_userdata_directory(
                             level,
                             score,
                             scores,
+                            mingyi_uid,
                         });
                     }
                 }
@@ -1097,6 +1538,7 @@ fn scan_userdata_directory_basic(game_directory: &Path) -> Result<Vec<ParsedAcco
                         level: None,
                         score: None,
                         scores: None,
+                        mingyi_uid: None,
                     });
                 }
             }
@@ -1231,9 +1673,13 @@ fn auto_parse_and_save(game_directory: &Path) -> Result<AutoParseResult, String>
         }
     };
 
-    // 扫描 userdata 目录
-    let parsed_accounts = scan_userdata_directory(game_directory, &mingyi_roles)
+    // 扫描 userdata 目录（同名旧角色的门派/装分按权威身份解析）
+    let identities = read_role_identities(game_directory);
+    let parsed_accounts = scan_userdata_directory(game_directory, &mingyi_roles, &identities)
         .map_err(|e| format!("扫描目录失败: {}", e))?;
+
+    // 历史数据可能没有 uid（V26 之前写入），按账号维度补齐一次
+    backfill_role_mingyi_uids(&conn, &identities.uids)?;
 
     if parsed_accounts.is_empty() {
         return Ok(AutoParseResult {
@@ -1294,19 +1740,36 @@ fn auto_parse_and_save(game_directory: &Path) -> Result<AutoParseResult, String>
                 parsed_role.server
             ));
 
-            // 按角色唯一键（account_id + name + server + region）查找旧记录
-            let old_role_id: Option<String> = conn
-                .query_row(
-                    "SELECT id FROM roles WHERE account_id = ? AND name = ? AND server = ? AND region = ?",
-                    params![
-                        account_id_to_use,
-                        parsed_role.name.clone(),
-                        parsed_role.server.clone(),
-                        parsed_role.region.clone()
-                    ],
-                    |row| row.get(0),
-                )
-                .ok();
+            // 按角色唯一键查找旧记录：uid 优先（改名/转服后仍命中同一条记录），
+            // 其次按 account_id + name + server + region
+            let uid_matched_id = parsed_role
+                .mingyi_uid
+                .as_deref()
+                .and_then(|uid| find_registered_role_id_by_uid(&conn, uid));
+            if uid_matched_id.is_some() {
+                sync_registered_role_identity(
+                    &conn,
+                    parsed_role.mingyi_uid.as_deref().unwrap_or_default(),
+                    &parsed_role.name,
+                    &parsed_role.server,
+                    &timestamp,
+                )?;
+            }
+            let old_role_id: Option<String> = match uid_matched_id {
+                Some(role_id) => Some(role_id),
+                None => conn
+                    .query_row(
+                        "SELECT id FROM roles WHERE account_id = ? AND name = ? AND server = ? AND region = ?",
+                        params![
+                            account_id_to_use,
+                            parsed_role.name.clone(),
+                            parsed_role.server.clone(),
+                            parsed_role.region.clone()
+                        ],
+                        |row| row.get(0),
+                    )
+                    .ok(),
+            };
 
             match old_role_id {
                 Some(ref existing_role_id) => {
@@ -1355,12 +1818,14 @@ fn auto_parse_and_save(game_directory: &Path) -> Result<AutoParseResult, String>
 
                     // 茗伊数据库中有该角色，正常更新门派、心法、装分、等级
                     conn.execute(
-                        "UPDATE roles SET sect = ?, martial = ?, equipment_score = ?, level = ?, updated_at = ? WHERE id = ?",
+                        "UPDATE roles SET sect = ?, martial = ?, equipment_score = ?, level = ?, \
+                         mingyi_uid = COALESCE(?, mingyi_uid), updated_at = ? WHERE id = ?",
                         params![
                             parsed_role.force_name.clone().unwrap_or_default(),
                             parsed_role.kungfu_name.clone().unwrap_or_default(),
                             parsed_role.score.unwrap_or(0) as i64,
                             parsed_role.level.map(|l| l as i64),
+                            parsed_role.mingyi_uid.clone(),
                             timestamp,
                             existing_role_id,
                         ],
@@ -1368,26 +1833,36 @@ fn auto_parse_and_save(game_directory: &Path) -> Result<AutoParseResult, String>
                     .map_err(|e| format!("更新角色信息失败: {}", e))?;
                 }
                 None => {
-                    // 角色不存在，插入新角色
-                    conn.execute(
-                        "INSERT INTO roles (id, account_id, name, server, region, sect, martial, equipment_score, level, created_at, updated_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        params![
-                            role_id,
-                            account_id_to_use,
-                            parsed_role.name.clone(),
-                            parsed_role.server.clone(),
-                            parsed_role.region.clone(),
-                            parsed_role.force_name.clone().unwrap_or_default(),
-                            parsed_role.kungfu_name.clone().unwrap_or_default(),
-                            parsed_role.score.unwrap_or(0) as i64,
-                            parsed_role.level.map(|l| l as i64),
-                            timestamp,
-                            timestamp,
-                        ],
-                    )
-                    .map_err(|e| format!("插入角色失败: {}", e))?;
-                    new_roles += 1;
+                    // 角色不存在，插入新角色；唯一索引兜底并发/区域差异导致的重复
+                    let inserted = conn
+                        .execute(
+                            "INSERT OR IGNORE INTO roles (id, account_id, name, server, region, sect, martial, equipment_score, level, mingyi_uid, created_at, updated_at)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            params![
+                                role_id,
+                                account_id_to_use,
+                                parsed_role.name.clone(),
+                                parsed_role.server.clone(),
+                                parsed_role.region.clone(),
+                                parsed_role.force_name.clone().unwrap_or_default(),
+                                parsed_role.kungfu_name.clone().unwrap_or_default(),
+                                parsed_role.score.unwrap_or(0) as i64,
+                                parsed_role.level.map(|l| l as i64),
+                                parsed_role.mingyi_uid.clone(),
+                                timestamp,
+                                timestamp,
+                            ],
+                        )
+                        .map_err(|e| format!("插入角色失败: {}", e))?;
+                    if inserted > 0 {
+                        new_roles += 1;
+                    } else {
+                        log::warn!(
+                            "[AutoParse] 已存在同名角色，跳过插入: {} ({})",
+                            parsed_role.name,
+                            parsed_role.server
+                        );
+                    }
                 }
             }
         }
@@ -1398,7 +1873,6 @@ fn auto_parse_and_save(game_directory: &Path) -> Result<AutoParseResult, String>
         new_accounts,
         new_roles
     );
-
     Ok(AutoParseResult {
         success: true,
         new_accounts,
@@ -1526,24 +2000,33 @@ pub fn import_local_accounts(game_directory: String) -> Result<AutoParseResult, 
                 )
                 .ok();
 
-            // 只处理新角色，不更新已有角色
+            // 只处理新角色，不更新已有角色；唯一索引兜底区域差异导致的重复
             if old_role_id.is_none() {
-                conn.execute(
-                    "INSERT INTO roles (id, account_id, name, server, region, sect, martial, equipment_score, level, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, '', '', 0, ?, ?, ?)",
-                    params![
-                        role_id,
-                        account_id_to_use,
-                        parsed_role.name.clone(),
-                        parsed_role.server.clone(),
-                        parsed_role.region.clone(),
-                        parsed_role.level.map(|l| l as i64),
-                        timestamp,
-                        timestamp,
-                    ],
-                )
-                .map_err(|e| format!("插入角色失败: {}", e))?;
-                new_roles += 1;
+                let inserted = conn
+                    .execute(
+                        "INSERT OR IGNORE INTO roles (id, account_id, name, server, region, sect, martial, equipment_score, level, created_at, updated_at)
+                         VALUES (?, ?, ?, ?, ?, '', '', 0, ?, ?, ?)",
+                        params![
+                            role_id,
+                            account_id_to_use,
+                            parsed_role.name.clone(),
+                            parsed_role.server.clone(),
+                            parsed_role.region.clone(),
+                            parsed_role.level.map(|l| l as i64),
+                            timestamp,
+                            timestamp,
+                        ],
+                    )
+                    .map_err(|e| format!("插入角色失败: {}", e))?;
+                if inserted > 0 {
+                    new_roles += 1;
+                } else {
+                    log::warn!(
+                        "[ScanGameDirectory] 已存在同名角色，跳过插入: {} ({})",
+                        parsed_role.name,
+                        parsed_role.server
+                    );
+                }
             }
         }
     }
@@ -1601,15 +2084,35 @@ pub fn analyze_roles(game_directory: String) -> Result<AutoParseResult, String> 
     };
 
     // 数据源2：各角色目录的 userdata.db，覆盖全量角色（含非满级、未登录）
-    let role_stats = read_role_stat_from_all_userdata(&runtime_path);
+    // 同名多目录残留（卖号/改名/旧账号迁移）经权威身份选择后，每个 (name, server)
+    // 只保留当前持有该名字角色的最新快照，旧角色的冻结快照绝不再参与更新
+    let raw_stats = read_role_stat_from_all_userdata(&runtime_path);
+    let raw_count = raw_stats.len();
+    let uids = select_uid_index(&raw_stats);
+    let (role_stats, authority) = select_authoritative_role_stats(raw_stats);
     log::info!(
-        "[AnalyzeRoles] 角色目录 userdata.db 读取到 {} 个角色统计",
+        "[AnalyzeRoles] 角色目录 userdata.db 读取到 {} 条原始快照，权威身份去重后 {} 个角色",
+        raw_count,
         role_stats.len()
     );
 
     let updated_accounts = 0;
     let new_roles = 0;
     let mut updated_roles = 0;
+
+    // 改名/转服跟随：uid 命中的历史记录先同步角色名与区服，
+    // 否则后续按名字查找会一直停在旧名字上（复制目录、转服都会触发）
+    let mut renamed_roles = 0;
+    for stat in &role_stats {
+        if sync_registered_role_identity(&conn, &stat.guid, &stat.name, &stat.server, &timestamp)? {
+            renamed_roles += 1;
+            log::info!(
+                "[AnalyzeRoles] 已按 uid 同步角色名/区服: {} ({})",
+                stat.name,
+                stat.server
+            );
+        }
+    }
 
     // 已通过角色目录处理过的角色名集合（避免重复处理）
     let mut processed_names: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1618,34 +2121,38 @@ pub fn analyze_roles(game_directory: String) -> Result<AutoParseResult, String> 
     // 装分取值优先级：茗伊装备库（当前穿戴套装） > 角色目录 userdata.db
     // 原因：装备库是逐件装备分数（基础+精炼+镶嵌附魔）求和，可直接复算核对；
     // userdata.db 的口径含马具等额外加成且更新时机更滞后，仅作兜底。
+    // uid → 归属账号，供第二阶段把心法写回同一条角色记录（同名角色可能属于不同账号）
+    let mut uid_accounts: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     for stat in &role_stats {
-        // 按角色名和服务器查找已有角色
-        let role_id: Option<String> = conn
-            .query_row(
-                "SELECT id FROM roles WHERE name = ? AND server = ?",
-                params![stat.name, stat.server],
-                |row| row.get(0),
-            )
-            .ok()
-            .or_else(|| {
-                // 回退：仅按 name 查找（server 可能为空或不一致）
-                conn.query_row(
-                    "SELECT id FROM roles WHERE name = ?",
-                    params![stat.name],
-                    |row| row.get(0),
-                )
-                .ok()
-            });
+        if !stat.account.is_empty() {
+            uid_accounts.insert(stat.uid.clone(), stat.account.clone());
+        }
+    }
+
+    for stat in &role_stats {
+        // 已知归属账号时联表匹配，避免更新到另一账号的同名角色
+        // uid 优先：角色改名/转服后仍能命中同一条记录
+        let role_id =
+            find_registered_role_id(&conn, &stat.name, &stat.server, &stat.account, &stat.guid);
 
         if let Some(existing_role_id) = role_id {
             processed_names.insert(stat.name.clone());
 
             let force_name = kungfu_data::get_force_name(stat.force_id);
+            // 角色稳定身份：写入 mingyi_uid，供后续按 uid 识别改名/同名旧角色
+            let mingyi_uid = (!stat.guid.is_empty()).then(|| stat.guid.clone());
 
             // 优先取茗伊装备库中「当前穿戴套装」（ownersuitindex）的装分
-            // 先按 角色名+服务器 精确匹配，失败时回退仅按角色名匹配（区服名可能写法不一致）
-            let mingyi_role = find_mingyi_role(&mingyi_roles, &stat.name, &stat.server)
-                .or_else(|| mingyi_roles.iter().find(|r| r.owner_name == stat.name));
+            // 权威身份命中时只认当前持有该名字的 uid，同名旧角色的高装分不会串进来；
+            // 快照自带 uid 时按 uid 精确取，避免同名（跨大区同名区服）角色互串
+            let mingyi_role = find_mingyi_role_for(
+                &mingyi_roles,
+                &authority,
+                Some(stat.guid.as_str()),
+                &stat.name,
+                &stat.server,
+            );
             let mingyi_score = mingyi_role
                 .and_then(|mingyi_role| {
                     mingyi_role
@@ -1668,11 +2175,13 @@ pub fn analyze_roles(game_directory: String) -> Result<AutoParseResult, String> 
                     stat.equip_score
                 );
                 conn.execute(
-                    "UPDATE roles SET sect = ?, equipment_score = ?, level = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE roles SET sect = ?, equipment_score = ?, level = ?, \
+                     mingyi_uid = COALESCE(?, mingyi_uid), updated_at = ? WHERE id = ?",
                     params![
                         force_name.unwrap_or_default(),
                         final_score as i64,
                         stat.level as i64,
+                        mingyi_uid,
                         timestamp,
                         existing_role_id,
                     ],
@@ -1681,8 +2190,9 @@ pub fn analyze_roles(game_directory: String) -> Result<AutoParseResult, String> 
                 updated_roles += 1;
             } else {
                 conn.execute(
-                    "UPDATE roles SET level = ?, updated_at = ? WHERE id = ?",
-                    params![stat.level as i64, timestamp, existing_role_id,],
+                    "UPDATE roles SET level = ?, mingyi_uid = COALESCE(?, mingyi_uid), \
+                     updated_at = ? WHERE id = ?",
+                    params![stat.level as i64, mingyi_uid, timestamp, existing_role_id,],
                 )
                 .map_err(|e| format!("更新角色等级失败: {}", e))?;
                 log::warn!(
@@ -1702,24 +2212,61 @@ pub fn analyze_roles(game_directory: String) -> Result<AutoParseResult, String> 
     // 第二阶段：用茗伊全局库补充心法信息（角色目录无心法数据）
     // 仅处理已通过角色目录更新过的角色，避免重复处理
     for mingyi_role in &mingyi_roles {
+        // 权威身份过滤：该名字当前已属于其他 uid 时，此行是同名旧角色
+        // （已卖号 / 名字被新角色改名复用）的装备库数据，跳过不回写，
+        // 否则会把第一阶段刚写对的门派/心法再覆盖回旧角色
+        if !is_authoritative_mingyi_row(mingyi_role, &authority) {
+            log::info!(
+                "[AnalyzeRoles] 跳过同名旧角色的装备库行: {} (uid={})",
+                mingyi_role.owner_name,
+                mingyi_role.owner_key
+            );
+            continue;
+        }
+
+        // 已知该 uid 归属账号时联表匹配，保证写回的是本账号的角色
+        let owner_account = uid_accounts
+            .get(&mingyi_role.owner_key.to_string())
+            .map(String::as_str)
+            .unwrap_or_default();
+        let mingyi_uid = (mingyi_role.owner_key > 0).then(|| mingyi_role.owner_key.to_string());
+
+        // 仅装备库有记录的角色（目录无快照）也按 uid 跟随改名/转服
+        if sync_registered_role_identity(
+            &conn,
+            mingyi_uid.as_deref().unwrap_or_default(),
+            &mingyi_role.owner_name,
+            &mingyi_role.server_name,
+            &timestamp,
+        )? {
+            renamed_roles += 1;
+            log::info!(
+                "[AnalyzeRoles] 已按 uid 同步角色名/区服: {} ({})",
+                mingyi_role.owner_name,
+                mingyi_role.server_name
+            );
+        }
+
         if processed_names.contains(&mingyi_role.owner_name) {
             // 已通过角色目录更新装分，这里只补充心法
-            let old_role_id: Option<String> = conn
-                .query_row(
-                    "SELECT id FROM roles WHERE name = ? AND server = ?",
-                    params![mingyi_role.owner_name, mingyi_role.server_name],
-                    |row| row.get(0),
-                )
-                .ok();
+            let old_role_id = find_registered_role_id(
+                &conn,
+                &mingyi_role.owner_name,
+                &mingyi_role.server_name,
+                owner_account,
+                mingyi_uid.as_deref().unwrap_or_default(),
+            );
 
             if let Some(existing_role_id) = old_role_id {
                 let force_name = kungfu_data::get_force_name(mingyi_role.force_id);
                 conn.execute(
-                    "UPDATE roles SET sect = ?, martial = ?, level = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE roles SET sect = ?, martial = ?, level = ?, \
+                     mingyi_uid = COALESCE(?, mingyi_uid), updated_at = ? WHERE id = ?",
                     params![
                         force_name.unwrap_or_default(),
                         mingyi_role.kungfu_name.clone().unwrap_or_default(),
                         mingyi_role.level as i64,
+                        mingyi_uid,
                         timestamp,
                         existing_role_id,
                     ],
@@ -1728,13 +2275,13 @@ pub fn analyze_roles(game_directory: String) -> Result<AutoParseResult, String> 
             }
         } else {
             // 角色目录未处理的角色（可能在全局库有但目录无），用全局库装分更新
-            let old_role_id: Option<String> = conn
-                .query_row(
-                    "SELECT id FROM roles WHERE name = ? AND server = ?",
-                    params![mingyi_role.owner_name, mingyi_role.server_name],
-                    |row| row.get(0),
-                )
-                .ok();
+            let old_role_id = find_registered_role_id(
+                &conn,
+                &mingyi_role.owner_name,
+                &mingyi_role.server_name,
+                owner_account,
+                mingyi_uid.as_deref().unwrap_or_default(),
+            );
 
             if let Some(existing_role_id) = old_role_id {
                 let force_name = kungfu_data::get_force_name(mingyi_role.force_id);
@@ -1746,12 +2293,14 @@ pub fn analyze_roles(game_directory: String) -> Result<AutoParseResult, String> 
 
                 if current_score > 0 {
                     conn.execute(
-                        "UPDATE roles SET sect = ?, martial = ?, equipment_score = ?, level = ?, updated_at = ? WHERE id = ?",
+                        "UPDATE roles SET sect = ?, martial = ?, equipment_score = ?, level = ?, \
+                         mingyi_uid = COALESCE(?, mingyi_uid), updated_at = ? WHERE id = ?",
                         params![
                             force_name.unwrap_or_default(),
                             mingyi_role.kungfu_name.clone().unwrap_or_default(),
                             current_score as i64,
                             mingyi_role.level as i64,
+                            mingyi_uid,
                             timestamp,
                             existing_role_id,
                         ],
@@ -1760,11 +2309,13 @@ pub fn analyze_roles(game_directory: String) -> Result<AutoParseResult, String> 
                     updated_roles += 1;
                 } else {
                     conn.execute(
-                        "UPDATE roles SET sect = ?, martial = ?, level = ?, updated_at = ? WHERE id = ?",
+                        "UPDATE roles SET sect = ?, martial = ?, level = ?, \
+                         mingyi_uid = COALESCE(?, mingyi_uid), updated_at = ? WHERE id = ?",
                         params![
                             force_name.unwrap_or_default(),
                             mingyi_role.kungfu_name.clone().unwrap_or_default(),
                             mingyi_role.level as i64,
+                            mingyi_uid,
                             timestamp,
                             existing_role_id,
                         ],
@@ -1775,10 +2326,14 @@ pub fn analyze_roles(game_directory: String) -> Result<AutoParseResult, String> 
         }
     }
 
+    // 历史数据可能没有 uid（V26 之前写入），按账号维度补齐一次
+    backfill_role_mingyi_uids(&conn, &uids)?;
+
     log::info!(
-        "[AnalyzeRoles] 角色分析完成：更新 {} 个角色（角色目录 {} + 全局库补充）",
+        "[AnalyzeRoles] 角色分析完成：更新 {} 个角色（角色目录 {} + 全局库补充），同步改名/转服 {} 个",
         updated_roles,
-        role_stats.len()
+        role_stats.len(),
+        renamed_roles
     );
 
     Ok(AutoParseResult {
@@ -1823,6 +2378,31 @@ pub struct PreviewImportableRolesResult {
     pub error: Option<String>,
 }
 
+/// 已导入角色的库信息（门派、心法、装分），用于实时扫描缺失时回退显示
+type ImportedRoleInfo = (Option<String>, Option<String>, Option<i32>);
+
+/// 在已登记角色索引中定位实时扫描到的角色
+///
+/// uid 优先：角色在游戏里改名后，库里登记的仍是旧名字，只有 uid 不变，
+/// 只看 名字@区服 会把已登记角色误判成「可导入」。uid 未命中时再退回名字匹配。
+fn find_imported_role_info<'a>(
+    by_uid: &'a std::collections::HashMap<String, ImportedRoleInfo>,
+    by_name: &'a std::collections::HashMap<String, ImportedRoleInfo>,
+    role: &ParsedRole,
+) -> Option<&'a ImportedRoleInfo> {
+    if let Some(uid) = role
+        .mingyi_uid
+        .as_deref()
+        .map(str::trim)
+        .filter(|uid| !uid.is_empty())
+    {
+        if let Some(info) = by_uid.get(uid) {
+            return Some(info);
+        }
+    }
+    by_name.get(&format!("{}@{}", role.name, role.server))
+}
+
 /// 预览可导入的本地角色（不写库，仅扫描+合并茗伊信息+标记已导入）
 #[tauri::command]
 pub fn preview_importable_roles(
@@ -1851,8 +2431,9 @@ pub fn preview_importable_roles(
         }
     };
 
-    // 扫描 userdata 目录（含茗伊信息合并）
-    let parsed_accounts = match scan_userdata_directory(&runtime_path, &mingyi_roles) {
+    // 扫描 userdata 目录（含茗伊信息合并，同名旧角色按权威身份解析）
+    let identities = read_role_identities(&runtime_path);
+    let parsed_accounts = match scan_userdata_directory(&runtime_path, &mingyi_roles, &identities) {
         Ok(accounts) => accounts,
         Err(e) => {
             return Ok(PreviewImportableRolesResult {
@@ -1863,17 +2444,19 @@ pub fn preview_importable_roles(
         }
     };
 
-    // 查询数据库，构建已导入角色信息映射（按 name@server 唯一）
+    // 查询数据库，构建已导入角色索引：uid 索引 + 名字@区服 索引
     // 含 sect/martial/equipment_score，用于已导入角色在实时扫描缺失时回退显示
     let conn = db::init_db().map_err(|e| format!("数据库初始化失败: {}", e))?;
-    #[allow(clippy::type_complexity)]
-    let mut imported_info: std::collections::HashMap<
-        String,
-        (Option<String>, Option<String>, Option<i32>),
-    > = std::collections::HashMap::new();
+    let mut imported_info: std::collections::HashMap<String, ImportedRoleInfo> =
+        std::collections::HashMap::new();
+    let mut imported_by_uid: std::collections::HashMap<String, ImportedRoleInfo> =
+        std::collections::HashMap::new();
     {
         let mut stmt = conn
-            .prepare("SELECT name, server, sect, martial, equipment_score FROM roles")
+            .prepare(
+                "SELECT name, server, sect, martial, equipment_score, mingyi_uid FROM roles \
+                 ORDER BY updated_at ASC, id ASC",
+            )
             .map_err(|e| format!("查询角色失败: {}", e))?;
         let rows = stmt
             .query_map([], |row| {
@@ -1882,16 +2465,15 @@ pub fn preview_importable_roles(
                 let sect: Option<String> = row.get(2)?;
                 let martial: Option<String> = row.get(3)?;
                 let equipment_score: Option<i32> = row.get(4)?;
-                Ok((
-                    format!("{}@{}", name, server),
-                    sect,
-                    martial,
-                    equipment_score,
-                ))
+                let mingyi_uid: Option<String> = row.get(5)?;
+                Ok((name, server, mingyi_uid, (sect, martial, equipment_score)))
             })
             .map_err(|e| format!("查询角色失败: {}", e))?;
-        for (key, sect, martial, equipment_score) in rows.flatten() {
-            imported_info.insert(key, (sect, martial, equipment_score));
+        for (name, server, mingyi_uid, info) in rows.flatten() {
+            if let Some(uid) = mingyi_uid.filter(|uid| !uid.trim().is_empty()) {
+                imported_by_uid.insert(uid, info.clone());
+            }
+            imported_info.insert(format!("{}@{}", name, server), info);
         }
     }
 
@@ -1900,8 +2482,8 @@ pub fn preview_importable_roles(
     for parsed_account in &parsed_accounts {
         let mut roles = Vec::new();
         for parsed_role in &parsed_account.roles {
-            let key = format!("{}@{}", parsed_role.name, parsed_role.server);
-            let db_info = imported_info.get(&key);
+            // uid 优先识别已导入角色，改名后也不会误显示为可导入
+            let db_info = find_imported_role_info(&imported_by_uid, &imported_info, parsed_role);
             let already_imported = db_info.is_some();
 
             // 实时扫描优先；已导入角色在实时扫描缺失时回退数据库已保存信息
@@ -2002,6 +2584,8 @@ pub fn import_selected_roles(
         }
     };
 
+    let identities = read_role_identities(&runtime_path);
+
     let conn = db::init_db().map_err(|e| format!("数据库初始化失败: {}", e))?;
     let timestamp = db::get_local_timestamp();
 
@@ -2051,9 +2635,21 @@ pub fn import_selected_roles(
                 account_name, role_item.role_name, role_item.region, role_item.server
             ));
 
-            // 从茗伊信息中查找门派/心法/装分
-            let mingyi_info =
-                find_mingyi_role(&mingyi_roles, &role_item.role_name, &role_item.server);
+            // 该账号下这个角色名对应的 uid（同名角色分属不同账号时各取各的）
+            let mingyi_uid = identities
+                .uids
+                .resolve(&account_name, &role_item.role_name, &role_item.server)
+                .map(str::to_string);
+
+            // 从茗伊信息中查找门派/心法/装分：uid 精确优先，
+            // 未知 uid 时才按（名字, 区服）的权威身份匹配
+            let mingyi_info = find_mingyi_role_for(
+                &mingyi_roles,
+                &identities.authority,
+                mingyi_uid.as_deref(),
+                &role_item.role_name,
+                &role_item.server,
+            );
             let force_name =
                 mingyi_info.and_then(|info| kungfu_data::get_force_name(info.force_id));
             let kungfu_name = mingyi_info.and_then(|info| info.kungfu_name.clone());
@@ -2061,29 +2657,47 @@ pub fn import_selected_roles(
                 .and_then(|info| info.scores.get((info.effective_suit - 1) as usize).copied())
                 .unwrap_or(0);
 
-            // 检查角色是否已存在
-            let old_role_id: Option<String> = conn
-                .query_row(
-                    "SELECT id FROM roles WHERE account_id = ? AND name = ? AND server = ? AND region = ?",
-                    params![
-                        account_id_to_use,
-                        role_item.role_name,
-                        role_item.server,
-                        role_item.region
-                    ],
-                    |row| row.get(0),
-                )
-                .ok();
+            // 检查角色是否已存在：uid 优先（改名/转服后仍命中同一条记录），
+            // 其次按账号 + 名字 + 区服 + 大区精确匹配
+            let uid_matched_id = mingyi_uid
+                .as_deref()
+                .and_then(|uid| find_registered_role_id_by_uid(&conn, uid));
+            if uid_matched_id.is_some() {
+                sync_registered_role_identity(
+                    &conn,
+                    mingyi_uid.as_deref().unwrap_or_default(),
+                    &role_item.role_name,
+                    &role_item.server,
+                    &timestamp,
+                )?;
+            }
+            let old_role_id: Option<String> = match uid_matched_id {
+                Some(role_id) => Some(role_id),
+                None => conn
+                    .query_row(
+                        "SELECT id FROM roles WHERE account_id = ? AND name = ? AND server = ? AND region = ?",
+                        params![
+                            account_id_to_use,
+                            role_item.role_name,
+                            role_item.server,
+                            role_item.region
+                        ],
+                        |row| row.get(0),
+                    )
+                    .ok(),
+            };
 
             match old_role_id {
                 Some(existing_role_id) => {
                     // 更新已有角色的门派/心法/装分
                     conn.execute(
-                        "UPDATE roles SET sect = ?, martial = ?, equipment_score = ?, updated_at = ? WHERE id = ?",
+                        "UPDATE roles SET sect = ?, martial = ?, equipment_score = ?, \
+                         mingyi_uid = COALESCE(?, mingyi_uid), updated_at = ? WHERE id = ?",
                         params![
                             force_name.unwrap_or_default(),
                             kungfu_name.unwrap_or_default(),
                             equipment_score as i64,
+                            mingyi_uid,
                             timestamp,
                             existing_role_id,
                         ],
@@ -2092,29 +2706,42 @@ pub fn import_selected_roles(
                     updated_roles += 1;
                 }
                 None => {
-                    // 插入新角色（含门派/心法/装分）
-                    conn.execute(
-                        "INSERT INTO roles (id, account_id, name, server, region, sect, martial, equipment_score, created_at, updated_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        params![
-                            role_id,
-                            account_id_to_use,
+                    // 插入新角色（含门派/心法/装分）；唯一索引兜底并发重复导入
+                    let inserted = conn
+                        .execute(
+                            "INSERT OR IGNORE INTO roles (id, account_id, name, server, region, sect, martial, equipment_score, mingyi_uid, created_at, updated_at)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            params![
+                                role_id,
+                                account_id_to_use,
+                                role_item.role_name,
+                                role_item.server,
+                                role_item.region,
+                                force_name.unwrap_or_default(),
+                                kungfu_name.unwrap_or_default(),
+                                equipment_score as i64,
+                                mingyi_uid,
+                                timestamp,
+                                timestamp,
+                            ],
+                        )
+                        .map_err(|e| format!("插入角色失败: {}", e))?;
+                    if inserted > 0 {
+                        new_roles += 1;
+                    } else {
+                        log::warn!(
+                            "[ImportRoles] 已存在同名角色，跳过插入: {} ({})",
                             role_item.role_name,
-                            role_item.server,
-                            role_item.region,
-                            force_name.unwrap_or_default(),
-                            kungfu_name.unwrap_or_default(),
-                            equipment_score as i64,
-                            timestamp,
-                            timestamp,
-                        ],
-                    )
-                    .map_err(|e| format!("插入角色失败: {}", e))?;
-                    new_roles += 1;
+                            role_item.server
+                        );
+                    }
                 }
             }
         }
     }
+
+    // 历史数据可能没有 uid（V26 之前写入），按账号维度补齐一次
+    backfill_role_mingyi_uids(&conn, &identities.uids)?;
 
     log::info!(
         "选择性导入完成：新增 {} 个账号，新增 {} 个角色，更新 {} 个角色",
@@ -2155,7 +2782,8 @@ pub fn scan_game_directory(
         }
     };
 
-    let accounts = match scan_userdata_directory(&runtime_path, &mingyi_roles) {
+    let identities = read_role_identities(&runtime_path);
+    let accounts = match scan_userdata_directory(&runtime_path, &mingyi_roles, &identities) {
         Ok(accounts) => accounts,
         Err(error) => {
             errors.push(error);
@@ -2490,6 +3118,157 @@ mod tests {
         assert_eq!(source, "装备库");
     }
 
+    /// 构造测试用角色统计快照（其余统计字段与身份选择无关，取零值）
+    fn test_stat(
+        uid: &str,
+        name: &str,
+        server: &str,
+        force_id: i32,
+        equip: i32,
+        time: i64,
+    ) -> RoleStatData {
+        RoleStatData {
+            uid: uid.to_string(),
+            guid: uid.to_string(),
+            account: String::new(),
+            region: String::new(),
+            server: server.to_string(),
+            name: name.to_string(),
+            force_id,
+            level: 130,
+            equip_score: equip,
+            achievement_score: 0,
+            pet_score: 0,
+            money_gold: 0,
+            money_silver: 0,
+            money_copper: 0,
+            justice: 0,
+            account_stamina_current: 0,
+            account_stamina_max: 0,
+            role_stamina_current: 0,
+            role_stamina_max: 0,
+            time,
+            version: String::new(),
+        }
+    }
+
+    /// 构造测试用茗伊装备库角色行
+    fn test_mingyi_role(
+        owner_key: i64,
+        owner_name: &str,
+        server: &str,
+        force_id: i32,
+        score: i32,
+    ) -> MingYiRoleInfo {
+        MingYiRoleInfo {
+            owner_key,
+            owner_name: owner_name.to_string(),
+            server_name: server.to_string(),
+            force_id,
+            level: 130,
+            scores: vec![score, 0, 0, 0],
+            effective_suit: 1,
+            kungfu_id: None,
+            kungfu_name: None,
+        }
+    }
+
+    /// 同名多快照时取时间最新者，旧角色冻结快照不参与（供刷新装分兜底使用）。
+    #[test]
+    fn 同名快照取时间最新的当前角色() {
+        let sold_old = test_stat(
+            "1008806316536086671",
+            "奶秀",
+            "梦江南",
+            5,
+            626373,
+            1_000_000,
+        );
+        let renamed_new = test_stat("432345564228649001", "奶秀", "梦江南", 6, 19513, 2_000_000);
+
+        // 正序与逆序输入都必须得到同一结论（选择不得依赖枚举顺序）
+        for stats in [
+            vec![sold_old.clone(), renamed_new.clone()],
+            vec![renamed_new.clone(), sold_old.clone()],
+        ] {
+            let (authored, authority) = select_authoritative_role_stats(stats);
+            assert_eq!(authored.len(), 1, "同名同区服只应保留一个权威快照");
+            assert_eq!(authored[0].uid, "432345564228649001", "必须保留新角色");
+            assert_eq!(authored[0].force_id, 6);
+            assert_eq!(authored[0].equip_score, 19513);
+            assert_eq!(
+                authority
+                    .get(&("奶秀".to_string(), "梦江南".to_string()))
+                    .map(String::as_str),
+                Some("432345564228649001"),
+                "权威身份表必须指向新角色"
+            );
+        }
+    }
+
+    /// 同一角色的旧账号迁移残留目录（快照 guid 与新目录相同但时间更旧），
+    /// 必须保留时间最新的写入，而不是先枚举者。
+    #[test]
+    fn 同uid残留目录保留时间最新的快照() {
+        let legacy_old = test_stat("810647932959016081", "奶秀", "梦江南", 6, 18033, 1_000_000);
+        let fresh = test_stat("432345564228649001", "奶秀", "梦江南", 6, 19513, 2_000_000);
+
+        for stats in [
+            vec![legacy_old.clone(), fresh.clone()],
+            vec![fresh.clone(), legacy_old.clone()],
+        ] {
+            let (authored, _) = select_authoritative_role_stats(stats);
+            assert_eq!(authored.len(), 1);
+            assert_eq!(authored[0].equip_score, 19513, "必须保留时间最新的写入");
+        }
+    }
+
+    /// 无权威信息时维持旧行为：按名字 + 区服匹配，区服写法不一致时回退仅按名字。
+    #[test]
+    fn 无权威身份时装备库回退按名字匹配() {
+        let renamed = test_mingyi_role(972777519526144964, "糖闪", "梦江南", 7, 18046);
+        let mingyi_roles = vec![renamed];
+        let authority = RoleAuthority::new();
+
+        let found = find_mingyi_role(&mingyi_roles, &authority, "糖闪", "梦江南");
+        assert_eq!(found.map(|r| r.owner_key), Some(972777519526144964));
+
+        assert!(
+            find_mingyi_role(&mingyi_roles, &authority, "阿伏伽德螺", "梦江南").is_none(),
+            "改名前的旧名字不应再命中装备库"
+        );
+        assert!(find_mingyi_role(&mingyi_roles, &authority, "糖闪", "梦江南区").is_some());
+    }
+
+    /// 真实案例：同服两个账号都有「戏鲤」，权威身份指向当前角色时，
+    /// 装备库里的同名旧角色（七秀 626373 分）绝不能被取到。
+    #[test]
+    fn 权威身份命中时同名旧角色装备库行不参与匹配() {
+        let old_sold = test_mingyi_role(1008806316536086671, "戏鲤", "绝代天骄", 5, 626373);
+        let current = test_mingyi_role(432345564228649001, "戏鲤", "绝代天骄", 6, 19513);
+        let mingyi_roles = vec![old_sold.clone(), current.clone()];
+
+        let authority: RoleAuthority = [(
+            ("戏鲤".to_string(), "绝代天骄".to_string()),
+            "432345564228649001".to_string(),
+        )]
+        .into_iter()
+        .collect();
+
+        let found = find_mingyi_role(&mingyi_roles, &authority, "戏鲤", "绝代天骄");
+        assert_eq!(
+            found.map(|r| r.owner_key),
+            Some(432345564228649001),
+            "必须命中当前角色，而不是同名旧角色"
+        );
+        assert!(!is_authoritative_mingyi_row(&old_sold, &authority));
+        assert!(is_authoritative_mingyi_row(&current, &authority));
+
+        // 权威角色在装备库里没有行时必须返回 None，不能退回同名旧行
+        let only_old = vec![old_sold];
+        assert!(find_mingyi_role(&only_old, &authority, "戏鲤", "绝代天骄").is_none());
+    }
+
     #[test]
     fn 装备库装分为零或缺失时回退角色目录装分() {
         let (score, source) = pick_equipment_score(Some(0), 20633);
@@ -2519,6 +3298,454 @@ mod tests {
         assert_eq!(
             parse_ownerscore("{520999,[3]=9336}"),
             vec![520999, 0, 9336, 0]
+        );
+    }
+
+    /// 同服同名角色分属不同账号时，账号维度索引必须各填各的 uid
+    #[test]
+    fn 账号维度uid索引按账号区分同名角色() {
+        let mut account_a = test_stat(
+            "432345564228649001",
+            "戏鲤",
+            "绝代天骄",
+            6,
+            19513,
+            2_000_000,
+        );
+        account_a.account = "18857159762".to_string();
+        let mut account_b = test_stat(
+            "1008806316536086671",
+            "戏鲤",
+            "绝代天骄",
+            5,
+            626373,
+            1_000_000,
+        );
+        account_b.account = "15000000000".to_string();
+
+        let index = select_uid_index(&[account_a, account_b]);
+        assert_eq!(index.by_account.len(), 2, "两个账号各有一个同名角色");
+        assert_eq!(
+            index
+                .by_account
+                .get(&(
+                    "18857159762".to_string(),
+                    "戏鲤".to_string(),
+                    "绝代天骄".to_string()
+                ))
+                .map(String::as_str),
+            Some("432345564228649001")
+        );
+        assert_eq!(
+            index
+                .by_account
+                .get(&(
+                    "15000000000".to_string(),
+                    "戏鲤".to_string(),
+                    "绝代天骄".to_string()
+                ))
+                .map(String::as_str),
+            Some("1008806316536086671")
+        );
+    }
+
+    /// 同账号下同一个名字出现两个 uid（改名前的旧角色）时取快照时间最新者
+    #[test]
+    fn 账号维度uid索引同账号取时间最新() {
+        let mut old_name = test_stat("810647932959016081", "奶秀", "梦江南", 6, 18033, 1_000_000);
+        old_name.account = "18857159762".to_string();
+        let mut renamed = test_stat("432345564228649001", "奶秀", "梦江南", 6, 19513, 2_000_000);
+        renamed.account = "18857159762".to_string();
+
+        for stats in [
+            vec![old_name.clone(), renamed.clone()],
+            vec![renamed.clone(), old_name.clone()],
+        ] {
+            let index = select_uid_index(&stats);
+            assert_eq!(
+                index
+                    .by_account
+                    .get(&(
+                        "18857159762".to_string(),
+                        "奶秀".to_string(),
+                        "梦江南".to_string()
+                    ))
+                    .map(String::as_str),
+                Some("432345564228649001"),
+                "必须保留时间最新的 uid"
+            );
+        }
+    }
+
+    /// 归属账号或角色 guid 缺失的快照无法用于回填，不进入索引
+    #[test]
+    fn 账号维度uid索引跳过缺失账号或guid的快照() {
+        let mut no_account = test_stat(
+            "432345564228649001",
+            "戏鲤",
+            "绝代天骄",
+            6,
+            19513,
+            2_000_000,
+        );
+        no_account.account = String::new();
+        let mut no_guid = test_stat(
+            "1008806316536086671",
+            "戏鲤",
+            "绝代天骄",
+            5,
+            626373,
+            1_000_000,
+        );
+        no_guid.account = "18857159762".to_string();
+        no_guid.guid = String::new();
+
+        let index = select_uid_index(&[no_account, no_guid]);
+        assert!(index.is_empty(), "缺失身份字段的快照不应进入索引");
+    }
+
+    /// 快照 account 是历史账号（账号改名/角色长期未登录）时，
+    /// 同服同名唯一候选仍能解析出 uid；出现多个候选则不猜
+    #[test]
+    fn uid索引按同服同名唯一候选回退() {
+        let mut historical = test_stat(
+            "432345564228649001",
+            "戏鲤",
+            "绝代天骄",
+            6,
+            19513,
+            2_000_000,
+        );
+        historical.account = "werhua68".to_string();
+
+        let index = select_uid_index(&[historical.clone()]);
+        assert_eq!(
+            index.resolve("werhua", "戏鲤", "绝代天骄"),
+            Some("432345564228649001"),
+            "账号维度匹配不到时应按同服同名唯一候选回退"
+        );
+        assert_eq!(
+            index.resolve("werhua", " 戏鲤 ", "绝代天骄"),
+            Some("432345564228649001"),
+            "角色名带空格也能回退"
+        );
+
+        // 同服同名存在两个候选（历史重复数据）时不猜测
+        let mut another = test_stat(
+            "1008806316536086671",
+            "戏鲤",
+            "绝代天骄",
+            5,
+            626373,
+            1_000_000,
+        );
+        another.account = "another_old".to_string();
+        let ambiguous = select_uid_index(&[historical, another]);
+        assert!(
+            ambiguous.resolve("werhua", "戏鲤", "绝代天骄").is_none(),
+            "多个候选时不能猜"
+        );
+        assert_eq!(
+            ambiguous.resolve("werhua68", "戏鲤", "绝代天骄"),
+            Some("432345564228649001"),
+            "账号维度精确命中始终优先"
+        );
+    }
+
+    /// 回填只会补齐为空的 uid，并按账号区分同名角色，且重复执行不再产生变更
+    #[test]
+    fn 回填角色uid只填空值且按账号匹配() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE accounts (id TEXT PRIMARY KEY, account_name TEXT NOT NULL);
+             CREATE TABLE roles (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                server TEXT NOT NULL,
+                mingyi_uid TEXT
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id, account_name) VALUES ('a1', '18857159762'), ('a2', '15000000000')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO roles (id, account_id, name, server, mingyi_uid) VALUES \
+             ('r1', 'a1', '戏鲤', '绝代天骄', NULL), \
+             ('r2', 'a2', '戏鲤', '绝代天骄', NULL), \
+             ('r3', 'a1', '戏鲤', '绝代天骄', '999'), \
+             ('r4', 'a1', '阿胎', '绝代天骄', NULL), \
+             ('r5', 'a1', '戏 鲤', '绝代天骄', NULL)",
+            [],
+        )
+        .unwrap();
+
+        let mut account_a = test_stat(
+            "432345564228649001",
+            "戏鲤",
+            "绝代天骄",
+            6,
+            19513,
+            2_000_000,
+        );
+        account_a.account = "18857159762".to_string();
+        let mut account_b = test_stat(
+            "1008806316536086671",
+            "戏鲤",
+            "绝代天骄",
+            5,
+            626373,
+            1_000_000,
+        );
+        account_b.account = "15000000000".to_string();
+        let index = select_uid_index(&[account_a, account_b]);
+
+        let uid_of = |conn: &rusqlite::Connection, id: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT mingyi_uid FROM roles WHERE id = ?",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+
+        // r1 / r2 / r5（角色名含空格，归一化后匹配）被回填，r3 已有 uid 不覆盖，r4 无对应账号
+        assert_eq!(backfill_role_mingyi_uids(&conn, &index).unwrap(), 3);
+        assert_eq!(uid_of(&conn, "r1").as_deref(), Some("432345564228649001"));
+        assert_eq!(uid_of(&conn, "r2").as_deref(), Some("1008806316536086671"));
+        assert_eq!(uid_of(&conn, "r3").as_deref(), Some("999"));
+        assert_eq!(uid_of(&conn, "r4"), None);
+        assert_eq!(uid_of(&conn, "r5").as_deref(), Some("432345564228649001"));
+
+        // 幂等：再次执行不会再改动任何行
+        assert_eq!(backfill_role_mingyi_uids(&conn, &index).unwrap(), 0);
+    }
+
+    /// 角色查找优先按 uid：改名/转服后即使名字与区服都变了也要命中同一条记录，
+    /// 且同步身份时只写有值的名称/区服，重复执行不再产生更新。
+    #[test]
+    fn 角色查找优先按uid并跟随改名() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE accounts (id TEXT PRIMARY KEY, account_name TEXT NOT NULL);
+             CREATE TABLE roles (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                server TEXT NOT NULL,
+                mingyi_uid TEXT,
+                updated_at TEXT
+             );
+             INSERT INTO accounts (id, account_name) VALUES ('a1', 'werhua520');
+             INSERT INTO roles (id, account_id, name, server, mingyi_uid)
+                 VALUES ('r1', 'a1', '旧名字', '旧区服', '888');",
+        )
+        .unwrap();
+
+        // uid 命中：名字与区服都不同也能定位到同一条记录
+        assert_eq!(
+            find_registered_role_id(&conn, "新名字", "梦江南", "werhua520", "888").as_deref(),
+            Some("r1")
+        );
+        // uid 缺失时回退账号 + 名字 + 区服
+        assert_eq!(
+            find_registered_role_id(&conn, "旧名字", "旧区服", "werhua520", "").as_deref(),
+            Some("r1")
+        );
+        // 完全不匹配时不返回任何记录
+        assert_eq!(
+            find_registered_role_id(&conn, "不存在", "梦江南", "", ""),
+            None
+        );
+
+        assert!(sync_registered_role_identity(
+            &conn,
+            "888",
+            "新名字",
+            "梦江南",
+            "2026-01-01 00:00:00"
+        )
+        .unwrap());
+        let (name, server): (String, String) = conn
+            .query_row(
+                "SELECT name, server FROM roles WHERE id = 'r1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((name.as_str(), server.as_str()), ("新名字", "梦江南"));
+
+        // 身份未变化时不再更新；名称/区服为空时不写入
+        assert!(!sync_registered_role_identity(
+            &conn,
+            "888",
+            "新名字",
+            "梦江南",
+            "2026-01-01 00:00:00"
+        )
+        .unwrap());
+        assert!(
+            !sync_registered_role_identity(&conn, "888", "", "梦江南", "2026-01-01 00:00:00")
+                .unwrap()
+        );
+    }
+
+    /// 改名目标已被同账号另一个角色占用时，同步身份必须「只跳过不报错」：
+    /// 扫描路径会顺带写库，任何 Err 都会把一次普通扫描变成失败。
+    #[test]
+    fn 改名与已存在角色重名时只跳过不写库() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE roles (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                server TEXT NOT NULL,
+                mingyi_uid TEXT,
+                updated_at TEXT
+             );
+             CREATE UNIQUE INDEX idx_roles_account_name_server
+                 ON roles(account_id, name, server);
+             INSERT INTO roles (id, account_id, name, server, mingyi_uid)
+                 VALUES ('r1', 'a1', '旧名字', '梦江南', '888');
+             INSERT INTO roles (id, account_id, name, server, mingyi_uid)
+                 VALUES ('r2', 'a1', '目标名字', '梦江南', NULL);",
+        )
+        .unwrap();
+
+        // 唯一索引拦住改名：返回 false 而不是 Err，扫描可以继续
+        assert!(!sync_registered_role_identity(
+            &conn,
+            "888",
+            "目标名字",
+            "梦江南",
+            "2026-01-01 00:00:00"
+        )
+        .expect("改名冲突不应让扫描失败"));
+
+        // 两条角色记录都保持原样，不产生第三条
+        let rows: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT id, name FROM roles ORDER BY id")
+                .unwrap();
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            rows.filter_map(|row| row.ok()).collect()
+        };
+        assert_eq!(
+            rows,
+            vec![
+                ("r1".to_string(), "旧名字".to_string()),
+                ("r2".to_string(), "目标名字".to_string())
+            ]
+        );
+    }
+
+    /// 导入预览识别已导入角色时 uid 优先：角色改名后库里仍是旧名字，
+    /// 只看名字会把它误判成可导入；uid 缺失或未命中时才退回名字匹配。
+    #[test]
+    fn 导入预览优先按uid识别已导入角色() {
+        let mut by_uid = std::collections::HashMap::new();
+        by_uid.insert(
+            "888".to_string(),
+            (
+                Some("五毒".to_string()),
+                Some("毒经".to_string()),
+                Some(21000),
+            ),
+        );
+        let mut by_name = std::collections::HashMap::new();
+        by_name.insert(
+            "新名字@梦江南".to_string(),
+            (
+                Some("七秀".to_string()),
+                Some("冰心诀".to_string()),
+                Some(19999),
+            ),
+        );
+
+        let mut renamed = ParsedRole {
+            name: "新名字".to_string(),
+            region: "电信区".to_string(),
+            server: "梦江南".to_string(),
+            force_id: None,
+            force_name: None,
+            kungfu_id: None,
+            kungfu_name: None,
+            level: None,
+            score: None,
+            scores: None,
+            mingyi_uid: Some("888".to_string()),
+        };
+
+        let info = find_imported_role_info(&by_uid, &by_name, &renamed).expect("uid 应命中");
+        assert_eq!(
+            info.0.as_deref(),
+            Some("五毒"),
+            "改名后必须按 uid 命中库里的同一条角色"
+        );
+
+        // uid 未命中时退回名字 + 区服
+        renamed.mingyi_uid = Some("999".to_string());
+        let info = find_imported_role_info(&by_uid, &by_name, &renamed).expect("名字应命中");
+        assert_eq!(info.0.as_deref(), Some("七秀"));
+
+        // uid 为空时同样退回名字匹配
+        renamed.mingyi_uid = Some("  ".to_string());
+        let info = find_imported_role_info(&by_uid, &by_name, &renamed).expect("空 uid 应退回名字");
+        assert_eq!(info.0.as_deref(), Some("七秀"));
+
+        // 都没命中说明确实没导入过
+        renamed.name = "没导入过".to_string();
+        renamed.mingyi_uid = None;
+        assert!(find_imported_role_info(&by_uid, &by_name, &renamed).is_none());
+    }
+
+    /// 同一区服出现两个同名角色（只可能是历史重复数据）时，
+    /// 各自按 uid 取自己的装备库数据，不会互相串门派/装分；
+    /// uid 未知时才回退按（名字, 区服）的权威身份取最新。
+    #[test]
+    fn 同名角色按uid各取各的装备数据() {
+        let roles = vec![
+            test_mingyi_role(888, "戏鲤", "绝代天骄", 6, 21000),
+            test_mingyi_role(999, "戏鲤", "绝代天骄", 5, 62600),
+        ];
+        let mut authority = RoleAuthority::new();
+        authority.insert(
+            ("戏鲤".to_string(), "绝代天骄".to_string()),
+            "999".to_string(),
+        );
+
+        assert_eq!(
+            find_mingyi_role_for(&roles, &authority, Some("888"), "戏鲤", "绝代天骄")
+                .map(|role| role.force_id),
+            Some(6),
+            "前一个账号的角色必须取自己的装备数据"
+        );
+        assert_eq!(
+            find_mingyi_role_for(&roles, &authority, Some("999"), "戏鲤", "绝代天骄")
+                .map(|role| role.force_id),
+            Some(5)
+        );
+        assert_eq!(
+            find_mingyi_role_for(&roles, &authority, None, "戏鲤", "绝代天骄")
+                .map(|role| role.owner_key),
+            Some(999),
+            "uid 未知时回退到权威身份"
+        );
+        assert_eq!(
+            find_mingyi_role_for(&roles, &authority, Some("  "), "戏鲤", "绝代天骄")
+                .map(|role| role.owner_key),
+            Some(999),
+            "空白 uid 等同于未知"
+        );
+        assert_eq!(
+            find_mingyi_role_for(&roles, &authority, Some("123"), "戏鲤", "绝代天骄")
+                .map(|role| role.owner_key),
+            None,
+            "已知 uid 但装备库没有该角色时不做猜测，避免取到同名他人的数据"
         );
     }
 }
