@@ -33,6 +33,8 @@ export interface SyncOptions {
   syncHotkey: boolean;
   /** 同步 userpreferences.jx3dat（核心：UI设置/技能栏/气场可见性等） */
   syncUserprefs: boolean;
+  /** 同步茗伊插件「目标监控」（my#data/<uid>@zhcn_hd/userdata/target_mon/local.jx3dat） */
+  syncMingyiMonitor: boolean;
   /** 覆盖 vs 跳过已存在 */
   overwrite: boolean;
 }

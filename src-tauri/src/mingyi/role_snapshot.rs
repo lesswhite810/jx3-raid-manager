@@ -267,6 +267,28 @@ pub fn read_all_role_snapshots(runtime_dir: &Path) -> Result<Vec<RoleSnapshot>, 
     Ok(snapshots)
 }
 
+/// 读取单个茗伊账号/角色目录（`{uid}@zhcn_hd`）的统计快照
+///
+/// 目录内没有 `userdata.db`、无快照或解析失败时返回 None。
+/// 供需要「该角色目录归属哪个游戏账号」的调用方使用（目录名只是茗伊 uid，
+/// 不是游戏账号名，真实账号只能从快照的 `account` 字段获得）。
+pub fn read_role_snapshot_from_dir(account_dir: &Path) -> Option<RoleSnapshot> {
+    let db_path = account_dir.join("userdata").join("userdata.db");
+    if !db_path.is_file() {
+        return None;
+    }
+    match read_snapshot_from_db(&db_path) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            log::warn!(
+                "解析角色统计快照失败（已跳过）: {} ({error})",
+                db_path.display()
+            );
+            None
+        }
+    }
+}
+
 /// 读取全部角色的统计快照（Tauri 命令）
 #[tauri::command]
 pub fn get_role_snapshots(game_directory: String) -> Result<Vec<RoleSnapshot>, String> {

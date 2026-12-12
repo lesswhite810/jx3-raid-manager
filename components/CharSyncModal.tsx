@@ -32,6 +32,7 @@ const DEFAULT_OPTIONS: SyncOptions = {
   syncCustom: true,
   syncHotkey: true,
   syncUserprefs: true,
+  syncMingyiMonitor: true,
   overwrite: true,
 };
 
@@ -564,6 +565,8 @@ const SyncTabContent: React.FC<SyncTabContentProps> = ({
             onChange={(v) => setOptions({ ...options, syncHotkey: v })} />
           <OptionCheckbox label="UI 设置 + 技能栏" hint="userpreferences.jx3dat" checked={options.syncUserprefs} disabled={syncing}
             onChange={(v) => setOptions({ ...options, syncUserprefs: v })} />
+          <OptionCheckbox label="茗伊目标监控" hint="target_mon/local.jx3dat" checked={options.syncMingyiMonitor} disabled={syncing}
+            onChange={(v) => setOptions({ ...options, syncMingyiMonitor: v })} />
         </div>
         <label className="mt-2 flex items-center gap-2 text-sm text-main cursor-pointer">
           <input type="checkbox" className="rounded border-base text-ds-success-strong focus:ring-ds-success"
@@ -573,6 +576,10 @@ const SyncTabContent: React.FC<SyncTabContentProps> = ({
         <div className="mt-2 flex items-start gap-1.5 text-xs text-muted">
           <Info className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
           <span>服务器同步标志位 (userpreferencesasync.jx3dat) 始终不复制——请在游戏内手动关闭。</span>
+        </div>
+        <div className="mt-1 flex items-start gap-1.5 text-xs text-muted">
+          <Info className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
+          <span>茗伊目标监控按角色目录同步，源角色与目标角色都需要先在游戏内登录过一次。</span>
         </div>
       </div>
 

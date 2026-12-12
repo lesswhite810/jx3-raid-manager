@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 /// - hotkey.data + hotkey_*.txt（热键索引+定义）
 /// - userpreferences.jx3dat（核心：UI设置/技能栏/气场可见性等）
 ///
+/// 另外可同步茗伊插件「目标监控」：`my#data/<uid>@zhcn_hd/userdata/target_mon/local.jx3dat`。
+/// 该文件位于茗伊角色目录（而非游戏 userdata 角色目录），需要按角色名 + 区服定位 uid 目录。
+///
 /// 不复制：userpreferencesasync.jx3dat（服务器同步标志位）、
 /// userpreferences/*.dump（历史崩溃恢复）、CoinShopOutfitData.jx3dat（商城外观）。
 use std::fs;
@@ -18,6 +21,14 @@ const MAX_BACKUPS: usize = 10;
 const USERDATA_BASE: &str = "userdata";
 /// 备份元数据文件名（记录精确的目标角色目录，用于回滚匹配）
 const META_FILE: &str = "char-sync-meta.json";
+/// 茗伊插件数据根目录（相对游戏运行时目录）
+const MINGYI_DATA_BASE: &str = r"interface\my#data";
+/// 茗伊「目标监控」数据文件（相对 `<uid>@zhcn_hd` 角色目录）
+const MINGYI_TARGET_MON_REL: &str = r"userdata\target_mon\local.jx3dat";
+/// 备份目录中存放茗伊文件的子目录（回滚时按此子目录恢复）
+const BACKUP_MINGYI_SUBDIR: &str = "mingyi";
+/// 同步结果中展示给用户的茗伊目标监控名称
+const MINGYI_TARGET_MON_LABEL: &str = "茗伊目标监控";
 
 /// 所有同步对象文件（固定文件名，不含 hotkey_*.txt glob）
 const ALL_SYNC_FILES: &[&str] = &[
@@ -53,6 +64,9 @@ pub struct SyncOptions {
     pub sync_custom: bool,
     pub sync_hotkey: bool,
     pub sync_userprefs: bool,
+    /// 同步茗伊插件「目标监控」（`my#data/<uid>@zhcn_hd/userdata/target_mon/local.jx3dat`）
+    #[serde(default)]
+    pub sync_mingyi_monitor: bool,
     pub overwrite: bool,
 }
 
@@ -210,8 +224,30 @@ pub fn sync_character_settings(
 
     // 1. 先确定本次要复制的文件；为空直接拒绝，避免产生无意义的空备份
     let selected_files = build_selected_files(&options);
-    if selected_files.is_empty() {
+    if selected_files.is_empty() && !options.sync_mingyi_monitor {
         return Err("请至少勾选一项同步内容".to_string());
+    }
+
+    // 1.1 茗伊目标监控不在游戏 userdata 角色目录，需先定位源/目标角色的茗伊目录
+    let mingyi_dirs = if options.sync_mingyi_monitor {
+        Some((
+            resolve_mingyi_role_dir(&game_dir, &source)?,
+            resolve_mingyi_role_dir(&game_dir, &target)?,
+        ))
+    } else {
+        None
+    };
+
+    // 只勾选茗伊目标监控、而源角色没有该文件时直接返回，
+    // 避免留下一个不含任何文件的空备份目录
+    if selected_files.is_empty() {
+        let has_mingyi_source = mingyi_dirs
+            .as_ref()
+            .map(|(source_uid_dir, _)| source_uid_dir.join(MINGYI_TARGET_MON_REL).is_file())
+            .unwrap_or(false);
+        if !has_mingyi_source {
+            return Err(format!("源角色没有{}数据，未执行同步", MINGYI_TARGET_MON_LABEL));
+        }
     }
 
     // 2. 备份目标角色目录下的所有同步对象文件，并写入备份元数据
@@ -225,6 +261,13 @@ pub fn sync_character_settings(
             backup_dir
         ),
         Err(e) => {
+            return Err(format!("备份失败，同步中止: {}", e));
+        }
+    }
+
+    // 目标监控同样纳入备份（回滚时从备份的 mingyi 子目录恢复）
+    if let Some((_, target_uid_dir)) = &mingyi_dirs {
+        if let Err(e) = backup_mingyi_target_mon(target_uid_dir, &backup_path) {
             return Err(format!("备份失败，同步中止: {}", e));
         }
     }
@@ -297,6 +340,36 @@ pub fn sync_character_settings(
                         skipped_files: skipped,
                         backup_dir: Some(backup_dir.clone()),
                         error: Some(format!("复制 {} 失败: {}", txt_name, e)),
+                    });
+                }
+            }
+        }
+    }
+
+    // 5. 茗伊「目标监控」：文件位于茗伊角色目录，单独复制
+    if let Some((source_uid_dir, target_uid_dir)) = &mingyi_dirs {
+        let src = source_uid_dir.join(MINGYI_TARGET_MON_REL);
+        let dst = target_uid_dir.join(MINGYI_TARGET_MON_REL);
+
+        if !src.is_file() {
+            skipped.push(MINGYI_TARGET_MON_LABEL.to_string());
+        } else if dst.exists() && !options.overwrite {
+            skipped.push(MINGYI_TARGET_MON_LABEL.to_string());
+        } else {
+            let copy_result = dst
+                .parent()
+                .map(|parent| fs::create_dir_all(parent))
+                .unwrap_or(Ok(()))
+                .and_then(|_| fs::copy(&src, &dst));
+            match copy_result {
+                Ok(_) => copied.push(MINGYI_TARGET_MON_LABEL.to_string()),
+                Err(e) => {
+                    return Ok(SyncResult {
+                        success: false,
+                        copied_files: copied,
+                        skipped_files: skipped,
+                        backup_dir: Some(backup_dir.clone()),
+                        error: Some(format!("复制{}失败: {}", MINGYI_TARGET_MON_LABEL, e)),
                     });
                 }
             }
@@ -427,6 +500,15 @@ pub fn rollback_char_sync(
                 ));
             }
         }
+    }
+
+    // 备份中若含茗伊目标监控，一并恢复；失败时明确告知用户（界面设置已恢复，备份仍保留可重试）
+    if let Err(e) = restore_mingyi_target_mon(&game_dir, &target_path, &backup_path) {
+        log::warn!("回滚{}失败: {}", MINGYI_TARGET_MON_LABEL, e);
+        return Err(format!(
+            "角色界面设置已恢复（{} 个文件），但{}恢复失败：{}。备份目录仍保留，可修复后重试",
+            restored, MINGYI_TARGET_MON_LABEL, e
+        ));
     }
 
     log::info!(
@@ -659,12 +741,148 @@ fn parse_backup_dir_name(name: &str) -> Option<(String, String)> {
 
 /// 统计目录中的文件数（不含元数据文件）
 fn count_files_in_dir(dir: &Path) -> usize {
-    read_dir_entries(dir)
+    let count = read_dir_entries(dir)
         .unwrap_or_default()
         .iter()
         .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
         .filter(|e| e.file_name().to_string_lossy() != META_FILE)
-        .count()
+        .count();
+    // 茗伊目标监控存放在备份子目录中，单独计入，保持同步历史的文件数准确
+    if dir
+        .join(BACKUP_MINGYI_SUBDIR)
+        .join(MINGYI_TARGET_MON_REL)
+        .is_file()
+    {
+        return count + 1;
+    }
+    count
+}
+
+/// 归一化角色名：去掉茗伊可能附带的「@后缀」，并去除首尾空白
+fn normalize_mingyi_role_name(name: &str) -> String {
+    name.split('@').next().unwrap_or(name).trim().to_string()
+}
+
+/// 定位角色在茗伊数据目录下的 `{uid}@zhcn_hd` 目录
+///
+/// 游戏 userdata 角色目录名与茗伊 uid 目录名不是同一套标识，只能通过
+/// `info.jx3dat` 中的角色名 + 区服匹配；同名角色残留多份历史目录时（卖号、改名顶上），
+/// 取 info.jx3dat 最近写入的一份，即该名字的当前持有人。
+fn resolve_mingyi_role_dir(game_dir: &Path, role: &RoleDirInfo) -> Result<PathBuf, String> {
+    let base = game_dir.join(MINGYI_DATA_BASE);
+    if !base.is_dir() {
+        return Err(format!(
+            "未找到茗伊插件数据目录: {}，无法同步{}",
+            base.display(),
+            MINGYI_TARGET_MON_LABEL
+        ));
+    }
+
+    let target_name = normalize_mingyi_role_name(&role.role_name);
+    let target_server = role.server.trim();
+    let mut best: Option<((u8, std::time::SystemTime), PathBuf)> = None;
+
+    for entry in read_dir_entries(&base).unwrap_or_default() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let dir_name = entry.file_name().to_string_lossy().to_string();
+        // 仅接受 {uid}@zhcn_hd 角色目录，排除 !all-users、#区服 等共享目录
+        if !dir_name.ends_with("@zhcn_hd") || dir_name.starts_with('!') || dir_name.starts_with('#')
+        {
+            continue;
+        }
+        let info_path = entry.path().join("info.jx3dat");
+        let Some(identity) =
+            crate::mingyi::active_detector::parse_info_jx3dat(&info_path, Some(game_dir))
+        else {
+            continue;
+        };
+        if normalize_mingyi_role_name(&identity.role_name) != target_name {
+            continue;
+        }
+        // 区服缺失时只按角色名匹配（部分老版本 info.jx3dat 未写 server）
+        let server = identity.server.trim();
+        if !server.is_empty() && server != target_server {
+            continue;
+        }
+        // 旧账号迁移残留目录的目录名不等于快照 guid（同一角色会残留两份同名目录），
+        // 目录名与快照 guid 自洽的一份才是游戏真正在用的目录，优先选它
+        let uid = dir_name.trim_end_matches("@zhcn_hd");
+        let self_consistent = crate::mingyi::role_snapshot::read_role_snapshot_from_dir(&entry.path())
+            .map(|snapshot| snapshot.guid.trim() == uid)
+            .unwrap_or(false);
+        let mtime = fs::metadata(&info_path)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let score = (if self_consistent { 1 } else { 0 }, mtime);
+        if best.as_ref().map(|(best_score, _)| score > *best_score).unwrap_or(true) {
+            best = Some((score, entry.path()));
+        }
+    }
+
+    best.map(|(_, path)| path).ok_or_else(|| {
+        format!(
+            "未找到角色「{}」对应的茗伊数据目录，请先登录该角色一次，或取消勾选「{}」后再同步",
+            role.role_name, MINGYI_TARGET_MON_LABEL
+        )
+    })
+}
+
+/// 备份目标角色的茗伊目标监控文件；目标没有该文件时返回 false
+fn backup_mingyi_target_mon(uid_dir: &Path, backup_dir: &Path) -> Result<bool, String> {
+    let src = uid_dir.join(MINGYI_TARGET_MON_REL);
+    if !src.is_file() {
+        return Ok(false);
+    }
+    let dst = backup_dir
+        .join(BACKUP_MINGYI_SUBDIR)
+        .join(MINGYI_TARGET_MON_REL);
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建茗伊备份目录失败: {}", e))?;
+    }
+    fs::copy(&src, &dst).map_err(|e| format!("备份{}失败: {}", MINGYI_TARGET_MON_LABEL, e))?;
+    Ok(true)
+}
+
+/// 从备份的 mingyi 子目录恢复目标角色的茗伊目标监控
+fn restore_mingyi_target_mon(
+    game_dir: &Path,
+    target_role_dir: &Path,
+    backup_dir: &Path,
+) -> Result<(), String> {
+    let src = backup_dir
+        .join(BACKUP_MINGYI_SUBDIR)
+        .join(MINGYI_TARGET_MON_REL);
+    if !src.is_file() {
+        return Ok(());
+    }
+
+    // 游戏 userdata 角色目录结构：userdata\<账号>\<大区>\<区服>\<角色名>
+    let role_name = target_role_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let server = target_role_dir
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let role = RoleDirInfo {
+        account_name: String::new(),
+        region: String::new(),
+        server,
+        role_name,
+        role_dir: target_role_dir.to_string_lossy().to_string(),
+        uid: None,
+    };
+    let uid_dir = resolve_mingyi_role_dir(game_dir, &role)?;
+    let dst = uid_dir.join(MINGYI_TARGET_MON_REL);
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建茗伊目标监控目录失败: {}", e))?;
+    }
+    fs::copy(&src, &dst).map_err(|e| format!("恢复{}失败: {}", MINGYI_TARGET_MON_LABEL, e))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -699,5 +917,76 @@ mod tests {
         assert!(parse_backup_dir_name("short").is_none());
         assert!(parse_backup_dir_name("abcdefgh-ijklmn-role").is_none());
         assert!(parse_backup_dir_name("20260906-120000-").is_none());
+    }
+
+    /// 测试用角色目录信息
+    fn test_role(role_name: &str, server: &str) -> RoleDirInfo {
+        RoleDirInfo {
+            account_name: "test-account".to_string(),
+            region: "电信区".to_string(),
+            server: server.to_string(),
+            role_name: role_name.to_string(),
+            role_dir: format!(r"D:\game\userdata\test-account\电信区\{}\{}", server, role_name),
+            uid: None,
+        }
+    }
+
+    /// 写入 GBK 编码的 info.jx3dat（茗伊文件真实编码）
+    fn write_info_jx3dat(path: &Path, content: &str) {
+        let (bytes, _, _) = encoding_rs::GBK.encode(content);
+        fs::write(path, bytes.as_ref()).unwrap();
+    }
+
+    #[test]
+    fn test_normalize_mingyi_role_name_strips_suffix_and_space() {
+        assert_eq!(normalize_mingyi_role_name(" 七星海棠@千古风流 "), "七星海棠");
+        assert_eq!(normalize_mingyi_role_name("梦江南"), "梦江南");
+    }
+
+    #[test]
+    fn test_resolve_mingyi_role_dir_matches_name_and_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("interface").join("my#data");
+
+        let uid_dir = base.join("123456@zhcn_hd");
+        fs::create_dir_all(&uid_dir).unwrap();
+        write_info_jx3dat(
+            &uid_dir.join("info.jx3dat"),
+            r#"return {region="电信区",uid="123456",name="测试角色",server="梦江南"}"#,
+        );
+
+        // 同名不同服的历史角色目录不应被选中
+        let other_dir = base.join("654321@zhcn_hd");
+        fs::create_dir_all(&other_dir).unwrap();
+        write_info_jx3dat(
+            &other_dir.join("info.jx3dat"),
+            r#"return {region="双线区",uid="654321",name="测试角色",server="天鹅坪"}"#,
+        );
+
+        let resolved = resolve_mingyi_role_dir(tmp.path(), &test_role("测试角色", "梦江南")).unwrap();
+        assert_eq!(resolved, uid_dir);
+    }
+
+    #[test]
+    fn test_resolve_mingyi_role_dir_ignores_shared_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("interface").join("my#data");
+
+        // 共享目录即使 info 匹配也不能作为角色目录
+        let shared_dir = base.join("#电信区_梦江南@zhcn_hd");
+        fs::create_dir_all(&shared_dir).unwrap();
+        write_info_jx3dat(
+            &shared_dir.join("info.jx3dat"),
+            r#"return {region="电信区",uid="1",name="测试角色",server="梦江南"}"#,
+        );
+
+        assert!(resolve_mingyi_role_dir(tmp.path(), &test_role("测试角色", "梦江南")).is_err());
+    }
+
+    #[test]
+    fn test_resolve_mingyi_role_dir_missing_base_returns_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = resolve_mingyi_role_dir(tmp.path(), &test_role("测试角色", "梦江南")).unwrap_err();
+        assert!(err.contains("未找到茗伊插件数据目录"));
     }
 }
