@@ -2,7 +2,7 @@ import React, { useState, useRef, useMemo } from 'react';
 import { Coins, X } from 'lucide-react';
 import { ScrapsItem } from '../types';
 import { SCRAPS_MATERIAL_WHITELIST, computeScrapsExpense, computeScrapsValue, normalizeScrapsItems } from '../utils/scrapsUtils';
-import { formatGold } from '../utils/goldFormat';
+import { MoneyBar } from './MoneyBar';
 
 interface ScrapsItemsEditorProps {
   items: ScrapsItem[];
@@ -197,7 +197,7 @@ export const ScrapsItemsEditor: React.FC<ScrapsItemsEditorProps> = ({
             className="text-[10px] font-mono text-muted whitespace-nowrap flex-shrink-0"
             title="实际购买花费合计"
           >
-            购{formatGold(item.totalPrice)}
+            购 <MoneyBar amount={item.totalPrice} iconSize={11} />
           </span>
         )}
 
@@ -303,7 +303,7 @@ export const ScrapsItemsEditor: React.FC<ScrapsItemsEditorProps> = ({
                       <span className="ml-1 text-muted/70">({group.rows.length})</span>
                     </span>
                     <span className="text-[11px] font-mono text-muted">
-                      小计 {formatGold(groupValue)}
+                      小计 <MoneyBar amount={groupValue} iconSize={11} />
                     </span>
                   </div>
                   {group.rows.map(({ item, idx }) => renderRow(item, idx))}
@@ -328,7 +328,7 @@ export const ScrapsItemsEditor: React.FC<ScrapsItemsEditorProps> = ({
           <span className={`font-mono font-semibold ${
             pendingCount > 0 ? 'text-ds-warning dark:text-ds-warning' : 'text-muted'
           }`}>
-            {formatGold(totalValue)}
+            <MoneyBar amount={totalValue} iconSize={12} />
           </span>
           <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
             isScrapsBoss
@@ -351,7 +351,7 @@ export const ScrapsItemsEditor: React.FC<ScrapsItemsEditorProps> = ({
             <span className="ml-1 text-muted/70">（白名单材料实际购买价）</span>
           </span>
           <span className="font-mono font-semibold text-ds-warning dark:text-ds-warning">
-            {formatGold(totalExpense)}
+            <MoneyBar amount={totalExpense} iconSize={12} />
           </span>
         </div>
       )}

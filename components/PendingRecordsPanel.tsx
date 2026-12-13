@@ -11,7 +11,7 @@ import { dropScannerService, TrialInProgressWithAccount } from '../services/drop
 import { db } from '../services/db';
 import { getLastMonday, getNextMonday, getTenPersonCycle, getMonthStart, getMonthEnd } from '../utils/cooldownManager';
 import { getBaseServerName } from '../utils/serverUtils';
-import { formatGold } from '../utils/goldFormat';
+import { MoneyBar } from './MoneyBar';
 import {
   computeScrapsExpense,
   computeScrapsValue,
@@ -697,7 +697,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                         <TrendingUp className="w-3.5 h-3.5 text-ds-success-strong" />
                         <span className="text-muted text-xs">收入</span>
                         <span className="font-mono font-semibold text-ds-success dark:text-ds-success">
-                          {formatGold(income)}
+                          <MoneyBar amount={income} iconSize={14} />
                         </span>
                       </span>
                       {incomeCandidates.length > 0 && (
@@ -709,7 +709,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                         <TrendingDown className="w-3.5 h-3.5 text-ds-warning-strong" />
                         <span className="text-muted text-xs">支出</span>
                         <span className="font-mono font-semibold text-ds-warning dark:text-ds-warning">
-                          {formatGold(record.goldExpense || 0)}
+                          <MoneyBar amount={record.goldExpense || 0} iconSize={14} />
                         </span>
                       </span>
                       {record.scrapsItems && record.scrapsItems.length > 0 && (
@@ -719,7 +719,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                           <span className="font-mono font-semibold text-main">{record.scrapsItems.length}</span>
                           {scrapsTotal > 0 && (
                             <span className="text-muted text-xs ml-1">
-                              ≈ {formatGold(scrapsTotal)}
+                              ≈ <MoneyBar amount={scrapsTotal} iconSize={12} />
                             </span>
                           )}
                           {scrapsExpense > 0 && (
@@ -727,7 +727,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                               className="text-muted text-xs ml-1"
                               title="白名单材料的实际购买花费合计；装备/小铁等其他购买不属于散件支出"
                             >
-                              支出 {formatGold(scrapsExpense)}
+                              支出 <MoneyBar amount={scrapsExpense} iconSize={12} />
                             </span>
                           )}
                         </span>
@@ -1027,7 +1027,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                     title="白名单材料的实际购买花费合计；装备/小铁等其他购买不属于散件支出"
                   >
                     <Coins className="w-3.5 h-3.5" />
-                    散件支出: {formatGold(computeScrapsExpense(editForm.scrapsItems))}
+                    散件支出: <MoneyBar amount={computeScrapsExpense(editForm.scrapsItems)} iconSize={14} />
                   </p>
                 )}
                 <ScrapsItemsEditor

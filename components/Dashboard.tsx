@@ -13,7 +13,7 @@ import {
   hasRecordedTrialFlipSample,
 } from '../utils/trialRecordUtils';
 import { buildClientAccountIdSet, buildEquipmentLookup, EquipmentLike, getEquipmentById } from '../utils/recordLookupUtils';
-import { formatGold } from '../utils/goldFormat';
+import { MoneyBar } from './MoneyBar';
 
 interface DashboardProps {
   records: RaidRecord[];
@@ -363,7 +363,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <div className="flex items-center gap-6">
               <div className="text-right">
                 <p className="text-muted text-xs">金币收益</p>
-                <p className="text-2xl font-bold text-ds-success mt-0.5">{formatGold(luckyRole.totalGold)}</p>
+                <p className="text-2xl font-bold text-ds-success mt-0.5"><MoneyBar amount={luckyRole.totalGold} iconSize={22} /></p>
               </div>
             </div>
           </div>
@@ -394,7 +394,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
             <div className="text-right">
               <p className="text-muted text-xs">总支出</p>
-              <p className="text-2xl font-bold text-ds-warning mt-0.5">{formatGold(bigSpender.totalExpense)}</p>
+              <p className="text-2xl font-bold text-ds-warning mt-0.5"><MoneyBar amount={bigSpender.totalExpense} iconSize={22} /></p>
             </div>
           </div>
           <div className="flex items-center gap-1.5 mt-3 pt-2.5 border-t border-base">
@@ -424,16 +424,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div className="rounded-lg border border-ds-success-soft/60 bg-ds-success-soft/60 p-3 dark:border-ds-success-soft/30 dark:bg-ds-success-soft/10">
             <div className="text-xs font-medium text-ds-success-strong dark:text-ds-success-strong">本期总收入</div>
             <div className="mt-1.5 text-2xl font-bold text-ds-success dark:text-ds-success">
-              {formatGold(stats.totalGold)}
+              <MoneyBar amount={stats.totalGold} iconSize={22} />
             </div>
             {(stats.totalScrapsValue ?? 0) > 0 && (
               <div
                 className="mt-1 text-xs text-muted"
                 title="散件估价：白名单材料与 0 金装备的市场价估算；散件支出：白名单材料的实际购买花费（装备/小铁等其他购买不计入）"
               >
-                散件估价 {formatGold(stats.totalScrapsValue ?? 0)}
+                散件估价 <MoneyBar amount={stats.totalScrapsValue ?? 0} iconSize={12} />
                 {(stats.totalScrapsExpense ?? 0) > 0 && (
-                  <> · 散件支出 {formatGold(stats.totalScrapsExpense ?? 0)}</>
+                  <> · 散件支出 <MoneyBar amount={stats.totalScrapsExpense ?? 0} iconSize={12} /></>
                 )}
               </div>
             )}
@@ -451,13 +451,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
           {/* 团队副本 / 百战收益明细 */}
           <div className="rounded-lg border border-base bg-slate-50/80 p-3 dark:bg-slate-800/30">
             <div className="text-xs font-medium text-muted">团队副本</div>
-            <div className="mt-1.5 text-lg font-bold text-main">{formatGold(incomeBreakdown.raidGold)}</div>
+            <div className="mt-1.5 text-lg font-bold text-main"><MoneyBar amount={incomeBreakdown.raidGold} iconSize={18} /></div>
             <div className="mt-1 text-xs text-muted">{incomeBreakdown.raidCount} 次通关</div>
           </div>
 
           <div className="rounded-lg border border-base bg-slate-50/80 p-3 dark:bg-slate-800/30">
             <div className="text-xs font-medium text-muted">百战异闻录</div>
-            <div className="mt-1.5 text-lg font-bold text-main">{formatGold(incomeBreakdown.baizhanGold)}</div>
+            <div className="mt-1.5 text-lg font-bold text-main"><MoneyBar amount={incomeBreakdown.baizhanGold} iconSize={18} /></div>
             <div className="mt-1 text-xs text-muted">{incomeBreakdown.baizhanCount} 次通关</div>
           </div>
         </div>

@@ -8,7 +8,7 @@ import { db } from '../services/db';
 import { toast } from '../utils/toastManager';
 import { SectIcon } from './SectIcon';
 import { filterRaidRoles, getClientAccountNote } from '../utils/raidRoleUtils';
-import { formatGold } from '../utils/goldFormat';
+import { MoneyBar } from './MoneyBar';
 import { getCardClass, getAddButtonClass, getViewButtonClass } from '../utils/cardStatusStyles';
 import { RoleCredentialInfo } from './RoleCredentialInfo';
 
@@ -250,7 +250,7 @@ export const BaizhanManager: React.FC<BaizhanManagerProps> = ({
                                         <div className="flex items-baseline gap-1">
                                             <span className="text-xs text-muted">本周收入:</span>
                                             <span className={`font-bold font-mono ${stats.weeklyIncome > 0 ? 'text-ds-success' : 'text-main'}`}>
-                                                {stats.weeklyIncome > 0 ? `+${formatGold(stats.weeklyIncome)}` : '-'}
+                                                {stats.weeklyIncome > 0 ? <span>+<MoneyBar amount={stats.weeklyIncome} iconSize={13} /></span> : '-'}
                                             </span>
                                         </div>
                                     </div>

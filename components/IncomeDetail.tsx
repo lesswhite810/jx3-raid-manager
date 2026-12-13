@@ -8,6 +8,7 @@ import { buildClientAccountIdSet, buildRoleInfoLookup, getRoleInfoKey } from '..
 import { getRecordScrapsExpense, getRecordScrapsValue, summarizeScrapsByName } from '../utils/scrapsUtils';
 import { RecordBossTags } from './RecordBossTags';
 import { formatGold } from '../utils/goldFormat';
+import { MoneyBar } from './MoneyBar';
 import { db } from '../services/db';
 
 /** 收益记录单次渲染条数上限，超出部分通过底部按钮分页加载，避免超长列表一次性渲染造成卡顿 */
@@ -358,10 +359,10 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
             </div>
             <span className="text-muted font-medium">总收入</span>
           </div>
-          <p className="text-3xl font-bold text-main">{formatGold(stats.totalIncome)}</p>
-          <p className="text-muted text-sm mt-2">代清收入: {formatGold(stats.clientIncome)}</p>
+          <p className="text-3xl font-bold text-main"><MoneyBar amount={stats.totalIncome} iconSize={26} /></p>
+          <p className="text-muted text-sm mt-2">代清收入: <MoneyBar amount={stats.clientIncome} iconSize={13} /></p>
           {stats.scrapsRecordCount > 0 && (
-            <p className="text-muted text-sm mt-1">散件预估收益: {formatGold(stats.scrapsEstimatedIncome)}</p>
+            <p className="text-muted text-sm mt-1">散件预估收益: <MoneyBar amount={stats.scrapsEstimatedIncome} iconSize={13} /></p>
           )}
         </div>
 
@@ -372,11 +373,11 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
             </div>
             <span className="text-muted font-medium">总支出</span>
           </div>
-          <p className="text-3xl font-bold text-main">{formatGold(stats.totalExpense)}</p>
-          <p className="text-muted text-sm mt-2">代清支出: {formatGold(stats.clientExpense)}</p>
+          <p className="text-3xl font-bold text-main"><MoneyBar amount={stats.totalExpense} iconSize={26} /></p>
+          <p className="text-muted text-sm mt-2">代清支出: <MoneyBar amount={stats.clientExpense} iconSize={13} /></p>
           {stats.scrapsRecordCount > 0 && (
             <p className="text-muted text-sm mt-1" title="白名单材料的实际购买花费合计；装备/小铁等其他购买不属于散件支出">
-              散件支出: {formatGold(stats.scrapsExpense)}
+              散件支出: <MoneyBar amount={stats.scrapsExpense} iconSize={13} />
             </p>
           )}
         </div>
@@ -389,12 +390,12 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
             <span className="text-muted font-medium">净收入</span>
           </div>
           <p className={`text-3xl font-bold ${stats.netIncome >= 0 ? 'text-ds-success' : 'text-ds-warning'}`}>
-            {formatGold(stats.netIncome)}
+            <MoneyBar amount={stats.netIncome} iconSize={26} />
           </p>
-          <p className="text-muted text-sm mt-2">代清净入: {formatGold(stats.clientNetIncome)}</p>
+          <p className="text-muted text-sm mt-2">代清净入: <MoneyBar amount={stats.clientNetIncome} iconSize={13} /></p>
           {stats.scrapsRecordCount > 0 && (
             <p className={`text-sm mt-1 ${stats.scrapsNetIncome >= 0 ? 'text-ds-success' : 'text-ds-warning'}`}>
-              散件净收入: {formatGold(stats.scrapsNetIncome)}
+              散件净收入: <MoneyBar amount={stats.scrapsNetIncome} iconSize={13} />
             </p>
           )}
         </div>
@@ -809,7 +810,7 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
                         {/* Net Income */}
                         <div className="text-right flex flex-col items-end w-24">
                           <span className={`font-bold text-[1rem] tabular-nums ${summaryColorClass}`}>
-                            {summaryPrefix}{formatGold(summaryAmount)}
+                            {summaryPrefix}<MoneyBar amount={summaryAmount} />
                           </span>
                           <span className="text-xs text-muted flex items-center gap-1">
                             <span>{summaryLabel}</span>
@@ -872,12 +873,12 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
                           <div className="flex gap-6 text-sm flex-wrap">
                             <div className="flex items-center gap-2 text-ds-success-strong dark:text-ds-success-strong bg-ds-success-soft dark:bg-ds-success-soft/10 px-2 py-1 rounded">
                               <TrendingUp className="w-3.5 h-3.5" />
-                              <span className="font-medium">收入: {formatGold(record.goldIncome)}</span>
+                              <span className="font-medium">收入: <MoneyBar amount={record.goldIncome} iconSize={14} /></span>
                             </div>
                             {(record.goldExpense || 0) > 0 && (
                               <div className="flex items-center gap-2 text-ds-warning-strong dark:text-ds-warning-strong bg-ds-warning-soft dark:bg-ds-warning-soft/10 px-2 py-1 rounded">
                                 <TrendingDown className="w-3.5 h-3.5" />
-                                <span className="font-medium">支出: {formatGold(record.goldExpense || 0)}</span>
+                                <span className="font-medium">支出: <MoneyBar amount={record.goldExpense || 0} iconSize={14} /></span>
                               </div>
                             )}
                             {((record.scrapsItems && record.scrapsItems.length > 0) || (record.scrapsValue ?? 0) > 0) && (
@@ -887,7 +888,7 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
                               >
                                 <Boxes className="w-3.5 h-3.5" />
                                 <span className="font-medium">
-                                  散件估价: {formatGold(getRecordScrapsValue(record))}
+                                  散件估价: <MoneyBar amount={getRecordScrapsValue(record)} iconSize={14} />
                                   {record.isScrapsBoss && <span className="text-ds-success ml-1">*</span>}
                                 </span>
                               </div>
@@ -899,7 +900,7 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
                               >
                                 <Coins className="w-3.5 h-3.5" />
                                 <span className="font-medium">
-                                  散件支出: {formatGold(getRecordScrapsExpense(record))}
+                                  散件支出: <MoneyBar amount={getRecordScrapsExpense(record)} iconSize={14} />
                                 </span>
                               </div>
                             )}

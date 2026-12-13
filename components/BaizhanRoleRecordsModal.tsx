@@ -4,7 +4,7 @@ import { BaizhanRecord } from '../types';
 import { X, Calendar, Swords, Trash2, AlertCircle, Loader2, TrendingUp, TrendingDown, Wallet, Info, Pencil } from 'lucide-react';
 import { SectIcon } from './SectIcon';
 import { getLastMonday, getNextMonday } from '../utils/cooldownManager';
-import { formatGold } from '../utils/goldFormat';
+import { MoneyBar } from './MoneyBar';
 
 interface RoleDisplayData {
     id: string;
@@ -152,16 +152,16 @@ export const BaizhanRoleRecordsModal: React.FC<BaizhanRoleRecordsModalProps> = (
                             <div className="flex items-center gap-4">
                                 <div className="flex items-center gap-1.5" title="总收入">
                                     <TrendingUp className="w-4 h-4 text-ds-success-strong dark:text-ds-success-strong flex-shrink-0" />
-                                    <span className="text-[1rem] font-bold text-ds-success dark:text-ds-success">{formatGold(stats.totalIncome)}</span>
+                                    <span className="text-[1rem] font-bold text-ds-success dark:text-ds-success"><MoneyBar amount={stats.totalIncome} /></span>
                                 </div>
                                 <div className="flex items-center gap-1.5" title="总支出">
                                     <TrendingDown className="w-4 h-4 text-ds-warning-strong dark:text-ds-warning-strong flex-shrink-0" />
-                                    <span className="text-[1rem] font-bold text-ds-warning dark:text-ds-warning">{formatGold(stats.totalExpense)}</span>
+                                    <span className="text-[1rem] font-bold text-ds-warning dark:text-ds-warning"><MoneyBar amount={stats.totalExpense} /></span>
                                 </div>
                                 <div className="flex items-center gap-1.5" title="净收入">
                                     <Wallet className="w-4 h-4 text-muted flex-shrink-0" />
                                     <span className={`text-[1rem] font-bold ${stats.netGold >= 0 ? 'text-ds-success dark:text-ds-success' : 'text-ds-warning dark:text-ds-warning'}`}>
-                                        {formatGold(stats.netGold)}
+                                        <MoneyBar amount={stats.netGold} />
                                     </span>
                                 </div>
                             </div>
@@ -208,13 +208,13 @@ export const BaizhanRoleRecordsModal: React.FC<BaizhanRoleRecordsModalProps> = (
                                                     {income > 0 && (
                                                         <div className="flex items-center gap-1" title="收入">
                                                             <TrendingUp className="w-3.5 h-3.5 text-ds-success-strong dark:text-ds-success-strong flex-shrink-0" />
-                                                            <span className="text-sm font-semibold text-ds-success-strong dark:text-ds-success-strong">{formatGold(income)}</span>
+                                                            <span className="text-sm font-semibold text-ds-success-strong dark:text-ds-success-strong"><MoneyBar amount={income} iconSize={14} /></span>
                                                         </div>
                                                     )}
                                                     {expense > 0 && (
                                                         <div className="flex items-center gap-1" title="支出">
                                                             <TrendingDown className="w-3.5 h-3.5 text-ds-warning-strong dark:text-ds-warning-strong flex-shrink-0" />
-                                                            <span className="text-sm font-semibold text-ds-warning-strong dark:text-ds-warning-strong">{formatGold(expense)}</span>
+                                                            <span className="text-sm font-semibold text-ds-warning-strong dark:text-ds-warning-strong"><MoneyBar amount={expense} iconSize={14} /></span>
                                                         </div>
                                                     )}
                                                 </div>
