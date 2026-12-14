@@ -268,15 +268,31 @@ static EXPENSE_GOLD_RE: LazyLock<regex::Regex> =
 static ITEM_RE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"分配者将：\[([^\]]+)\]分配给").unwrap());
 static SALARY_RE: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"每人底薪：(\d+)金").unwrap());
+    LazyLock::new(|| regex::Regex::new(r"每人底薪[：:]\s*(\d+)金").unwrap());
 static EXPENSE_MSG_RE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\[([^\]]+)\]花费\[([^\]]+)\]购买了\[([^\]]+)\]").unwrap());
 static PURCHASED_ITEM_RE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"购买了\[([^\]]+)\]").unwrap());
+/// 拍团追加资金公告：`[X]于 25人普通洛阳之战 向团队里追加了[1金砖5000金]，...`
+/// 拍团系统播报（非玩家手打），金额直接进入拍团团池，是拍卖收入之外的
+/// 团收入来源；金额格式支持金砖组合（如 `56金砖`、`1金砖9215金`）。
+static APPEND_GOLD_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"向团队里追加了\[([^\]]+)\]").unwrap());
+/// 追加公告中的副本名：`[X]于 25人英雄洛阳之战 向团队里追加了[...]`。
+/// 拍团惯例先拍黑本/赞助再进本，这类公告会出现在首场 JCL 之前，需要靠
+/// 公告自带的副本名判断归属（与后续 JCL 的副本一致 → 归入该副本）。
+static APPEND_RAID_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"于 (.+?) 向团队里追加了\[").unwrap());
 /// "记录给了"格式：[分配者]将[物品名]以[金额]记录给了[接收者]
 /// 当团长手动分配物品时使用此格式，有时不生成"花费购买了"消息
 static ALLOCATE_TO_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\[([^\]]+)\]将\[([^\]]+)\]以\[([^\]]+)\]记录给了\[([^\]]+)\]").unwrap()
+});
+/// 拍卖叫价播报：`[房间][X·服]：[Y·服]以[1000金]叫价[物品名]`。
+/// 捕获 1 = 叫价人全名（「名字·服务器」，可能带 @称号），捕获 2 = 物品名。
+/// 金额支持金砖组合（`1金砖2000金`）。闲聊文本不会出现「]以[..]叫价[」精确格式。
+static BID_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"：\[([^\]]+)\]以\[[0-9金砖银铜]+\]叫价\[([^\]]+)\]").unwrap()
 });
 /// 本地角色入包日志：`你获得：[物品名]。` / `你获得：[物品名] × 17。`
 /// 仅匹配 MSG_ITEM 中以"你获得："开头的行（本地视角），其他玩家的"XX获得："不匹配。
@@ -351,6 +367,21 @@ fn query_prices_by_names(conn: &Connection, names: &[String]) -> HashMap<String,
         }
     }
     result
+}
+
+/// 构建 notes 中的购买记录段：当前角色拍下的全部物品名（按名称排序）。
+///
+/// **与物品分类解耦**：分类成功与否不影响记录——分类失败（unknown）的物品
+/// （如 JX3Box 掉落表未收录的秘籍类）同样必须出现在购买记录中，否则用户
+/// 拍了东西却在记录里看不到任何购买痕迹。无购买时返回 None（不写该栏目）。
+fn purchases_note(purchased_items: &HashMap<String, PurchaseInfo>) -> Option<String> {
+    let mut names: Vec<&str> = purchased_items.keys().map(|s| s.as_str()).collect();
+    names.sort();
+    if names.is_empty() {
+        None
+    } else {
+        Some(format!("购买: {}", names.join("、")))
+    }
 }
 
 /// 计算散件清单 + 估价 + 散件支出
@@ -2024,6 +2055,9 @@ fn map_boss_names_to_ids(
 /// - raid_bosses: raid_bosses 表的 (boss_id, boss_name) 列表
 ///
 /// 所有副本共用解析版本，确保曾将服务器文本作为击杀依据的旧结果不会命中。
+/// 名单缓存（players/early_dead）与解析缓存共用本版本号与同一张 jcl_cache 表
+/// （2026-12-14 合并，用户裁决「一份缓存包含所有内容」）；名单语义变更同样
+/// bump 本版本号整体失效。
 const JCL_ANALYSIS_CACHE_VERSION: &str = "jcl-analysis-v9|";
 
 /// JCL 解析缓存命中/未命中计数（跨线程累加，扫描开始时重置）
@@ -2080,11 +2114,24 @@ fn get_jcl_cache(conn: &Connection, file_path: &str, file_mtime: i64) -> Option<
     }
 }
 
-/// 将 JCL 解析结果写入 SQLite 缓存
+/// 将 JCL 解析结果写入 SQLite 缓存（战斗字段）。
+///
+/// 用 ON CONFLICT DO UPDATE 而非 INSERT OR REPLACE：同一行的 players/early_dead
+/// 名单列由名单路径按需补写，解析写入不得覆盖；mtime 变化（文件被改写）时
+/// 旧名单失效置 NULL，待名单路径回源重解析。
 fn set_jcl_cache(conn: &Connection, file_path: &str, file_mtime: i64, analysis: &JclAnalysis) {
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     if let Err(e) = conn.execute(
-        "INSERT OR REPLACE INTO jcl_cache (file_path, file_mtime, boss_name, fight_start_ms, fight_end_ms, is_kill, cached_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO jcl_cache (file_path, file_mtime, boss_name, fight_start_ms, fight_end_ms, is_kill, cached_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(file_path) DO UPDATE SET
+            file_mtime = excluded.file_mtime,
+            boss_name = excluded.boss_name,
+            fight_start_ms = excluded.fight_start_ms,
+            fight_end_ms = excluded.fight_end_ms,
+            is_kill = excluded.is_kill,
+            players = CASE WHEN jcl_cache.file_mtime = excluded.file_mtime THEN jcl_cache.players ELSE NULL END,
+            early_dead = CASE WHEN jcl_cache.file_mtime = excluded.file_mtime THEN jcl_cache.early_dead ELSE NULL END,
+            cached_at = excluded.cached_at",
         params![
             file_path,
             file_mtime,
@@ -2097,6 +2144,166 @@ fn set_jcl_cache(conn: &Connection, file_path: &str, file_mtime: i64, analysis: 
     ) {
         log::warn!("[DropScanner] JCL 缓存写入失败: {}", e);
     }
+}
+
+/// 单份 JCL 的参战名单与老板证据（文件级，缓存于 jcl_cache 表的 players/early_dead 列）。
+#[derive(Debug, Clone, Default, PartialEq)]
+struct JclFileRoster {
+    /// 该文件内出现的全部玩家名（归一化后），无序
+    players: Vec<String>,
+    /// 团灭护栏通过后的早期死亡玩家（老板证据，文件级）；团灭重开文件为空
+    early_dead_owners: Vec<String>,
+}
+
+/// 名单缓存读取结果：
+/// - `None`：无匹配键+mtime 的行（名单与战斗字段都未缓存，直接回源解析）；
+/// - `Some(None)`：行存在但名单列尚未解析（players IS NULL），需补解析后回写；
+/// - `Some(Some(roster))`：名单缓存命中。
+fn get_jcl_cache_roster(
+    conn: &Connection,
+    file_path: &str,
+    file_mtime: i64,
+) -> Option<Option<JclFileRoster>> {
+    let result: rusqlite::Result<(Option<String>, Option<String>)> = conn.query_row(
+        "SELECT players, early_dead FROM jcl_cache WHERE file_path = ?1 AND file_mtime = ?2",
+        params![file_path, file_mtime],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    );
+    match result {
+        Ok((players_json, early_dead_json)) => match (players_json, early_dead_json) {
+            (Some(players_json), Some(early_dead_json)) => {
+                let players: Vec<String> = serde_json::from_str(&players_json).unwrap_or_default();
+                let early_dead_owners: Vec<String> =
+                    serde_json::from_str(&early_dead_json).unwrap_or_default();
+                Some(Some(JclFileRoster {
+                    players,
+                    early_dead_owners,
+                }))
+            }
+            // 任一列缺失都视为未解析（两列始终成对写入）
+            _ => Some(None),
+        },
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => {
+            log::warn!("[DropScanner] JCL 名单缓存读取失败: {}", e);
+            None
+        }
+    }
+}
+
+/// 将单份 JCL 的名单解析结果写入 jcl_cache 表（UPDATE 已有行的名单列）。
+///
+/// 仅在键+mtime 匹配的行已存在（解析路径先行建立）时写入；行不存在则跳过，
+/// 等解析路径建行后下轮补写——名单路径不得用占位战斗字段建行，否则会污染
+/// 击杀判定缓存。
+fn set_jcl_cache_roster(
+    conn: &Connection,
+    file_path: &str,
+    file_mtime: i64,
+    roster: &JclFileRoster,
+) {
+    let players_json = serde_json::to_string(&roster.players).unwrap_or_else(|_| "[]".to_string());
+    let early_dead_json =
+        serde_json::to_string(&roster.early_dead_owners).unwrap_or_else(|_| "[]".to_string());
+    match conn.execute(
+        "UPDATE jcl_cache SET players = ?3, early_dead = ?4, cached_at = ?5
+         WHERE file_path = ?1 AND file_mtime = ?2",
+        params![
+            file_path,
+            file_mtime,
+            players_json,
+            early_dead_json,
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+        ],
+    ) {
+        Ok(0) => {
+            log::debug!("[DropScanner] JCL 名单缓存写入跳过（缓存行不存在或 mtime 已变）: {}", file_path);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            log::warn!("[DropScanner] JCL 名单缓存写入失败: {}", e);
+        }
+    }
+}
+
+/// JCL 缓存清理标记键（app_config 表）：值为「解析版本|赛季起点秒」，
+/// 任一变化时执行一次清理并写回。实时扫描 30 秒一轮，标记未变化时只做
+/// 一次单行 SELECT，避免反复全表 DELETE。
+const JCL_CACHE_CLEANUP_MARKER_KEY: &str = "jcl_cache_cleanup_marker";
+
+/// 清理 JCL 解析缓存（名单缓存已并入 jcl_cache 表，用户裁决的两条规则）：
+/// 1. **版本变更清理**——bump 解析缓存版本号后，旧前缀的键永远无法命中，
+///    按前缀删除避免表无限膨胀；
+/// 2. **赛季时间清理**——当前生效赛季开始之前的缓存条目全部删除（旧赛季的
+///    战斗不会再出现在扫描窗口内，缓存没有复用价值）。赛季起点取 seasons 表
+///    中覆盖当前时间的赛季 start_date（秒），×1000 与 file_mtime（毫秒）比较；
+///    未配置生效赛季时跳过赛季清理（防止误清），版本清理照常执行。
+///
+/// 任何一步失败只 warn 不阻断扫描（缓存清理是非关键路径）。
+fn cleanup_stale_jcl_caches(conn: &Connection) {
+    let now_sec = chrono::Utc::now().timestamp();
+    // 当前生效赛季起点（秒）；无配置或查询失败（如测试内存库无 seasons 表）→ None
+    let season_start_sec: Option<i64> = conn
+        .query_row(
+            "SELECT start_date FROM seasons WHERE start_date <= ?1 AND (end_date IS NULL OR end_date = 0 OR end_date > ?2) ORDER BY sort_order DESC LIMIT 1",
+            params![now_sec, now_sec],
+            |row| row.get(0),
+        )
+        .ok();
+    let marker = format!(
+        "{}|{}",
+        JCL_ANALYSIS_CACHE_VERSION,
+        season_start_sec.unwrap_or(-1)
+    );
+    let stored_marker: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_config WHERE key = ?1",
+            params![JCL_CACHE_CLEANUP_MARKER_KEY],
+            |row| row.get(0),
+        )
+        .ok();
+    if stored_marker.as_deref() == Some(marker.as_str()) {
+        return;
+    }
+
+    // 1) 版本变更清理：旧版本前缀的条目已不可命中，删除腾出空间
+    let version_deleted = conn
+        .execute(
+            "DELETE FROM jcl_cache WHERE file_path NOT LIKE ?1",
+            params![format!("{}%", JCL_ANALYSIS_CACHE_VERSION)],
+        )
+        .unwrap_or(0);
+
+    // 2) 赛季时间清理：当前赛季开始之前的缓存条目全部删除
+    let mut season_deleted = 0usize;
+    if let Some(start_sec) = season_start_sec {
+        let start_ms = start_sec.saturating_mul(1000);
+        season_deleted += conn
+            .execute(
+                "DELETE FROM jcl_cache WHERE file_mtime > 0 AND file_mtime < ?1",
+                params![start_ms],
+            )
+            .unwrap_or(0);
+    }
+
+    // 写回清理标记（失败不影响本轮已执行的清理，下轮重试）
+    if let Err(e) = conn.execute(
+        "INSERT INTO app_config (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![
+            JCL_CACHE_CLEANUP_MARKER_KEY,
+            marker,
+            chrono::Local::now().to_rfc3339()
+        ],
+    ) {
+        log::warn!("[DropScanner] JCL 缓存清理标记写入失败: {}", e);
+    }
+    log::info!(
+        "[DropScanner] JCL 缓存清理: 旧版本 {} 行, 赛季前条目 {} 行（赛季起点 {:?}）",
+        version_deleted,
+        season_deleted,
+        season_start_sec
+    );
 }
 
 /// 获取文件的修改时间（Unix 毫秒）
@@ -3420,6 +3627,13 @@ fn parse_money_from_msg(msg: &str) -> Option<(i64, i64, i64)> {
 const COMPLETION_REWARD_BEFORE_SECS: i64 = 45;
 const COMPLETION_REWARD_AFTER_SECS: i64 = 60;
 
+/// 工资入账窗口：只认结算锚点（底薪播报 / 拍卖活动结束）之后 10 分钟内的整金入账。
+///
+/// 拍卖途中卖家卖装备的入账在锚点之前，副本结束后交易、邮件收入通常在锚点很久
+/// 之后，两者都会混进「你获得」；10 分钟按实测拍团结算节奏设定，慢结算的团留了
+/// 余量，并且窗口为空时会回退到原候选集，不会因此漏记。
+const WAGE_INCOME_WINDOW_SECS: i64 = 10 * 60;
+
 /// 「秘境宝藏碎片」物品：每个首领被击杀后，参战成员都会收到
 /// `你获得：[秘境宝藏碎片·<副本名>]`。
 ///
@@ -3735,10 +3949,14 @@ fn extract_drops_from_chatlog(
                OR ((type = 'MSG_ROOM' OR type = 'MSG_WHISPER') AND ( \
                  (text LIKE '%花费[%' AND text LIKE '%购买了%') \
                  OR text LIKE '%记录给了%' \
+                 OR text LIKE '%追加了[%' \
+                 OR text LIKE '%]叫价[%' \
                )) \
                OR (type IN ('MSG_ROOM', 'MSG_WHISPER', 'MSG_TEAM') AND ( \
                  text LIKE '%每人底薪%' \
                  OR text LIKE '%本次分配确认%' \
+                 OR text LIKE '%【团队倒计时】%' \
+                 OR text LIKE '%开始拍卖%' \
                )) \
              )",
         )
@@ -3832,10 +4050,14 @@ fn preload_chatlog_records(
                OR ((type = 'MSG_ROOM' OR type = 'MSG_WHISPER') AND ( \
                  (text LIKE '%花费[%' AND text LIKE '%购买了%') \
                  OR text LIKE '%记录给了%' \
+                 OR text LIKE '%追加了[%' \
+                 OR text LIKE '%]叫价[%' \
                )) \
                OR (type IN ('MSG_ROOM', 'MSG_WHISPER', 'MSG_TEAM') AND ( \
                  text LIKE '%每人底薪%' \
                  OR text LIKE '%本次分配确认%' \
+                 OR text LIKE '%【团队倒计时】%' \
+                 OR text LIKE '%开始拍卖%' \
                )) \
              )",
         ) {
@@ -4158,10 +4380,12 @@ fn collect_income_candidates(
 }
 
 /// 底薪收入判定结果。
-/// `salary_fallback_candidate` 仅在「有底薪公告但没有任何 ≥ 底薪的整金入账」时非空：
-/// 此时收入回退填入公告底薪值（推算值），并生成一条以 `salary-announce-` 为前缀的
-/// 伪候选注入确认弹窗，强制用户核对后再入账——公告底薪是四舍五入值，实际到账可能
-/// 更少（如分成邮件），静默填入会让用户把推算值当真实值确认。
+/// `salary_fallback_candidate` 在两种推算场景下非空：
+/// - 有底薪公告但没有任何 ≥ 底薪的整金入账：收入回退填入公告底薪值；
+/// - 无底薪公告且战后没有任何整金入账（工资以带零头方式到账或聊天记录缺失）：
+///   收入预填按拍卖成交汇总估算的平均工资。
+/// 两种场景都以伪候选（`salary-announce-` / `salary-estimate-` 前缀）注入确认弹窗，
+/// 强制用户核对后再入账——推算值不能静默当成真实到账。
 #[derive(Debug, PartialEq)]
 struct IncomeResolution {
     total_gold: i64,
@@ -4307,11 +4531,112 @@ fn resolve_income_amount(
     }
 }
 
-/// 在预加载的 chatlog 记录中查找时间窗口内最后一条「每人底薪」播报的时间（秒）。
+/// 拍卖主持人（团长）识别结果。
+struct AuctionLeader {
+    name: String,
+    /// 1 = 团队倒计时发起人，2 = 开始拍卖喊话人，3 = 分配喊话人（越靠越可信）
+    #[allow(dead_code)]
+    weight: u8,
+}
+
+/// 从窗口内的团队/房间消息识别本场拍卖主持人。
 ///
-/// 与 `extract_drops_from_records` 的底薪提取口径一致（取窗口内最后一条已核验播报），
-/// 供底薪回退伪候选使用——伪候选金额即该播报的底薪值，时间即播报时间。
-fn last_salary_announce_sec(
+/// 三类消息的可信度递增：发「【团队倒计时】」的人可能只负责开怪；喊「[物品]开始拍卖」
+/// 的人通常是团长；真正执行分配、并在结算后发放工资的一般正是分配喊话的人。
+/// 因此优先取分配喊话者，其次是开始拍卖喊话者，最后才是倒计时发起人。
+/// 取最高可信度一类中出现次数最多的发送者，次数相同取最后发言的人。
+fn detect_auction_leader(
+    records: &[ChatlogRecord],
+    start_time_ms: i64,
+    end_time_ms: i64,
+) -> Option<AuctionLeader> {
+    let start_sec = start_time_ms / 1000;
+    let end_sec = end_time_ms / 1000;
+    let start_idx = records.partition_point(|r| r.time_sec < start_sec);
+    let end_idx = records.partition_point(|r| r.time_sec <= end_sec);
+    // 名字 → (最高权重, 该权重下的次数, 最后出现时间)
+    let mut stats: HashMap<String, (u8, u32, i64)> = HashMap::new();
+    for record in &records[start_idx..end_idx] {
+        if !record.identity_verified || !is_salary_channel(&record.msg_type) {
+            continue;
+        }
+        let weight = if record.text.contains("记录给了") {
+            3
+        } else if record.text.contains("开始拍卖") {
+            2
+        } else if record.text.contains("【团队倒计时】") {
+            1
+        } else {
+            continue;
+        };
+        let Some(speaker) = chat_speaker(&record.text) else {
+            continue;
+        };
+        let entry = stats.entry(speaker.to_string()).or_insert((0, 0, 0));
+        if weight > entry.0 {
+            *entry = (weight, 1, record.time_sec);
+        } else if weight == entry.0 {
+            entry.1 += 1;
+            entry.2 = record.time_sec;
+        }
+    }
+    stats
+        .into_iter()
+        .max_by_key(|(_, (weight, count, last))| (*weight, *count, *last))
+        .map(|(name, (weight, _, _))| AuctionLeader { name, weight })
+}
+
+/// 窗口内最后一条底薪播报（`每人底薪：XXX金`）。
+struct SalaryAnnouncement {
+    salary: i64,
+    time_sec: i64,
+}
+
+/// 查找窗口内最后一条底薪播报。
+///
+/// 识别到拍卖主持人时只采信主持人本人的播报：团队里他人复述、吐槽工资数额都很常见，
+/// 误采信会直接把错误的底薪当成收入。发言人解析失败（插件转发等）时不加限制，
+/// 避免因为拿不到前缀而漏掉真实公告。
+fn find_salary_announcement(
+    records: &[ChatlogRecord],
+    start_time_ms: i64,
+    end_time_ms: i64,
+    leader: Option<&str>,
+) -> Option<SalaryAnnouncement> {
+    let start_sec = start_time_ms / 1000;
+    let end_sec = end_time_ms / 1000;
+    let start_idx = records.partition_point(|r| r.time_sec < start_sec);
+    let end_idx = records.partition_point(|r| r.time_sec <= end_sec);
+    records[start_idx..end_idx]
+        .iter()
+        .rev()
+        .find_map(|record| {
+            if !record.identity_verified || !is_salary_channel(&record.msg_type) {
+                return None;
+            }
+            let captures = SALARY_RE.captures(&record.text)?;
+            if let (Some(leader), Some(speaker)) = (leader, chat_speaker(&record.text)) {
+                if speaker != leader {
+                    return None;
+                }
+            }
+            Some(SalaryAnnouncement {
+                salary: captures.get(1)?.as_str().parse::<i64>().ok()?,
+                time_sec: record.time_sec,
+            })
+        })
+}
+
+/// 窗口内最后一条拍卖活动（物品分配 / 购买 / 分配播报）的时间（秒）。
+///
+/// 拍团里的「你获得：XXX」既有结算工资，也有玩家把个人掉落卖给团队后收到的转账：
+/// 后者发生在拍卖进行中，时间早于发工资。只看「最后一场 JCL 之后」无法区分两者，
+/// 需要以最后一条拍卖活动为界，把拍卖期间的卖家入账排除出工资候选。
+///
+/// 回归来源：2026-12-13 唐宝宝 25人英雄洛阳之战，02:29 卖装备入账 5 万金、
+/// 02:34 发工资 7656 金，两笔都在最后 JCL 之后，旧逻辑判成「两笔战后收入」
+/// 要求人工核对，且实时扫描时 5 万金一度被当成唯一候选自动入账。
+fn last_auction_activity_sec(
     records: &[ChatlogRecord],
     start_time_ms: i64,
     end_time_ms: i64,
@@ -4325,8 +4650,10 @@ fn last_salary_announce_sec(
         .rev()
         .find(|record| {
             record.identity_verified
-                && is_salary_channel(&record.msg_type)
-                && SALARY_RE.is_match(&record.text)
+                && ((record.msg_type == "MSG_ITEM" && ITEM_RE.is_match(&record.text))
+                    || (matches!(record.msg_type.as_str(), "MSG_ROOM" | "MSG_WHISPER")
+                        && (EXPENSE_MSG_RE.is_match(&record.text)
+                            || record.text.contains("记录给了"))))
         })
         .map(|record| record.time_sec)
 }
@@ -4415,56 +4742,208 @@ fn subsidized_income_per_member(
     }
 }
 
-/// 从 JCL 文件中提取参战玩家名集合（type=4 玩家信息事件）。
+/// JCL 参战名单与收入估算分母所需信息。
+pub(super) struct JclRoster {
+    /// 跨文件去重玩家集合：拍卖购买/分配的角色白名单。换人成员也要计入，
+    /// 「老板」可能购买拍品，不能因扣除分母而移出白名单。
+    pub players: std::collections::HashSet<String>,
+    /// 单份 JCL（一场 BOSS 战）的去重参战人数最大值。
+    ///
+    /// 一份 JCL 对应一场 BOSS 战，同一场战斗里同队人数不可能超过副本人数
+    /// 上限（10 人本 ≤10、25 人本 ≤25），因此该值天然封顶，可直接用作收入
+    /// 估算的分母——跨文件去重反而会因中途换人混入离场成员而超编。
+    pub max_single_file_players: usize,
+    /// 确认的「老板」玩家：同一玩家在 ≥2 份 JCL 中出现「开局前已死或开场
+    /// 10 秒内死亡」（type=5 玩家状态行 HP=0）。单一 JCL 命中不成立；估算
+    /// 分母须扣除这些人。
+    pub confirmed_owners: std::collections::HashSet<String>,
+}
+
+/// 从击杀 JCL 文件中提取参战玩家信息（type=4 玩家信息、type=5 玩家状态事件）。
 ///
-/// JCL 每行按 TAB 分列，`event_type=4` 为玩家信息：`{玩家ID,"名字·服务器",...}`。
-/// 玩家名含"·服务器"后缀，与聊天频道消息里的名字格式一致；归一化空格后返回。
-/// 解析失败或文件不可读的条目静默跳过，返回空集合表示无法估算。
-fn extract_jcl_player_names(jcl_paths: &[PathBuf]) -> std::collections::HashSet<String> {
+/// **调用前提：`jcl_paths` 必须只包含击杀 JCL**（`build_raid_instance` 收集的
+/// `success_jcls`，即 `is_kill=true` 的文件；拉托、团灭等未击杀战斗不在此列）。
+/// 老板判定只允许在击杀 JCL 上进行：非击杀战斗里「开场即死」可能是团灭重开
+/// 时上一场没爬起来的真减员（如 2026-11-04 洛阳之战，大半团员以 HP=0 进战），
+/// 证据不可信。若未来新增调用点传入非击杀文件，老板判定会引入误扣。
+///
+/// JCL 每行按 TAB 分列：
+/// - `event_type=4` 玩家信息：`{玩家ID,"名字·服务器",...}`。玩家名含"·服务器"
+///   后缀，与聊天频道消息里的名字格式一致；归一化空格后返回。
+/// - `event_type=5` 玩家状态：`{玩家ID, bFight, 当前HP, 最大HP, ...}`，在进场、
+///   死亡、复活、脱战时触发。`当前HP=0`（且最大HP为真实值）即死亡观测；
+///   `{255, ..., 1073741823, 0}` 是未加载哨兵，不算死亡。
+///
+/// 解析失败或文件不可读的条目静默跳过，`players` 为空表示无法估算。
+/// 单份 JCL 的名单解析（参战玩家 type=4、玩家状态 type=5）。
+/// 文件不可读时返回 None（聚合时跳过）。
+fn analyze_jcl_file_roster(path: &Path) -> Option<JclFileRoster> {
     use std::io::BufRead;
     let gbk = encoding_rs::GBK;
-    let mut players = std::collections::HashSet::new();
-    for path in jcl_paths {
-        let Ok(file) = std::fs::File::open(path) else {
-            continue;
-        };
-        let reader = std::io::BufReader::new(file);
-        for line in reader.split(b'\n') {
-            let Ok(line_bytes) = line else { continue };
-            // 按最少 TAB 分列，第 5 列为 event_type、第 6 列为 LUA_DATA
-            let mut fields_of_line: Vec<&[u8]> = Vec::with_capacity(6);
-            let mut start = 0;
-            for (i, &b) in line_bytes.iter().enumerate() {
-                if b == b'\t' {
-                    fields_of_line.push(&line_bytes[start..i]);
-                    start = i + 1;
-                    if fields_of_line.len() >= 5 {
-                        break;
-                    }
-                }
-            }
-            if fields_of_line.len() >= 5 {
-                fields_of_line.push(&line_bytes[start..]);
-            }
-            if fields_of_line.len() < 6 || fields_of_line[4] != b"4" {
-                continue;
-            }
-            let lua = gbk.decode(fields_of_line[5]).0;
-            let inner = lua
-                .trim()
-                .strip_prefix('{')
-                .and_then(|s| s.strip_suffix('}'))
-                .unwrap_or(lua.trim());
-            // {玩家ID,"名字·服务器",...}：第 2 个逗号分隔字段为玩家名
-            if let Some(name_field) = inner.split(',').nth(1) {
-                let name = normalize_role_name(name_field.trim().trim_matches('"'));
-                if !name.is_empty() {
-                    players.insert(name);
+    /// 未加载哨兵的最大 HP 值（0x3FFFFFFF），此时 HP 无意义
+    const HP_SENTINEL_MAX: i64 = 1_073_741_823;
+    /// 开场判定窗口（秒）：开局前已死或开场 10 秒内死亡视为老板特征
+    const EARLY_DEATH_WINDOW_SECS: i64 = 10;
+
+    let file = std::fs::File::open(path).ok()?;
+    let reader = std::io::BufReader::new(file);
+    let mut file_players = std::collections::HashSet::new();
+    let mut dwid_to_name: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut file_start_sec: Option<i64> = None;
+    let mut early_dead_in_file = std::collections::HashSet::new();
+    let mut file_hp_zero_players = std::collections::HashSet::new();
+    for line in reader.split(b'\n') {
+        let Ok(line_bytes) = line else { continue };
+        // 按最少 TAB 分列，第 5 列为 event_type、第 6 列为 LUA_DATA
+        let mut fields_of_line: Vec<&[u8]> = Vec::with_capacity(6);
+        let mut start = 0;
+        for (i, &b) in line_bytes.iter().enumerate() {
+            if b == b'\t' {
+                fields_of_line.push(&line_bytes[start..i]);
+                start = i + 1;
+                if fields_of_line.len() >= 5 {
+                    break;
                 }
             }
         }
+        if fields_of_line.len() >= 5 {
+            fields_of_line.push(&line_bytes[start..]);
+        }
+        if fields_of_line.len() < 6 {
+            continue;
+        }
+        let event_type = String::from_utf8_lossy(fields_of_line[4]).to_string();
+        let ts_sec: i64 = String::from_utf8_lossy(fields_of_line[2])
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        if file_start_sec.is_none() && ts_sec > 0 {
+            file_start_sec = Some(ts_sec);
+        }
+        let lua = gbk.decode(fields_of_line[5]).0;
+        let inner = lua
+            .trim()
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .unwrap_or(lua.trim());
+        let lua_fields: Vec<&str> = inner.split(',').collect();
+        match event_type.as_str() {
+            // 玩家信息 {玩家ID,"名字·服务器",...}：第 2 个字段为玩家名
+            "4" => {
+                if let Some(name_field) = lua_fields.get(1) {
+                    let name = normalize_role_name(name_field.trim().trim_matches('"'));
+                    if !name.is_empty() {
+                        dwid_to_name.insert(lua_fields[0].trim().to_string(), name.clone());
+                        file_players.insert(name);
+                    }
+                }
+            }
+            // 玩家状态 {玩家ID, bFight, 当前HP, 最大HP, ...}
+            "5" => {
+                if lua_fields.len() < 4 {
+                    continue;
+                }
+                let max_hp: i64 = lua_fields[3].trim().parse().unwrap_or(0);
+                if max_hp <= 0 || max_hp == HP_SENTINEL_MAX {
+                    // 未加载哨兵或非法值，不作为死亡证据
+                    continue;
+                }
+                let hp: i64 = lua_fields[2].trim().parse().unwrap_or(-1);
+                if hp != 0 {
+                    continue;
+                }
+                if let Some(name) = dwid_to_name.get(lua_fields[0].trim()) {
+                    // 开局前已死（首条观测即 HP=0）或开场 10 秒内死亡
+                    let start = file_start_sec.unwrap_or(ts_sec);
+                    if ts_sec - start <= EARLY_DEATH_WINDOW_SECS {
+                        early_dead_in_file.insert(name.clone());
+                    }
+                    file_hp_zero_players.insert(name.clone());
+                }
+            }
+            _ => {}
+        }
     }
-    players
+    // 团灭护栏：HP=0 人数超过在场人数一半的战斗是团灭重开（上一场灭团
+    // 还没爬起来就再次进战，大半团员以 HP=0 进战），不是老板躺尸场景，
+    // 该文件的早期死亡不作为老板证据。
+    let is_mass_casualty =
+        !file_players.is_empty() && file_hp_zero_players.len() * 2 > file_players.len();
+    let early_dead_owners = if is_mass_casualty {
+        Vec::new()
+    } else {
+        early_dead_in_file.into_iter().collect()
+    };
+    Some(JclFileRoster {
+        players: file_players.into_iter().collect(),
+        early_dead_owners,
+    })
+}
+
+/// 聚合各文件的名单：玩家并集、单文件最大去重人数、跨 ≥2 份文件的老板确认。
+fn aggregate_jcl_rosters(files: impl IntoIterator<Item = Option<JclFileRoster>>) -> JclRoster {
+    /// 老板确认所需的最少 JCL 文件数（单一文件不成立）
+    const OWNER_MIN_FILES: usize = 2;
+
+    let mut roster = JclRoster {
+        players: std::collections::HashSet::new(),
+        max_single_file_players: 0,
+        confirmed_owners: std::collections::HashSet::new(),
+    };
+    // 玩家名 → 出现早期死亡的 JCL 文件数
+    let mut early_dead_file_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for file in files.into_iter().flatten() {
+        roster.max_single_file_players = roster.max_single_file_players.max(file.players.len());
+        roster.players.extend(file.players);
+        for name in file.early_dead_owners {
+            *early_dead_file_counts.entry(name).or_insert(0) += 1;
+        }
+    }
+    roster.confirmed_owners = early_dead_file_counts
+        .into_iter()
+        .filter(|(_, count)| *count >= OWNER_MIN_FILES)
+        .map(|(name, _)| name)
+        .collect();
+    roster
+}
+
+fn extract_jcl_player_names(jcl_paths: &[PathBuf]) -> JclRoster {
+    aggregate_jcl_rosters(jcl_paths.iter().map(|p| analyze_jcl_file_roster(p)))
+}
+
+/// `extract_jcl_player_names` 的持久缓存版本：逐文件先查 SQLite（按版本化
+/// path + mtime 键），未命中才解析并写回；文件未变更的稳态下完全不读 JCL。
+/// 同样只应传入击杀 JCL（见上函数的调用前提说明）。
+fn extract_jcl_player_names_cached(conn: &Connection, jcl_paths: &[PathBuf]) -> JclRoster {
+    aggregate_jcl_rosters(jcl_paths.iter().map(|path| {
+        let file_mtime = get_file_mtime(path);
+        // 名单缓存与解析缓存同表同键（jcl_cache，版本化 path + mtime）：
+        // 行存在且名单列已写入 → 命中；名单列 NULL 或行不存在 → 回源解析。
+        let cache_key = jcl_cache_key(path);
+        if file_mtime > 0 {
+            match get_jcl_cache_roster(conn, &cache_key, file_mtime) {
+                Some(Some(cached)) => return Some(cached),
+                Some(None) => {
+                    // 行已存在（解析路径建立）但名单未解析，只补名单
+                    if let Some(roster) = analyze_jcl_file_roster(path) {
+                        set_jcl_cache_roster(conn, &cache_key, file_mtime, &roster);
+                        return Some(roster);
+                    }
+                    return None;
+                }
+                None => {}
+            }
+        }
+        let parsed = analyze_jcl_file_roster(path);
+        if file_mtime > 0 {
+            if let Some(roster) = &parsed {
+                set_jcl_cache_roster(conn, &cache_key, file_mtime, roster);
+            }
+        }
+        parsed
+    }))
 }
 
 /// 全场拍卖购买总额估算结果。
@@ -4476,22 +4955,61 @@ struct SalaryEstimate {
     last_purchase_sec: Option<i64>,
 }
 
-/// 用全场拍卖购买记录估算副本总收入。
+/// 估算分母（分配人数）：优先用 JCL 参战成员去重数——它是真实到场人数，
+/// 与拍团结算的「分配人数」语义一致，且不依赖 JCL 文件名是否带
+/// 「10人/25人」模式前缀（现代 JCL 文件名如 `武狱黑牢(636)` 是裸名，
+/// 旧逻辑据此推断人数会得到 0，导致整条估算链静默断掉）。
+/// JCL 解析失败时退回按副本名推断的固定人数；两者都不可用返回 0。
+/// 估算分母（参战人数）。取单份 JCL（一场 BOSS 战）的去重参战人数最大值：
+/// 同一场战斗里同队人数不可能超过副本人数上限（10 人本 ≤10、25 人本 ≤25），
+/// 天然满足封顶要求，也无需按副本配置消歧；全部 JCL 解析失败时退回副本名
+/// 推断，两者都不可用返回 0（估算链跳过）。
+///
+/// `confirmed_owners` 是确认的「老板」人数（同一玩家在 ≥2 份 JCL 中出现
+/// 「开局前已死或开场 10 秒内死亡」）：老板躺在门口全程不参战，不参与工资
+/// 分配，需从分母中扣除；扣除后为 0 说明名单异常，估算链跳过。
+fn estimate_member_count(
+    max_single_file_players: usize,
+    confirmed_owners: usize,
+    raid_display_name: &str,
+) -> i64 {
+    let base = if max_single_file_players > 0 {
+        max_single_file_players as i64
+    } else if raid_display_name.contains("10人") {
+        10
+    } else if raid_display_name.contains("25人") {
+        25
+    } else {
+        0
+    };
+    (base - confirmed_owners as i64).max(0)
+}
+
+/// 用全场拍卖购买记录与拍团追加资金估算副本总收入。
 ///
 /// 规则（与实际拍团结算一致）：
 /// - 汇总时间窗内 MSG_ROOM 的 `[买家]花费[金额]购买了[物品]` 消息；
 /// - 买家必须是 JCL 中出现的参战角色（防混入其他副本的购买消息）；
 /// - 物品必须有对应的团长分配记录 `[分配者]将[物品]以[金额]记录给了[接收者]`，
 ///   且分配者与接收者都必须是 JCL 参战角色（确保是本场掉落的实际成交）；
-/// - 金额支持金砖格式（如"27金砖600金"=270600金）。
+/// - 另汇总拍团追加资金 `[X]于 <副本> 向团队里追加了[金额]`（系统播报，
+///   金额直接进团池）：追加者可能是场外老板，不要求在 JCL 参战名单内，
+///   仅以 identity_verified 与时间窗约束；
+/// - 金额支持金砖格式（如"27金砖600金"=270600金）；
+/// - 追加公告的副本名必须与当前实例匹配（见 `append_raid_matches`）：
+///   相邻实例的聊天窗口可能重叠（前一副本 chatlog_end = 最后 JCL + 2h，
+///   可能盖住下一副本进本前的追加播报），名称校验防止串场。
 ///
-/// 返回总购买金额（金）与最后一条合格购买的时间。时间窗结束点由调用方传入
-/// （最后一个 JCL 之后的底薪播报时间，无底薪时为 chatlog_end）。
+/// 返回总收入（购买合计 + 追加合计，金）与最后一条合格进账的时间。时间窗
+/// 结束点由调用方传入（最后一个 JCL 之后的底薪播报时间，无底薪时为
+/// chatlog_end）。
 fn estimate_raid_income_from_purchases(
     records: &[ChatlogRecord],
     start_time_ms: i64,
     end_time_ms: i64,
     jcl_players: &std::collections::HashSet<String>,
+    raid_full_name: &str,
+    raid_family_name: &str,
 ) -> (i64, Option<i64>) {
     let start_sec = start_time_ms / 1000;
     let end_sec = end_time_ms / 1000;
@@ -4535,7 +5053,170 @@ fn estimate_raid_income_from_purchases(
         total_income_gold += parse_expense_amount(&caps[2]);
         last_purchase_sec = Some(record.time_sec);
     }
+
+    // 第三遍：累加拍团追加资金。追加者是拍团系统播报的进账方（可能是场外
+    // 老板），不要求在 JCL 参战名单内；与购买汇总共用 identity_verified +
+    // 时间窗约束。追加同样进团池参与工资分配，计入总收入并更新最后进账时间。
+    // 追加公告自带副本名（`于 25人英雄洛阳之战 向团队里追加了[...]`），名称
+    // 与当前实例不一致的不计入——相邻实例的聊天窗口可能重叠（前一副本
+    // chatlog_end = 最后 JCL + 2h，可能盖住下一副本进本前的追加），名称校验
+    // 防止把下一副本的进本前追加算进前一副本。
+    for record in relevant {
+        if record.msg_type != "MSG_ROOM" || !record.identity_verified {
+            continue;
+        }
+        if let Some(caps) = APPEND_GOLD_RE.captures(&record.text) {
+            if !append_raid_matches(&record.text, raid_full_name, raid_family_name) {
+                continue;
+            }
+            total_income_gold += parse_expense_amount(&caps[1]);
+            last_purchase_sec = Some(record.time_sec);
+        }
+    }
     (total_income_gold, last_purchase_sec)
+}
+
+/// chatlog 窗口尾部余量（毫秒）：副本最后一场 JCL 之后无拍卖活动时的兜底窗长。
+/// 底薪与结算播报通常在副本结束后 30-60 分钟内发送，30 分钟覆盖绝大多数场次；
+/// 有叫价/分配活动的场由 `resolve_auction_extended_end_ms` 按实际活动动态延长。
+const CHATLOG_TAIL_WINDOW_MS: i64 = 30 * 60 * 1000;
+/// 叫价延迟窗（毫秒）：末次合格叫价之后出现分配/购买 → 窗口延长到其后 30 分钟。
+const BID_ALLOC_TAIL_WINDOW_MS: i64 = 30 * 60 * 1000;
+/// 叫价延迟硬上限（毫秒）：末次合格叫价之后始终等不到分配/购买时的封顶。
+/// 与实例聚类的 >2h 间隔同口径——中间不存在下一副本的消息，不会串场。
+const BID_ALLOC_HARD_CAP_MS: i64 = 2 * 60 * 60 * 1000;
+
+/// 进本前追加资金回溯窗口（秒）。拍团惯例先拍黑本/赞助再进本，追加公告
+/// 出现在首场战斗（first_gold_time）之前几分钟内；10 分钟足够覆盖，
+/// 窗口过大会把更早时段其他团/其他副本的追加误挂到本副本。
+const PRE_RAID_APPEND_LOOKBACK_SECS: i64 = 10 * 60;
+
+/// 按拍卖叫价动态延长 chatlog 窗口上界。
+///
+/// 基础上界（last_jcl + 30 分钟）只覆盖无拍卖尾场的副本；拍团在副本结束后
+/// 仍会继续拍卖，玄晶/大件叫价可能僵持数分钟甚至更久，叫价之后还有分配与
+/// 底薪结算。规则（用户裁决）：
+/// - 只统计**叫价者是 JCL 参战成员**的叫价播报（BID_RE，MSG_ROOM）——
+///   场外转发、闲聊不触发延迟；
+/// - 末次合格叫价之后已出现物品分配或购买（MSG_ITEM「分配给」、MSG_ROOM
+///   「记录给了」或「花费[..]购买了[..]」）→ 上界 = max(基础, 末次分配/购买 + 30 分钟)；
+/// - 末次合格叫价之后始终没有分配/购买（分配播报缺失或流拍僵持）→
+///   上界顶到 hard_cap，等价于按 30 分钟持续延迟直到分配出现；
+/// - 所有叫价（不限玄晶）都触发延迟。
+///
+/// `hard_cap_ms` 由调用方传入 min(下一份 JCL − 1s, last_jcl + 2h)，无下一份
+/// 时为 last_jcl + 2h。聚类保证相邻实例间隔 > 2h，硬上限不会吞进下一副本消息。
+/// 副本仍在进行中（上界 = now）的实例不调用本函数：now 天然覆盖后续分配。
+///
+/// 调用前提：调用方先用「扫描范围内存在 MSG_ROOM 叫价消息」预判，仅在有叫价
+/// 时才构造 `jcl_players`（extract_jcl_player_names 读 JCL 文件有 IO 开销）。
+/// 返回值单位毫秒，且不小于 base_end_ms、不超过 hard_cap_ms。
+fn resolve_auction_extended_end_ms(
+    records: &[ChatlogRecord],
+    chatlog_start_ms: i64,
+    base_end_ms: i64,
+    hard_cap_ms: i64,
+    jcl_players: &std::collections::HashSet<String>,
+) -> i64 {
+    let start_sec = chatlog_start_ms / 1000;
+    let hard_cap_sec = hard_cap_ms / 1000;
+    let lo = records.partition_point(|r| r.time_sec < start_sec);
+    let hi = records.partition_point(|r| r.time_sec <= hard_cap_sec);
+    let mut last_bid_sec: Option<i64> = None;
+    let mut last_alloc_sec: Option<i64> = None;
+    for r in &records[lo..hi.max(lo)] {
+        if r.msg_type == "MSG_ROOM" {
+            if let Some(caps) = BID_RE.captures(&r.text) {
+                let bidder = caps[1].trim();
+                // 叫价者必须是 JCL 参战成员：先按全名精确匹配，再按叫价人自己的
+                // 服务器后缀对齐（兼容 JCL 裸名 vs 播报全名的写法差异）。
+                let bidder_server = bidder
+                    .split_once('·')
+                    .map(|(_, server)| server)
+                    .unwrap_or("");
+                let is_jcl_member = jcl_players.contains(bidder)
+                    || jcl_players.iter().any(|p| {
+                        strip_matching_server_suffix(p, bidder_server)
+                            == strip_matching_server_suffix(bidder, bidder_server)
+                    });
+                if is_jcl_member && last_bid_sec.map_or(true, |t| r.time_sec >= t) {
+                    last_bid_sec = Some(r.time_sec);
+                }
+            }
+            if EXPENSE_MSG_RE.is_match(&r.text) || r.text.contains("记录给了") {
+                last_alloc_sec = Some(r.time_sec);
+            }
+        } else if r.msg_type == "MSG_ITEM" && r.text.contains("分配给") {
+            last_alloc_sec = Some(r.time_sec);
+        }
+    }
+    let Some(bid_sec) = last_bid_sec else {
+        return base_end_ms;
+    };
+    let extended_sec = match last_alloc_sec.filter(|t| *t >= bid_sec) {
+        Some(alloc_sec) => (alloc_sec + BID_ALLOC_TAIL_WINDOW_MS / 1000)
+            .max(base_end_ms / 1000)
+            .min(hard_cap_sec),
+        // 叫价之后始终没有分配：顶到硬上限持续等待分配出现
+        None => hard_cap_sec,
+    };
+    extended_sec * 1000
+}
+
+/// 判断追加公告里的副本名是否属于当前实例。
+///
+/// 公告副本名由拍团系统生成，带完整人数/难度前缀（`25人英雄洛阳之战`）；
+/// JCL 显示名匹配配置后也是完整名（`{人数}人{难度}{名}`）。匹配规则：
+/// - 公告名与实例全名一方以另一方结尾（含完全相等）→ 匹配；
+/// - 公告名以副本基础名（剥掉人数/难度前缀的 family 名）结尾 → 匹配，
+///   兼容裸名 JCL 被 match_raid_name 匹配到其他难度配置的情况；
+/// - 公告文本里没有副本名（格式异常）→ 放行，不因解析失败漏掉真实进账。
+fn append_raid_matches(text: &str, raid_full_name: &str, raid_family_name: &str) -> bool {
+    let Some(caps) = APPEND_RAID_RE.captures(text) else {
+        return true;
+    };
+    let append_raid = caps[1].trim();
+    append_raid == raid_full_name
+        || append_raid.ends_with(raid_full_name)
+        || raid_full_name.ends_with(append_raid)
+        || append_raid.ends_with(raid_family_name)
+}
+
+/// 汇总「进本前追加」：追加公告出现在首场 JCL 之前（拍黑本/开团前赞助），
+/// 落在估算窗 [chatlog_start, …] 之外会被漏掉。回溯窗口为
+/// `[lookback_start_sec, chatlog_start)`，公告自带的副本名与当前实例
+/// 匹配（`append_raid_matches`）才计入；追加者不要求在 JCL 参战名单内
+/// （追加往往是场外老板）。
+///
+/// `lookback_start_sec` 由调用方传入 `max(chatlog_start - 10分钟, 前一实例
+/// last_jcl + 2h)`：下界不早于前一实例的估算窗上界，避免同一条追加同时
+/// 落进前一副本的窗内汇总与本副本的进本前回溯而被重复计入。
+fn estimate_pre_raid_appends(
+    records: &[ChatlogRecord],
+    chatlog_start_ms: i64,
+    lookback_start_sec: i64,
+    raid_full_name: &str,
+    raid_family_name: &str,
+) -> i64 {
+    let end_sec = chatlog_start_ms / 1000;
+    let start_sec = lookback_start_sec.min(end_sec);
+    let start_idx = records.partition_point(|r| r.time_sec < start_sec);
+    let end_idx = records.partition_point(|r| r.time_sec < end_sec);
+    let mut total = 0i64;
+    for record in &records[start_idx..end_idx] {
+        if record.msg_type != "MSG_ROOM" || !record.identity_verified {
+            continue;
+        }
+        if !APPEND_GOLD_RE.is_match(&record.text) {
+            continue;
+        }
+        if append_raid_matches(&record.text, raid_full_name, raid_family_name) {
+            if let Some(caps) = APPEND_GOLD_RE.captures(&record.text) {
+                total += parse_expense_amount(&caps[1]);
+            }
+        }
+    }
+    total
 }
 
 /// 按工资阈值过滤收入候选并完成收入判定。
@@ -4545,8 +5226,9 @@ fn estimate_raid_income_from_purchases(
 /// 零钱拾取）不是工资，直接排除；唯一例外是按补贴公告推算出的实际到手额
 /// （见 `subsidized_income_per_member`），它会小于公告底薪但确实是工资：
 /// - 过滤后恰好剩一条整金候选 → 走单候选自动入账；
-/// - 全部候选被排除（原始候选非空）→ 收入预填估算工资并注入
-///   `salary-estimate-` 伪候选强制核对（推算值不能静默入账）。
+/// - 无底薪且战后没有任何整金候选（工资以带零头方式到账、或聊天记录缺失）→
+///   收入预填拍卖估算工资并注入 `salary-estimate-` 伪候选强制核对
+///   （推算值不能静默入账）。
 ///
 /// 返回 (过滤后候选, 收入判定)。
 fn filter_and_resolve_income(
@@ -4578,21 +5260,14 @@ fn filter_and_resolve_income(
         subsidized_salary,
     );
 
-    let original_post_jcl_count = income_candidates
-        .iter()
-        .filter(|candidate| candidate.time_sec > last_jcl_sec)
-        .count();
     let filtered_post_jcl_count = filtered
         .iter()
         .filter(|candidate| candidate.time_sec > last_jcl_sec)
         .count();
-    if base_salary.is_none()
-        && original_post_jcl_count > 0
-        && filtered_post_jcl_count == 0
-    {
+    if base_salary.is_none() && filtered_post_jcl_count == 0 {
         if let Some(estimate) = salary_estimate {
             log::info!(
-                "[DropScanner] 战后收入候选全部小于估算平均工资 {} 金，收入预填估算值待核对",
+                "[DropScanner] 战后没有整金收入候选，收入预填拍卖估算值 {} 金待核对",
                 estimate.average_gold
             );
             let anchor_sec = estimate.last_purchase_sec.unwrap_or(last_jcl_sec);
@@ -5975,9 +6650,10 @@ fn upsert_raid_drop_record(
         );
     }
 
-    // 构建 notes：特殊掉落名称 + 消费购买的装备
+    // 构建 notes：特殊掉落名称 + 购买记录
     // 特殊掉落：分类为 xuanjing/mount/secret_book/pet/maju/pendant/appearance/title 的物品
-    // 消费购买的装备：purchased_items 中分类为 equipment 的物品
+    // 购买记录：当前角色拍下的全部物品。**与分类解耦**——分类失败（unknown，
+    // 如掉落表数据缺口未收录的秘籍类）也必须记录，不能因分类缺失而漏记购买。
     let special_categories = [
         "xuanjing",
         "mount",
@@ -5989,22 +6665,14 @@ fn upsert_raid_drop_record(
         "title",
     ];
     let mut special_drops: Vec<&str> = Vec::new();
-    let mut purchased_equipment: Vec<&str> = Vec::new();
 
     for (name, category) in &item_categories {
         if special_categories.contains(&category.as_str()) {
             special_drops.push(name.as_str());
         }
     }
-    for name in purchased_items.keys() {
-        if let Some(cat) = item_categories.get(name) {
-            if cat == "equipment" {
-                purchased_equipment.push(name.as_str());
-            }
-        }
-    }
     special_drops.sort();
-    purchased_equipment.sort();
+    let purchase_part = purchases_note(purchased_items);
 
     // 计算散件清单 + 估价 + 散件支出（白名单材料 + 0 金装备，详见 compute_scraps_items）
     let (scraps_items, scraps_value, scraps_expense) =
@@ -6024,8 +6692,8 @@ fn upsert_raid_drop_record(
         if !special_drops.is_empty() {
             parts.push(format!("特殊掉落: {}", special_drops.join("、")));
         }
-        if !purchased_equipment.is_empty() {
-            parts.push(format!("购买装备: {}", purchased_equipment.join("、")));
+        if let Some(purchase_text) = &purchase_part {
+            parts.push(purchase_text.clone());
         }
         if parts.is_empty() {
             // 标题用副本开始时间而非扫描时刻：扫描可能发生在副本结束数小时后，
@@ -6102,6 +6770,26 @@ fn upsert_raid_drop_record(
             merged_boss_names = merge_unique(existing_strings("bossNames"), boss_names);
         }
     }
+
+    // 状态只能收敛、不能回退：记录一旦判定完成（pending），后续轮询不能因为
+    // 新出现的收入候选（补贴、补发工资等）让收入变成「待人工核对」而退回 scanning。
+    // 否则副本已结算、角色仍在线时记录会一直锁在「副本进行中」，直到角色下线
+    // 或 6 小时兜底才恢复（2026-12-13 唐宝宝：02:32 已 pending，02:35 第二笔
+    // 整金入账后回退 scanning，02:38 角色切走才重新 pending）。
+    let record_status = if record_status == "scanning"
+        && existing
+            .as_ref()
+            .map(|(_, status)| status == "pending")
+            .unwrap_or(false)
+    {
+        log::info!(
+            "[DropScanner] 保持已完成状态: 副本 '{}' 本次重算为 scanning，但记录已是 pending，不回退",
+            instance.raid_display_name
+        );
+        "pending"
+    } else {
+        record_status
+    };
 
     let mut record = serde_json::json!({
         "id": record_id,
@@ -6440,6 +7128,9 @@ pub fn scan_raid_drops_with_raids(
                 return Err(e);
             }
         };
+        // JCL 双缓存清理（版本变更 + 赛季前条目）：标记未变化时仅一次单行
+        // SELECT，实时 30 秒轮询下开销可忽略。
+        cleanup_stale_jcl_caches(&conn);
         match get_cached_raids(&conn) {
             Ok(r) => {
                 log::info!(
@@ -7154,7 +7845,12 @@ pub fn scan_raid_drops_with_raids(
     // 7. 处理每个副本实例
     let mut inserted_count = 0;
 
-    for instance in instances.iter_mut() {
+    // 各实例的最后 JCL 时间（进本前追加回溯的下界依赖前一实例的窗口上界，
+    // 先收集避免在 iter_mut 循环里再借 instances）。
+    let instance_last_jcl_times: Vec<i64> =
+        instances.iter().map(|inst| inst.last_jcl_time).collect();
+
+    for (instance_idx, instance) in instances.iter_mut().enumerate() {
         // 匹配 raids.name
         let raid_entry = match match_raid_name(&instance.raid_display_name, &raids) {
             Some(entry) => entry,
@@ -7211,11 +7907,14 @@ pub fn scan_raid_drops_with_raids(
         );
 
         let chatlog_end = if let Some(next_ts) = next_jcl_time {
-            // 有下一个 JCL → 以切换点为窗口上界（右开）。
-            // 这同时保证相邻两个副本实例的 chatlog 窗口不重叠：切换点之后的拍卖/底薪
-            // 只可能属于后一副本，不会被并入当前副本，避免同一份结算被写入两条记录
-            // （表现为两条记录 drops 完全相同、goldIncome 重复计入）。
-            next_ts
+            // 有下一个 JCL → 窗口上界取「副本切换点」与「最后 JCL + 30 分钟」的较小值。
+            // 相邻副本实例的间隔必然 > 2h（聚类按间隔 > 2h 分割），切换点可能远至
+            // 数十小时后；仅用切换点会把间隔期内**其他副本**的追加、拍卖、底薪
+            // 等消息错误并入当前记录（实测：12-08 黑牢之后隔 28h 才打洛阳之战，
+            // 洛阳进本前 4 分钟的 14金砖6000金 追加被并入了黑牢窗口）。兜底窗长
+            // 30 分钟（CHATLOG_TAIL_WINDOW_MS）覆盖无拍卖尾场的副本；有叫价活动
+            // 的场由下方叫价延迟扩窗按实际分配进度延长。
+            next_ts.min(instance.last_jcl_time + CHATLOG_TAIL_WINDOW_MS)
         } else {
             // 没有后续 JCL：根据副本是否仍在进行中选择结束时间
             let now_ms = SystemTime::now()
@@ -7229,9 +7928,71 @@ pub fn scan_raid_drops_with_raids(
                 // 使用当前时间以覆盖实时底薪发送
                 now_ms
             } else {
-                // 副本已结束：使用 last_jcl_time + 2h 作为结束时间
+                // 副本已结束：使用 last_jcl_time + 30 分钟作为结束时间
                 // 避免使用 SystemTime::now() 导致纳入后续家园活动等无关收入
-                instance.last_jcl_time + 2 * 60 * 60 * 1000
+                instance.last_jcl_time + CHATLOG_TAIL_WINDOW_MS
+            }
+        };
+        // 副本是否「进行中」（上界 = now）：now 天然覆盖后续分配，无需扩窗。
+        // roster_cache：叫价扩窗时已读过击杀 JCL，估算分母直接复用，避免二次 IO。
+        let mut roster_cache: Option<JclRoster> = None;
+        let chatlog_end_is_now = next_jcl_time.is_none()
+            && jx3_running
+            && role_online
+            && instance.last_jcl_time > 0
+            && SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0)
+                .saturating_sub(instance.last_jcl_time)
+                <= RAID_STALE_THRESHOLD_MS;
+        // 叫价延迟扩窗：副本结束后拍团仍会继续拍卖（玄晶/大件叫价可能僵持更久），
+        // 叫价之后还有分配与底薪结算。窗口 [chatlog_start, 硬上限) 内存在叫价播报时，
+        // 上界延长到末次分配/购买之后 30 分钟；分配迟迟不出现则顶到硬上限持续等待。
+        // 硬上限 = min(下一份 JCL − 1s, last_jcl + 2h)：聚类保证相邻实例间隔 > 2h，
+        // 不会吞进下一副本的消息。
+        let chatlog_end = if chatlog_end_is_now {
+            chatlog_end
+        } else {
+            let auction_hard_cap_ms = match next_jcl_time {
+                Some(next_ts) => next_ts
+                    .saturating_sub(1000)
+                    .min(instance.last_jcl_time + BID_ALLOC_HARD_CAP_MS),
+                None => instance.last_jcl_time + BID_ALLOC_HARD_CAP_MS,
+            };
+            let lo = preloaded_records.partition_point(|r| r.time_sec < chatlog_start / 1000);
+            let hi = preloaded_records
+                .partition_point(|r| r.time_sec <= auction_hard_cap_ms / 1000);
+            let has_bid = preloaded_records[lo..hi.max(lo)]
+                .iter()
+                .any(|r| r.msg_type == "MSG_ROOM" && BID_RE.is_match(&r.text));
+            if has_bid {
+                let jcl_paths: Vec<PathBuf> = instance
+                    .jcl_files
+                    .iter()
+                    .map(|file_name| combat_logs_dir.join(file_name))
+                    .collect();
+                let roster = extract_jcl_player_names_cached(&conn, &jcl_paths);
+                let extended = resolve_auction_extended_end_ms(
+                    &preloaded_records,
+                    chatlog_start,
+                    chatlog_end,
+                    auction_hard_cap_ms,
+                    &roster.players,
+                );
+                if extended > chatlog_end {
+                    log::info!(
+                        "[DropScanner] 叫价延迟扩窗: 副本 '{}' 窗口上界 {} → {}（存在 JCL 成员叫价，延长至分配/购买后 30 分钟，硬上限 {}）",
+                        instance.raid_display_name,
+                        chatlog_end,
+                        extended,
+                        auction_hard_cap_ms
+                    );
+                }
+                roster_cache = Some(roster);
+                extended
+            } else {
+                chatlog_end
             }
         };
 
@@ -7320,20 +8081,135 @@ pub fn scan_raid_drops_with_raids(
         // 「工资终结点」——后续扫描判定新场次时使用；未经核对的候选不能作为收入命中信号。
         all_income_records.sort_by_key(|(t, _)| *t);
         let last_jcl_sec = instance.last_jcl_time / 1000;
-        let salary_announce_sec = last_salary_announce_sec(
+        // 拍卖主持人识别：底薪公告只采信主持人本人的播报，工资也由其发放。
+        // 识别不到主持人（单人开团、插件转发等）时退回原有的全量播报口径。
+        let auction_leader = detect_auction_leader(&preloaded_records, chatlog_start, chatlog_end);
+        let leader_name = auction_leader.as_ref().map(|leader| leader.name.as_str());
+        let salary_announcement = find_salary_announcement(
             &preloaded_records,
             chatlog_start,
             chatlog_end,
+            leader_name,
         );
-        // 无底薪公告时用全场拍卖购买汇总估算平均工资（作为候选过滤阈值）：
-        // 购买/分配双方都必须是 JCL 中出现的参战角色，时间窗覆盖
-        // [chatlog_start, 最后底薪播报（无则 chatlog_end)]。有底薪公告时
-        // 公告值本身就是 平均工资，直接作为阈值，无需估算。
-        let salary_estimate: Option<SalaryEstimate> = if base_salary.is_none() {
-            let has_post_jcl = income_candidates
+        let salary_announce_sec = salary_announcement.as_ref().map(|a| a.time_sec);
+        let base_salary = match (&salary_announcement, leader_name) {
+            (Some(announcement), _) => {
+                if base_salary != Some(announcement.salary) {
+                    log::info!(
+                        "[DropScanner] 底薪播报核验: 拍卖主持人={:?}, 播报底薪={} 金（原提取 {:?}）",
+                        leader_name,
+                        announcement.salary,
+                        base_salary
+                    );
+                }
+                Some(announcement.salary)
+            }
+            (None, Some(leader)) => {
+                // 有主持人时，他人复述的「每人底薪」不作数；只有窗口内完全没有播报
+                // 记录（消息缺少发送者前缀等）才沿用原提取结果。
+                if find_salary_announcement(&preloaded_records, chatlog_start, chatlog_end, None)
+                    .is_some()
+                {
+                    log::info!(
+                        "[DropScanner] 底薪播报不是拍卖主持人({})所发，忽略该金额",
+                        leader
+                    );
+                    None
+                } else {
+                    base_salary
+                }
+            }
+            (None, None) => base_salary,
+        };
+        // 工资候选边界：
+        // - 有底薪播报：只保留播报之后 10 分钟内到账的整金。底薪发布之前的收入是
+        //   拍卖途中卖家所得或交易入账，太久之后的入账则是副本外的交易/邮件，
+        //   都不是工资；即使窗口内没有候选也不回退，宁可待核对。
+        // - 无底薪播报：以最后一条拍卖活动为界排除拍卖期间入账，同样只取结算后
+        //   10 分钟内的整金；窗口为空时回退原候选集，避免工资先于尾部交易发放时漏记。
+        let income_candidates: Vec<IncomeCandidate> = {
+            let auction_end_sec =
+                last_auction_activity_sec(&preloaded_records, chatlog_start, chatlog_end);
+            let base_anchor_sec = last_jcl_sec.max(auction_end_sec.unwrap_or(last_jcl_sec));
+            let wage_anchor_sec = salary_announce_sec
+                .map(|announce_sec| base_anchor_sec.max(announce_sec))
+                .unwrap_or(base_anchor_sec);
+            let wage_deadline_sec = wage_anchor_sec + WAGE_INCOME_WINDOW_SECS;
+            let filtered: Vec<IncomeCandidate> = income_candidates
                 .iter()
-                .any(|candidate| candidate.time_sec > last_jcl_sec);
-            if !has_post_jcl {
+                .filter(|candidate| {
+                    candidate.time_sec > wage_anchor_sec && candidate.time_sec <= wage_deadline_sec
+                })
+                .cloned()
+                .collect();
+            if filtered.len() < income_candidates.len() {
+                log::info!(
+                    "[DropScanner] 工资候选边界: 锚点={}，截止={}（最后JCL={}, 拍卖结束={:?}, 底薪播报={:?}），排除 {} 笔，剩余 {} 笔",
+                    wage_anchor_sec,
+                    wage_deadline_sec,
+                    last_jcl_sec,
+                    auction_end_sec,
+                    salary_announce_sec,
+                    income_candidates.len() - filtered.len(),
+                    filtered.len()
+                );
+            }
+            if filtered.is_empty() && salary_announce_sec.is_none() {
+                income_candidates
+            } else {
+                filtered
+            }
+        };
+        // 无底薪公告时用全场拍卖购买汇总估算平均工资（作为候选过滤阈值，也用于
+        // 战后没有整金候选时预填待核对收入）：购买/分配双方都必须是 JCL 中出现的
+        // 参战角色，时间窗覆盖 [chatlog_start, 最后底薪播报（无则 chatlog_end)]。
+        // 有底薪公告时公告值本身就是 平均工资，直接作为阈值，无需估算。
+        // 分母取单份 JCL（一场 BOSS 战）的去重参战人数最大值：同一战斗里
+        // 同队人数不可能超过副本人数上限（10 人本 ≤10、25 人本 ≤25），天然
+        // 满足封顶要求。不能跨文件去重——中途换人会混入离场成员，让分母
+        // 超过副本人数；也不能只依赖副本名，否则裸名 JCL（如 `武狱黑牢(636)`）
+        // 会因人数取 0 而让估算链整体失效。
+        // 开局前已死或开场 10 秒内死亡、且在 ≥2 份 JCL 中都出现的玩家是
+        // 「老板」（全程躺门口不参战不分工资），从分母中扣除；老板仍保留在
+        // 购买白名单里，因为老板会花钱拍装备。
+        //
+        // 触发条件用「窗口内存在拍卖成交或拍团追加消息」而不是「存在战后整金候选」：
+        // 工资可能以带银/铜的零头方式到账，或在聊天记录里缺失，只看整金候选会
+        // 让估算链完全跳过，导致这类场次收入恒为 0。
+        let salary_estimate: Option<SalaryEstimate> = if base_salary.is_none() {
+            let estimate_window_end_ms = salary_announce_sec
+                .map(|sec| sec * 1000)
+                .unwrap_or(chatlog_end);
+            // 进本前追加（拍黑本/开团前赞助，公告在首场 JCL 之前）：回溯窗口
+            // 下界不早于前一实例的估算窗上界（last_jcl + 2h），防止同一条追加
+            // 在前一副本的窗内汇总与本副本的回溯中被重复计入。
+            let pre_raid_lookback_start_sec = if instance_idx > 0 {
+                let prev_last_jcl_sec = instance_last_jcl_times[instance_idx - 1] / 1000;
+                (chatlog_start / 1000 - PRE_RAID_APPEND_LOOKBACK_SECS)
+                    .max(prev_last_jcl_sec + 2 * 3600)
+            } else {
+                chatlog_start / 1000 - PRE_RAID_APPEND_LOOKBACK_SECS
+            };
+            let pre_raid_append_gold = estimate_pre_raid_appends(
+                &preloaded_records,
+                chatlog_start,
+                pre_raid_lookback_start_sec,
+                &instance.raid_display_name,
+                raid_name,
+            );
+            // 二分定位估算窗 [chatlog_start, estimate_window_end_ms]，避免全量
+            // 遍历预加载记录（全账号范围，一次遍历对每实例都是 O(N) 正则）。
+            let est_lo = preloaded_records.partition_point(|r| r.time_sec < chatlog_start / 1000);
+            let est_hi = preloaded_records
+                .partition_point(|r| r.time_sec <= estimate_window_end_ms / 1000);
+            let has_purchase_record = pre_raid_append_gold > 0
+                || preloaded_records[est_lo..est_hi.max(est_lo)].iter().any(|record| {
+                    record.identity_verified
+                        && record.msg_type == "MSG_ROOM"
+                        && (EXPENSE_MSG_RE.is_match(&record.text)
+                            || APPEND_GOLD_RE.is_match(&record.text))
+                });
+            if !has_purchase_record {
                 None
             } else {
                 let jcl_paths: Vec<PathBuf> = instance
@@ -7341,32 +8217,48 @@ pub fn scan_raid_drops_with_raids(
                     .iter()
                     .map(|file_name| combat_logs_dir.join(file_name))
                     .collect();
-                let jcl_players = extract_jcl_player_names(&jcl_paths);
-                if jcl_players.is_empty() {
-                    None
-                } else {
-                    let estimate_window_end_ms = salary_announce_sec
-                        .map(|sec| sec * 1000)
-                        .unwrap_or(chatlog_end);
-                    let (total_income_gold, last_purchase_sec) =
+                let roster = match roster_cache.take() {
+                    Some(cached) => cached,
+                    None => extract_jcl_player_names_cached(&conn, &jcl_paths),
+                };
+                let member_count = estimate_member_count(
+                    roster.max_single_file_players,
+                    roster.confirmed_owners.len(),
+                    &instance.raid_display_name,
+                );
+                if !roster.confirmed_owners.is_empty() && member_count > 0 {
+                    let mut owners: Vec<&String> = roster.confirmed_owners.iter().collect();
+                    owners.sort();
+                    log::info!(
+                        "[DropScanner] 估算分母扣除老板 {} 人: {:?}（≥2 份 JCL 开局前已死或开场 10 秒内死亡）",
+                        owners.len(),
+                        owners
+                    );
+                }
+                if member_count > 0 {
+                    let (mut total_income_gold, last_purchase_sec) =
                         estimate_raid_income_from_purchases(
                             &preloaded_records,
                             chatlog_start,
                             estimate_window_end_ms,
-                            &jcl_players,
+                            &roster.players,
+                            &instance.raid_display_name,
+                            raid_name,
                         );
-                    let member_count = if instance.raid_display_name.contains("10人") {
-                        10
-                    } else if instance.raid_display_name.contains("25人") {
-                        25
-                    } else {
-                        0
-                    };
-                    if total_income_gold > 0 && member_count > 0 {
+                    // 进本前追加并入总收入（拍黑本/赞助先于首场战斗发生）。
+                    total_income_gold += pre_raid_append_gold;
+                    if pre_raid_append_gold > 0 {
+                        log::info!(
+                            "[DropScanner] 进本前追加资金 {} 金并入估算总收入（公告副本名匹配 {}）",
+                            pre_raid_append_gold,
+                            instance.raid_display_name
+                        );
+                    }
+                    if total_income_gold > 0 {
                         let average_gold = total_income_gold / member_count;
                         if average_gold > 0 {
                             log::info!(
-                                "[DropScanner] 购买汇总估算工资: 总收入 {} 金 ÷ {} 人 = 平均 {} 金（合格购买角色均来自 JCL）",
+                                "[DropScanner] 购买汇总估算工资: 总收入 {} 金 ÷ {} 人(单份JCL最大参战人数) = 平均 {} 金（合格购买角色均来自 JCL）",
                                 total_income_gold,
                                 member_count,
                                 average_gold
@@ -7381,6 +8273,8 @@ pub fn scan_raid_drops_with_raids(
                     } else {
                         None
                     }
+                } else {
+                    None
                 }
             }
         } else {
@@ -7427,18 +8321,22 @@ pub fn scan_raid_drops_with_raids(
             .filter(|candidate| candidate.time_sec > last_jcl_sec)
             .count();
         if income_review_required {
-            if let Some(pseudo) = &resolution.salary_fallback_candidate {
-                log::info!(
+            match &resolution.salary_fallback_candidate {
+                Some(pseudo) if pseudo.id.starts_with("salary-estimate-") => log::info!(
+                    "[DropScanner] 战后无整金入账，收入预填拍卖估算工资并待核对: amount={}金, anchor={}",
+                    pseudo.gold,
+                    pseudo.time_sec
+                ),
+                Some(pseudo) => log::info!(
                     "[DropScanner] 有底薪公告但未匹配到实际到账，收入回退为公告底薪并待核对: amount={}金, announce_sec={}",
                     pseudo.gold,
                     pseudo.time_sec
-                );
-            } else {
-                log::info!(
+                ),
+                None => log::info!(
                     "[DropScanner] 收入候选需人工确认: last_jcl_sec={}, candidates={}",
                     last_jcl_sec,
                     post_jcl_income_count
-                );
+                ),
             }
         } else if base_salary.is_none() && post_jcl_income_count == 1 {
             log::info!(
@@ -9065,10 +9963,10 @@ fn confirm_record_with_conn(
     Ok(())
 }
 
-/// 清空 JCL 缓存表
+/// 清空 JCL 缓存表（战斗判定 + 参战名单同表）与试炼缓存
 ///
-/// 用途：当 analyze_jcl 逻辑修复后，旧版缓存可能残留错误的 is_kill 判定。
-/// 调用此命令清空 jcl_cache 表，下次扫描时所有 JCL 文件会重新解析。
+/// 用途：当解析逻辑修复后，旧版缓存可能残留错误的判定结果。
+/// 调用此命令清空 `jcl_cache` 表，下次扫描时所有 JCL 文件会重新解析。
 ///
 /// 返回：被清除的缓存条目数量
 #[tauri::command]
@@ -9081,10 +9979,9 @@ pub fn clear_jcl_cache() -> Result<i64, String> {
     let total = deleted + trial::clear_cache()?;
     // 手动清缓存会让下一次「扫描本周」全部冷解析，属于用户可感知的性能事件，用 WARN 记录
     log::warn!(
-        "[DropScanner] 用户手动清空 JCL 缓存，删除 {} 条记录（清空前 {} 条，其中 jcl_cache 表 {} 条）",
+        "[DropScanner] 用户手动清空 JCL 缓存，删除 {} 条记录（清空前 {} 条）",
         total,
-        before,
-        deleted
+        before
     );
     Ok(total as i64)
 }
@@ -11834,6 +12731,8 @@ mod tests {
                 fight_start_ms INTEGER NOT NULL,
                 fight_end_ms INTEGER NOT NULL,
                 is_kill INTEGER NOT NULL,
+                players TEXT,
+                early_dead TEXT,
                 cached_at TEXT NOT NULL
             )",
         )
@@ -11896,7 +12795,7 @@ mod tests {
             ),
         );
         let conn = Connection::open_in_memory().expect("内存数据库应可创建");
-        conn.execute_batch("CREATE TABLE jcl_cache (file_path TEXT PRIMARY KEY, file_mtime INTEGER NOT NULL, boss_name TEXT, fight_start_ms INTEGER NOT NULL, fight_end_ms INTEGER NOT NULL, is_kill INTEGER NOT NULL, cached_at TEXT NOT NULL)")
+        conn.execute_batch("CREATE TABLE jcl_cache (file_path TEXT PRIMARY KEY, file_mtime INTEGER NOT NULL, boss_name TEXT, fight_start_ms INTEGER NOT NULL, fight_end_ms INTEGER NOT NULL, is_kill INTEGER NOT NULL, players TEXT, early_dead TEXT, cached_at TEXT NOT NULL)")
             .expect("缓存表应可创建");
         let first = analyze_jcl_cached(&conn, &path, "测试首领", 61001, &bosses).expect("首次解析");
         assert!(!first.is_kill);
@@ -12479,6 +13378,54 @@ mod tests {
     }
 
     #[test]
+    fn auction_period_seller_income_is_excluded_from_salary_candidates() {
+        // 02:29 把个人掉落卖给团队入账 5 万金（拍卖途中），02:33 最后一条分配，
+        // 02:34 发放工资 7656 金：两笔都在最后一场 JCL 之后，但只有后者是工资。
+        let mut seller_income = chat_rec("MSG_MONEY", "你获得：50000", 100);
+        seller_income.msg = r#"<Text text="5" name="Text_GoldB"/><Text text="0" name="Text_Gold"/><Text text="0" name="Text_Silver"/><Text text="0" name="Text_Copper"/>"#.to_string();
+        let mut salary = chat_rec("MSG_MONEY", "你获得：7656", 130);
+        salary.msg = r#"<Text text="7656" name="Text_Gold"/><Text text="0" name="Text_Silver"/><Text text="0" name="Text_Copper"/>"#.to_string();
+        let allocation = chat_rec(
+            "MSG_ROOM",
+            "[房间][团长·梦江南]：[团长·梦江南]将[肆级五彩石]以[4000金]记录给了[唐宝宝·梦江南]",
+            120,
+        );
+        let records = vec![seller_income, allocation, salary];
+
+        let candidates = collect_income_candidates(&records, 0, 200_000);
+        assert_eq!(candidates.len(), 2, "两笔整金入账先进入候选");
+
+        let auction_end_sec =
+            last_auction_activity_sec(&records, 0, 200_000).expect("应识别到拍卖活动结束时间");
+        assert_eq!(auction_end_sec, 120);
+
+        let post_auction: Vec<IncomeCandidate> = candidates
+            .into_iter()
+            .filter(|candidate| candidate.time_sec > auction_end_sec)
+            .collect();
+        assert_eq!(post_auction.len(), 1, "拍卖期间的卖家入账应被排除");
+        let resolution = resolve_income_amount(&post_auction, 90, None, None, None);
+        assert!(resolution.income_matched);
+        assert!(!resolution.income_review_required);
+        assert_eq!(resolution.total_gold, 7656);
+        assert_eq!(resolution.income_time_sec, Some(130));
+    }
+
+    #[test]
+    fn auction_activity_detection_ignores_non_auction_chat() {
+        // 团队频道闲聊不算拍卖活动；购买与分配都算，取其中最后一条
+        let trade = chat_rec(
+            "MSG_ROOM",
+            "[房间][唐宝宝·梦江南]：[唐宝宝·梦江南]花费[5金砖1000金]购买了[动寒星]",
+            100,
+        );
+        let team_chat = chat_rec("MSG_TEAM", "[团队][队友·梦江南]：收到", 110);
+        let reallocate = chat_rec("MSG_ITEM", "分配者将：[元元鞋·霸刀]分配给你。", 105);
+        let records = vec![trade, team_chat, reallocate];
+        assert_eq!(last_auction_activity_sec(&records, 0, 200_000), Some(105));
+    }
+
+    #[test]
     fn ambiguous_post_jcl_income_requires_review() {
         let candidates = vec![
             IncomeCandidate {
@@ -12550,6 +13497,99 @@ mod tests {
         record
     }
 
+    /// 叫价延迟扩窗：基础上界 30 分钟；JCL 成员叫价后已分配 → 分配+30min；
+    /// 叫价后无分配 → 顶到硬上限持续等待；叫价者不在 JCL 名单 → 不扩窗。
+    #[test]
+    fn resolve_auction_extended_end_follows_bid_then_alloc() {
+        let roster: std::collections::HashSet<String> = ["麦碗·梦江南".to_string()].into_iter().collect();
+        let start = 1_000_000i64;
+        let base_end = start + CHATLOG_TAIL_WINDOW_MS; // last_jcl + 30min
+        let hard_cap = start + BID_ALLOC_HARD_CAP_MS; // last_jcl + 2h
+
+        // 无叫价 → 基础上界原样
+        let records = vec![room_rec(
+            "[房间][甲·梦江南]：[甲·梦江南]花费[100金]购买了[文曲戒]",
+            1100,
+        )];
+        assert_eq!(
+            resolve_auction_extended_end_ms(&records, start, base_end, hard_cap, &roster),
+            base_end
+        );
+
+        // 叫价后已分配（记录给了）→ 分配时间 + 30min
+        let records = vec![
+            room_rec(
+                "[房间][麦碗·梦江南]：[麦碗·梦江南]以[4金砖]叫价[淬心护腰·尊]",
+                1500,
+            ),
+            room_rec(
+                "[房间][甲·梦江南]：[甲·梦江南]将[淬心护腰·尊]以[4金砖]记录给了[麦碗·梦江南]",
+                1900,
+            ),
+        ];
+        assert_eq!(
+            resolve_auction_extended_end_ms(&records, start, base_end, hard_cap, &roster),
+            (1900 + BID_ALLOC_TAIL_WINDOW_MS / 1000) * 1000
+        );
+
+        // 叫价后无分配 → 顶到硬上限（继续等待分配出现）
+        let records = vec![room_rec(
+            "[房间][麦碗·梦江南]：[麦碗·梦江南]以[4金砖]叫价[淬心护腰·尊]",
+            1500,
+        )];
+        assert_eq!(
+            resolve_auction_extended_end_ms(&records, start, base_end, hard_cap, &roster),
+            hard_cap
+        );
+
+        // 分配在叫价之前（拍卖仍在推进、大件未成交）→ 仍视为未分配，顶到硬上限
+        let records = vec![
+            room_rec(
+                "[房间][甲·梦江南]：[甲·梦江南]花费[100金]购买了[文曲戒]",
+                1100,
+            ),
+            room_rec(
+                "[房间][麦碗·梦江南]：[麦碗·梦江南]以[4金砖]叫价[淬心护腰·尊]",
+                1500,
+            ),
+        ];
+        assert_eq!(
+            resolve_auction_extended_end_ms(&records, start, base_end, hard_cap, &roster),
+            hard_cap
+        );
+
+        // 叫价者不在 JCL 名单（场外/转发）→ 不触发扩窗
+        let outsider: std::collections::HashSet<String> = ["甲·梦江南".to_string()].into_iter().collect();
+        let records = vec![
+            room_rec(
+                "[房间][路人甲·天鹅坪]：[路人甲·天鹅坪]以[4金砖]叫价[淬心护腰·尊]",
+                1500,
+            ),
+            room_rec(
+                "[房间][甲·梦江南]：[甲·梦江南]将[淬心护腰·尊]以[4金砖]记录给了[乙·梦江南]",
+                1900,
+            ),
+        ];
+        assert_eq!(
+            resolve_auction_extended_end_ms(&records, start, base_end, hard_cap, &outsider),
+            base_end
+        );
+
+        // MSG_ITEM 分配也算分配完成信号；叫价者按裸名（剥服务器后缀）匹配名单
+        let bare_roster: std::collections::HashSet<String> = ["麦碗".to_string()].into_iter().collect();
+        let records = vec![
+            room_rec(
+                "[房间][麦碗·梦江南]：[麦碗·梦江南]以[4金砖]叫价[淬心护腰·尊]",
+                1500,
+            ),
+            chat_rec("MSG_ITEM", "分配者将：[淬心护腰·尊]分配给麦碗·梦江南。", 2000),
+        ];
+        assert_eq!(
+            resolve_auction_extended_end_ms(&records, start, base_end, hard_cap, &bare_roster),
+            (2000 + BID_ALLOC_TAIL_WINDOW_MS / 1000) * 1000
+        );
+    }
+
     /// 估算购买汇总：买家与分配双方都必须是 JCL 参战角色，物品必须有
     /// 对应的团长分配记录，金额支持金砖格式。
     ///
@@ -12575,16 +13615,433 @@ mod tests {
             room_rec("[玄盾·破阵子]花费[300金]购买了[幻影甲]", 206),
             // 物品无任何分配记录：不计入
             room_rec("[玄盾·破阵子]花费[200金]购买了[无分配物]", 207),
-            // 时间窗外（估算窗口 [0, 100秒]）的合格购买：不计入
+            // 拍团追加（金砖格式）：系统播报，直接计入
+            room_rec("[药药要不要药·龙争虎斗]于 25人普通洛阳之战 向团队里追加了[1金砖5000金]，请前往 25人普通洛阳之战 打开拍团记录界面查看。", 208),
+            // 场外老板追加：追加者不在 JCL 参战名单内，仍计入（拍团系统播报）
+            room_rec("[场外老板·长安城]于 25人普通洛阳之战 向团队里追加了[3000金]，请前往 25人普通洛阳之战 打开拍团记录界面查看。", 209),
+            // 追加公告副本名与实例不一致：不计入（相邻实例窗口重叠时防串场）
+            room_rec("[隔壁团老板·长安城]于 25人英雄武狱黑牢 向团队里追加了[9900金]，请前往 25人英雄武狱黑牢 打开拍团记录界面查看。", 210),
+            // 时间窗外（估算窗口 [0, 300秒]）的追加：不计入
+            room_rec("[桃蜜·梦江南]于 25人普通洛阳之战 向团队里追加了[800金]，请前往 25人普通洛阳之战 打开拍团记录界面查看。", 400),
+            // 时间窗外（估算窗口 [0, 300秒]）的合格购买：不计入
             room_rec("[桃蜜·梦江南]将[窗外物]以[800金]记录给了[玄盾·破阵子]", 400),
             room_rec("[玄盾·破阵子]花费[800金]购买了[窗外物]", 401),
         ];
 
-        let (total, last_sec) =
-            estimate_raid_income_from_purchases(&records, 0, 300_000, &players);
-        // 时间窗 [0, 300s]：窗内合格购买 = 泽天陨铁(1000) + 镇渊石(10500)
-        assert_eq!(total, 11_500, "仅合计 JCL 角色且有分配记录的购买（1000+10500）");
-        assert_eq!(last_sec, Some(203), "最后一条合格购买时间为 203");
+        let (total, last_sec) = estimate_raid_income_from_purchases(
+            &records,
+            0,
+            300_000,
+            &players,
+            "25人普通洛阳之战",
+            "洛阳之战",
+        );
+        // 时间窗 [0, 300s]：窗内合格购买 = 泽天陨铁(1000) + 镇渊石(10500)，
+        // 追加 = 1金砖5000金(15000) + 3000；武狱黑牢的追加（9900）副本名不匹配不计入
+        assert_eq!(
+            total,
+            29_500,
+            "购买合计（1000+10500）+ 拍团追加（15000+3000，追加者不要求在名单内）"
+        );
+        assert_eq!(last_sec, Some(209), "最后一条合格进账为窗内追加消息");
+    }
+
+    /// 进本前追加（拍黑本/赞助，公告在首场 JCL 之前）按公告副本名归属当前
+    /// 实例：名称匹配的计入，不匹配与回溯窗外的跳过。
+    ///
+    /// 回归来源：2026-12-09 糯闪 25人英雄洛阳之战，老板进本前 4 分钟追加
+    /// 146000 金（14金砖6000金），落在估算窗 [first_gold_time, …] 之前被漏掉。
+    #[test]
+    fn estimate_pre_raid_appends_matches_raid_name() {
+        let records = vec![
+            // 回溯窗外（早于下界 100）：不计入
+            room_rec("[早期老板·长安城]于 25人英雄洛阳之战 向团队里追加了[999金]，请前往 25人英雄洛阳之战 打开拍团记录界面查看。", 90),
+            // 回溯窗 [100, 200) 内、公告副本名与实例一致：计入
+            room_rec("[我可太得劲了·梦江南]于 25人英雄洛阳之战 向团队里追加了[14金砖6000金]，请前往 25人英雄洛阳之战 打开拍团记录界面查看。", 150),
+            // 公告副本名与实例不一致：不计入
+            room_rec("[隔壁团老板·长安城]于 25人英雄武狱黑牢 向团队里追加了[9900金]，请前往 25人英雄武狱黑牢 打开拍团记录界面查看。", 160),
+            // 公告副本名是实例 family 名的另一种难度写法（裸名 JCL 可能被
+            // 匹配到其他难度配置）：以 family 名结尾 → 计入
+            room_rec("[同团老板·长安城]于 10人普通洛阳之战 向团队里追加了[500金]，请前往 10人普通洛阳之战 打开拍团记录界面查看。", 170),
+            // 窗内但在 chatlog_start（200）之后：属于窗内汇总的职责，这里不计入
+            room_rec("[窗内老板·长安城]于 25人英雄洛阳之战 向团队里追加了[888金]，请前往 25人英雄洛阳之战 打开拍团记录界面查看。", 220),
+        ];
+
+        // 实例全名 = raid_id（{人数}人{难度}{family 名}），family 名为裸副本名
+        let total = estimate_pre_raid_appends(&records, 200_000, 100, "25人英雄洛阳之战", "洛阳之战");
+        assert_eq!(
+            total,
+            146_000 + 500,
+            "进本前追加：14金砖6000金(146000) + 500金；武狱黑牢的追加不计入"
+        );
+    }
+
+    /// 估算分母取单份 JCL 的去重参战人数最大值，扣除确认的老板人数；
+    /// 全部 JCL 解析失败（0）时退回副本名推断，两者都不可用返回 0。
+    ///
+    /// 回归来源：2026-12-09 风闪 武狱黑牢（JCL 文件名是裸名 `武狱黑牢(636)`，
+    /// 不含「10人/25人」前缀），旧逻辑据此推断人数得 0，购买汇总 2600 金的
+    /// 估算链在分母处静默断掉，收入恒为 0。
+    #[test]
+    fn estimate_member_count_uses_max_single_file_roster() {
+        assert_eq!(
+            estimate_member_count(10, 0, "武狱黑牢"),
+            10,
+            "有 JCL 名单时用单文件最大参战人数，不依赖副本名前缀"
+        );
+        assert_eq!(
+            estimate_member_count(10, 0, "25人普通武狱黑牢"),
+            10,
+            "副本名前缀与 JCL 名单冲突时以 JCL 名单为准"
+        );
+        assert_eq!(
+            estimate_member_count(10, 2, "武狱黑牢"),
+            8,
+            "确认的老板从分母中扣除（10 人本 2 个老板 → 8 人分）"
+        );
+        assert_eq!(
+            estimate_member_count(3, 5, "武狱黑牢"),
+            0,
+            "扣除后不足 0 时归 0，估算链跳过"
+        );
+        assert_eq!(
+            estimate_member_count(0, 0, "10人普通武狱黑牢"),
+            10,
+            "JCL 解析失败时退回副本名推断"
+        );
+        assert_eq!(
+            estimate_member_count(0, 0, "25人英雄洛阳之战"),
+            25,
+            "JCL 解析失败时退回副本名推断（25人）"
+        );
+        assert_eq!(
+            estimate_member_count(0, 0, "武狱黑牢"),
+            0,
+            "两者都不可用时返回 0，估算链跳过"
+        );
+    }
+
+    /// extract_jcl_player_names：返回跨文件去重集合 + 单文件最大去重人数 +
+    /// 确认老板集合。同一场战斗同队人数不可能超过副本上限（10/25），单文件
+    /// 最大值天然封顶；跨文件集合会因中途换人混入离场成员而超过上限，仅用
+    /// 作购买匹配白名单。
+    ///
+    /// 老板判定：type=5 玩家状态行 HP=0（真实最大HP，排除未加载哨兵）且时间
+    /// 在开场 10 秒内（含首条观测即 HP=0 的「开局前已死」），同一玩家在 ≥2 份
+    /// JCL 中命中才确认；单一 JCL 命中或死亡发生在 10 秒之外均不算。
+    #[test]
+    fn extract_jcl_player_names_tracks_per_file_max_and_owners() {
+        let dir = std::env::temp_dir().join(format!(
+            "jx3rm_test_jcl_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write_jcl = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            path
+        };
+        let player_line = |n: u32| {
+            format!(
+                "0\t0\t1796794703\t0\t4\t{{{},\"Player{}\"}}",
+                n + 100,
+                n + 100
+            )
+        };
+        let status_line = |ts: i64, dwid: u32, hp: i64| {
+            format!(
+                "0\t0\t{}\t0\t5\t{{{},true,{},{},9000,9000}}",
+                ts, dwid, hp, 60000 + dwid as i64
+            )
+        };
+        // 文件 A（起始 1796794703）：P0~P9 共 10 人；P0 开局即死（老板特征）
+        let mut a: Vec<String> = (0..10).map(player_line).collect();
+        a.push(status_line(1796794703, 100, 0)); // P0 开局前已死
+        let file_a = write_jcl("a.jcl", &a.join("\n"));
+        // 文件 B：P0~P7 + S1、S2（换人 2 名，仍 10 人）；P0 再次开局 5 秒内死亡
+        let mut b: Vec<String> = (0..8)
+            .map(player_line)
+            .chain(["S1", "S2"].iter().enumerate().map(|(i, n)| {
+                format!("0\t0\t1796794703\t0\t4\t{{{},\"{}\"}}", 200 + i, n)
+            }))
+            .collect();
+        b.push(status_line(1796794708, 100, 0)); // P0 开场 5 秒死亡
+        b.push(status_line(1796794712, 201, 0)); // S1 开场 9 秒死亡（仅此一份）
+        let file_b = write_jcl("b.jcl", &b.join("\n"));
+        // 文件 C：P0~P6 共 7 人；P0 开局 30 秒才死亡（超出 10 秒窗口，不算老板证据）
+        let mut c: Vec<String> = (0..7).map(player_line).collect();
+        c.push(status_line(1796794733, 100, 0)); // +30s，超出窗口
+        // 未加载哨兵行：HP=255/最大HP=1073741823，不能当死亡
+        c.push("0\t0\t1796794704\t0\t5\t{103,true,255,1073741823,9000,9000}".to_string());
+        let file_c = write_jcl("c.jcl", &c.join("\n"));
+        // 文件 D（团灭重开）：4 人在场、3 人开场即死 → HP=0 人数过半，
+        // 是上一场灭团后没爬起来再次进战，不提供老板证据
+        let mut d: Vec<String> = (0..4)
+            .map(|i| format!("0\t0\t1796794703\t0\t4\t{{{},\"Wipe{}\"}}", 300 + i, i))
+            .collect();
+        for i in 0..3u32 {
+            d.push(status_line(1796794703, 300 + i, 0));
+        }
+        let file_d = write_jcl("d.jcl", &d.join("\n"));
+        // 不可读文件：静默跳过
+        let missing = dir.join("missing.jcl");
+
+        let roster = extract_jcl_player_names(&[file_a, file_b, file_c, file_d, missing]);
+
+        assert_eq!(roster.max_single_file_players, 10, "单文件最大去重人数 = 10");
+        assert_eq!(
+            roster.players.len(),
+            16,
+            "跨文件去重集合包含换人成员与团灭文件成员（P0~P9 + S1 + S2 + Wipe0~3）"
+        );
+        assert_eq!(
+            roster.confirmed_owners.len(),
+            1,
+            "只有 P0 在 2 份 JCL 中命中早期死亡"
+        );
+        assert!(
+            roster.confirmed_owners.contains("Player100"),
+            "P0 开局前已死 + 开场 5 秒死亡（≥2 份）→ 确认老板"
+        );
+        assert!(
+            !roster.confirmed_owners.contains("S1"),
+            "S1 仅 1 份 JCL 命中，不确认"
+        );
+        assert!(
+            !roster.confirmed_owners.contains("Wipe0"),
+            "团灭重开文件（HP=0 过半）不提供老板证据"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 名单解析缓存（与解析缓存同表同键）：缓存行不存在时解析但跳写（名单路径
+    /// 不建行，防占位战斗字段污染击杀缓存）；解析行存在（players NULL）时补解析
+    /// 并回写名单列；同键同 mtime 命中时直接返回缓存内容（预写伪造名单即可证明
+    /// 没有读文件）；解析写入不覆盖名单列，mtime 变化时名单失效置 NULL。
+    #[test]
+    fn extract_jcl_player_names_cached_roundtrip_and_hit() {
+        let dir = std::env::temp_dir().join(format!(
+            "jx3rm_test_rostercache_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("roster.jcl");
+        // 10 名玩家，P0 开局前已死（单份文件不足以确认老板）
+        let mut lines: Vec<String> = (0..10)
+            .map(|n| format!("0\t0\t1796794703\t0\t4\t{{{},\"Player{}\"}}", n + 100, n + 100))
+            .collect();
+        lines.push("0\t0\t1796794703\t0\t5\t{100,true,0,60000,9000,9000}".to_string());
+        std::fs::write(&path, lines.join("\n")).unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE jcl_cache (
+                file_path TEXT PRIMARY KEY,
+                file_mtime INTEGER NOT NULL,
+                boss_name TEXT,
+                fight_start_ms INTEGER NOT NULL,
+                fight_end_ms INTEGER NOT NULL,
+                is_kill INTEGER NOT NULL,
+                players TEXT,
+                early_dead TEXT,
+                cached_at TEXT NOT NULL
+            )",
+        )
+        .unwrap();
+
+        let mtime = get_file_mtime(&path);
+        let cache_key = jcl_cache_key(&path);
+        let uncached = extract_jcl_player_names(&[path.clone()]);
+        assert_eq!(uncached.max_single_file_players, 10);
+
+        // 场景 1：缓存行不存在 → 返回真实名单，但跳写（名单路径不建行）
+        let parsed = extract_jcl_player_names_cached(&conn, &[path.clone()]);
+        assert_eq!(parsed.players, uncached.players, "行缺失应回源解析");
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM jcl_cache", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "名单路径不得用占位战斗字段建行");
+
+        // 场景 2：解析路径先建行（模拟 analyze_jcl_cached），名单列 NULL →
+        // 补解析并回写名单列；再次调用命中缓存
+        set_jcl_cache(
+            &conn,
+            &cache_key,
+            mtime,
+            &JclAnalysis {
+                boss_name: Some("Boss".to_string()),
+                fight_start_ms: mtime,
+                fight_end_ms: mtime,
+                is_kill: true,
+            },
+        );
+        let first = extract_jcl_player_names_cached(&conn, &[path.clone()]);
+        assert_eq!(first.players, uncached.players, "名单列 NULL 应补解析");
+        assert_eq!(
+            first.confirmed_owners, uncached.confirmed_owners,
+            "老板判定走同一聚合逻辑"
+        );
+        let (players_json, early_dead_json): (String, String) = conn
+            .query_row(
+                "SELECT players, early_dead FROM jcl_cache WHERE file_path = ?1",
+                params![cache_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(players_json.contains("Player1"), "名单列应写回缓存");
+        // early_dead 存文件级早期死亡证据（≥2 份确认老板在聚合层进行）
+        assert!(early_dead_json.contains("Player100"), "文件级老板证据应写回缓存");
+
+        // 场景 3：同键同 mtime 预写伪造名单 → 命中缓存返回伪造值（证明未读文件）
+        let fake = JclFileRoster {
+            players: vec!["FakeA".to_string(), "FakeB".to_string()],
+            early_dead_owners: Vec::new(),
+        };
+        set_jcl_cache_roster(&conn, &cache_key, mtime, &fake);
+        let hit = extract_jcl_player_names_cached(&conn, &[path.clone()]);
+        let expected_fake: std::collections::HashSet<String> =
+            ["FakeA".to_string(), "FakeB".to_string()].into_iter().collect();
+        assert_eq!(hit.players, expected_fake, "命中缓存时不应读取文件内容");
+
+        // 场景 4：解析写入（同 mtime）不得覆盖名单列
+        set_jcl_cache(
+            &conn,
+            &cache_key,
+            mtime,
+            &JclAnalysis {
+                boss_name: Some("Boss".to_string()),
+                fight_start_ms: mtime,
+                fight_end_ms: mtime,
+                is_kill: true,
+            },
+        );
+        let hit_again = extract_jcl_player_names_cached(&conn, &[path.clone()]);
+        assert_eq!(
+            hit_again.players, expected_fake,
+            "解析写入应保留已缓存的名单列"
+        );
+
+        // 场景 5：mtime 变化（文件被改写）→ 名单失效置 NULL，重新解析真实内容
+        conn.execute(
+            "UPDATE jcl_cache SET file_mtime = ?2 WHERE file_path = ?1",
+            params![cache_key, mtime + 1000],
+        )
+        .unwrap();
+        let refreshed = extract_jcl_player_names_cached(&conn, &[path.clone()]);
+        assert_eq!(
+            refreshed.players, uncached.players,
+            "mtime 变化后名单缓存失效，应回源得到真实名单"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 构造含 JCL 缓存 / app_config / seasons 的最小内存库。
+    fn create_jcl_cache_cleanup_db(with_seasons: bool) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE jcl_cache (
+                file_path TEXT PRIMARY KEY,
+                file_mtime INTEGER NOT NULL,
+                boss_name TEXT,
+                fight_start_ms INTEGER NOT NULL,
+                fight_end_ms INTEGER NOT NULL,
+                is_kill INTEGER NOT NULL,
+                players TEXT,
+                early_dead TEXT,
+                cached_at TEXT NOT NULL
+            );
+            CREATE TABLE app_config (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        if with_seasons {
+            conn.execute_batch("CREATE TABLE seasons (id INTEGER PRIMARY KEY, name TEXT, version_id TEXT, start_date INTEGER, end_date INTEGER, sort_order INTEGER, trial_equip_level_min INTEGER, trial_equip_level_max INTEGER);")
+                .unwrap();
+        }
+        conn
+    }
+
+    fn insert_jcl_cache_rows(conn: &rusqlite::Connection, rows: &[(&str, i64)]) {
+        for (path, mtime) in rows {
+            conn.execute(
+                "INSERT INTO jcl_cache (file_path, file_mtime, boss_name, fight_start_ms, fight_end_ms, is_kill, players, early_dead, cached_at) VALUES (?1, ?2, NULL, 0, 0, 0, '[]', '[]', '')",
+                params![path, mtime],
+            )
+            .unwrap();
+        }
+    }
+
+    fn count_cache_rows(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM jcl_cache", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// 缓存清理：版本变更清理旧前缀条目；赛季起点之前的条目删除、之后的保留；
+    /// 标记写入后重复调用为空操作；无 seasons 表时只做版本清理且不报错。
+    #[test]
+    fn cleanup_stale_jcl_caches_removes_old_versions_and_pre_season_rows() {
+        let now_sec = chrono::Utc::now().timestamp();
+        let season_start_sec = now_sec - 86_400; // 赛季一天前开始
+        let before_season_ms = (season_start_sec - 3_600) * 1000; // 赛季前 1 小时
+        let after_season_ms = (season_start_sec + 3_600) * 1000; // 赛季内
+
+        // 场景 1+2：有赛季配置 → 旧版本前缀删除、赛季前删除、当前版本赛季内保留
+        let conn = create_jcl_cache_cleanup_db(true);
+        conn.execute(
+            "INSERT INTO seasons (name, version_id, start_date, end_date, sort_order) VALUES ('当前赛季', 'v1', ?1, NULL, 0)",
+            params![season_start_sec],
+        )
+        .unwrap();
+        insert_jcl_cache_rows(
+            &conn,
+            &[
+                // 旧版本前缀（任一时间）→ 版本清理删除
+                ("jcl-analysis-v8|old.jcl", after_season_ms),
+                // 当前版本 + 赛季前 → 赛季清理删除
+                (jcl_cache_key(Path::new("pre.jcl")).leak(), before_season_ms),
+                // 当前版本 + 赛季内 → 保留
+                (jcl_cache_key(Path::new("cur.jcl")).leak(), after_season_ms),
+            ],
+        );
+
+        cleanup_stale_jcl_caches(&conn);
+        assert_eq!(
+            count_cache_rows(&conn),
+            1,
+            "仅剩当前版本且赛季内的一条"
+        );
+        let remaining: String = conn
+            .query_row("SELECT file_path FROM jcl_cache", [], |r| r.get(0))
+            .unwrap();
+        assert!(
+            remaining.starts_with(JCL_ANALYSIS_CACHE_VERSION) && remaining.contains("cur.jcl"),
+            "保留的应是当前版本赛季内条目: {}",
+            remaining
+        );
+
+        // 场景 3：标记已写入 → 重复调用不再删除（即使再写入旧数据也不清理）
+        insert_jcl_cache_rows(&conn, &[("jcl-analysis-v8|late.jcl", after_season_ms)]);
+        cleanup_stale_jcl_caches(&conn);
+        assert_eq!(
+            count_cache_rows(&conn),
+            2,
+            "标记未变化时重复调用应跳过（旧前缀行未被清理）"
+        );
+
+        // 场景 4：无 seasons 表 → 只做版本清理，不 panic
+        let conn = create_jcl_cache_cleanup_db(false);
+        insert_jcl_cache_rows(&conn, &[("jcl-analysis-v8|old.jcl", after_season_ms)]);
+        cleanup_stale_jcl_caches(&conn);
+        assert_eq!(
+            count_cache_rows(&conn),
+            0,
+            "无赛季配置时版本清理仍应生效"
+        );
     }
 
     /// 无底薪时用购买汇总估算平均工资过滤候选：全部候选小于估算工资时，
@@ -12709,9 +14166,13 @@ mod tests {
         assert!(resolution.income_matched);
     }
 
-    /// 原本就没有战后候选时不注入估算伪候选（无收入证据不虚填）。
+    /// 战后没有任何整金候选（工资以带零头方式到账或聊天记录缺失）时，
+    /// 仍要用拍卖估算值注入待核对伪候选，而不是静默记 0。
+    ///
+    /// 回归来源：2026-12-09 武狱黑牢 10人本，全场成交 2900 金（估算 290/人），
+    /// 工资以 71金2银84铜 等三笔带零头入账，被整金规则排除后收入恒为 0。
     #[test]
-    fn no_estimate_pseudo_candidate_without_original_candidates() {
+    fn no_post_jcl_integer_candidate_injects_estimate_pseudo_candidate() {
         let candidates = vec![IncomeCandidate {
             id: "pre-jcl".into(),
             time_sec: 50, // 战斗中入账，非战后候选
@@ -12726,14 +14187,41 @@ mod tests {
             None,
             None,
             Some(SalaryEstimate {
+                average_gold: 290,
+                last_purchase_sec: Some(207),
+            }),
+            None,
+        );
+        assert_eq!(resolution.total_gold, 290, "无战后整金候选时预填拍卖估算工资");
+        assert!(
+            resolution.income_review_required,
+            "估算值是推算值，必须强制用户核对"
+        );
+        assert_eq!(resolution.income_time_sec, None, "推算值不能作为工资终结点");
+        let pseudo = resolution
+            .salary_fallback_candidate
+            .expect("应注入估算伪候选，让用户核对");
+        assert_eq!(pseudo.id, "salary-estimate-207");
+        assert_eq!(pseudo.gold, 290);
+    }
+
+    /// 完全没有原始候选时，只要存在拍卖估算，同样要注入待核对伪候选。
+    #[test]
+    fn empty_candidates_still_use_estimation_for_review() {
+        let (_, resolution) = filter_and_resolve_income(
+            &[],
+            100,
+            None,
+            None,
+            Some(SalaryEstimate {
                 average_gold: 760,
                 last_purchase_sec: Some(207),
             }),
             None,
         );
-        assert_eq!(resolution.total_gold, 0, "无战后候选时不预填估算值");
-        assert!(!resolution.income_review_required);
-        assert!(resolution.salary_fallback_candidate.is_none());
+        assert_eq!(resolution.total_gold, 760);
+        assert!(resolution.income_review_required);
+        assert!(resolution.salary_fallback_candidate.is_some());
     }
 
     /// 有底薪公告但没有任何 ≥ 底薪的整金入账（如分成邮件金额均小于公告值）：
@@ -12873,7 +14361,7 @@ mod tests {
         );
         record.identity_verified = true;
         assert_eq!(
-            last_salary_announce_sec(&[record], 0, 400_000),
+            find_salary_announcement(&[record], 0, 400_000, None).map(|a| a.time_sec),
             Some(200),
             "团队频道的底薪公告也应作为播报时间"
         );
@@ -12993,11 +14481,148 @@ mod tests {
 
         let records = vec![early, late, unverified];
         assert_eq!(
-            last_salary_announce_sec(&records, 0, 400_000),
+            find_salary_announcement(&records, 0, 400_000, None).map(|a| a.time_sec),
             Some(200),
             "应取窗口内最后一条已核验播报，未核验消息不计"
         );
-        assert_eq!(last_salary_announce_sec(&records, 400_000, 800_000), None);
+        assert!(find_salary_announcement(&records, 400_000, 800_000, None).is_none());
+    }
+
+    /// 拍卖主持人识别：倒计时、开始拍卖、分配喊话可能由不同的人发出，
+    /// 取最可信的一类——分配喊话者（工资一般由其实发）。
+    #[test]
+    fn auction_leader_prefers_distributor_over_countdown_and_auction_caller() {
+        let records = vec![
+            chat_rec(
+                "MSG_TEAM",
+                "[团队][开怪手·梦江南]：【团队倒计时】战斗开始！",
+                100,
+            ),
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][拍卖助手·梦江南]：[抱火衣]开始拍卖",
+                110,
+            ),
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][拍卖助手·梦江南]：[清暮腰带]开始拍卖",
+                111,
+            ),
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][团长·梦江南]：[团长·梦江南]将[泽天陨铁]以[3000金]记录给了[避谶·斗转星移]",
+                300,
+            ),
+        ];
+        let leader = detect_auction_leader(&records, 0, 600_000).expect("应识别出拍卖主持人");
+        assert_eq!(leader.name, "团长·梦江南");
+        assert_eq!(leader.weight, 3, "分配喊话优先于开始拍卖与倒计时");
+    }
+
+    /// 同可信度下取出现次数最多的发送者；次数相同取最后发言的人。
+    #[test]
+    fn auction_leader_breaks_ties_by_count_then_latest() {
+        let records = vec![
+            chat_rec("MSG_TEAM", "[团队][甲·梦江南]：【团队倒计时】战斗开始！", 100),
+            chat_rec("MSG_TEAM", "[团队][乙·梦江南]：【团队倒计时】战斗开始！", 101),
+            chat_rec("MSG_TEAM", "[团队][乙·梦江南]：【团队倒计时】战斗开始！", 102),
+        ];
+        let leader = detect_auction_leader(&records, 0, 600_000).expect("应识别出倒计时发起人");
+        assert_eq!(leader.name, "乙·梦江南");
+    }
+
+    /// 识别到主持人后，其他人的「每人底薪」复述不采信。
+    #[test]
+    fn salary_announcement_only_trusts_auction_leader() {
+        let records = vec![
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][团长·梦江南]：[团长·梦江南]将[泽天陨铁]以[3000金]记录给了[避谶·斗转星移]",
+                100,
+            ),
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][路人·梦江南]：每人底薪：9999金，别信他们",
+                200,
+            ),
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][团长·梦江南]：拍团目前总收入为：7100金，每人底薪：710金。",
+                300,
+            ),
+        ];
+        let leader = detect_auction_leader(&records, 0, 600_000).expect("应识别出拍卖主持人");
+        let announcement =
+            find_salary_announcement(&records, 0, 600_000, Some(leader.name.as_str()))
+                .expect("应找到主持人本人的底薪播报");
+        assert_eq!(announcement.salary, 710);
+        assert_eq!(announcement.time_sec, 300);
+    }
+
+    /// 工资入账窗口：锚点之后 10 分钟内的整金才算工资，更晚的场外交易入账要排除。
+    #[test]
+    fn wage_candidates_stop_at_ten_minute_window() {
+        let mut in_window = chat_rec("MSG_MONEY", "你获得：7656", 690);
+        in_window.msg = r#"<Text text="7656" name="Text_Gold"/><Text text="0" name="Text_Silver"/><Text text="0" name="Text_Copper"/>"#.to_string();
+        let mut late = chat_rec("MSG_MONEY", "你获得：30000", 691);
+        late.msg = r#"<Text text="3" name="Text_GoldB"/><Text text="0" name="Text_Gold"/><Text text="0" name="Text_Silver"/><Text text="0" name="Text_Copper"/>"#.to_string();
+        let records = vec![in_window, late];
+
+        let anchor = 90i64;
+        let deadline = anchor + WAGE_INCOME_WINDOW_SECS;
+        assert_eq!(deadline, 690, "窗口为锚点后 10 分钟");
+        let filtered: Vec<IncomeCandidate> = collect_income_candidates(&records, 0, 2_000_000)
+            .into_iter()
+            .filter(|candidate| candidate.time_sec > anchor && candidate.time_sec <= deadline)
+            .collect();
+        assert_eq!(filtered.len(), 1, "超出 10 分钟的场外交易入账应被排除");
+        assert_eq!(filtered[0].gold, 7656);
+        assert_eq!(filtered[0].time_sec, 690);
+    }
+
+    /// 有底薪播报时，播报之前的卖装备收入不能算工资候选。
+    #[test]
+    fn income_before_salary_announcement_is_excluded_from_wage_candidates() {
+        let mut seller_income = chat_rec("MSG_MONEY", "你获得：50000", 100);
+        seller_income.msg = r#"<Text text="5" name="Text_GoldB"/><Text text="0" name="Text_Gold"/><Text text="0" name="Text_Silver"/><Text text="0" name="Text_Copper"/>"#.to_string();
+        let mut salary = chat_rec("MSG_MONEY", "你获得：710", 310);
+        salary.msg = r#"<Text text="710" name="Text_Gold"/><Text text="0" name="Text_Silver"/><Text text="0" name="Text_Copper"/>"#.to_string();
+        let records = vec![
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][团长·梦江南]：[团长·梦江南]将[泽天陨铁]以[3000金]记录给了[避谶·斗转星移]",
+                90,
+            ),
+            seller_income,
+            chat_rec(
+                "MSG_ROOM",
+                "[房间][团长·梦江南]：拍团目前总收入为：17750金，每人底薪：710金。",
+                300,
+            ),
+            salary,
+        ];
+        let leader = detect_auction_leader(&records, 0, 600_000).expect("应识别出拍卖主持人");
+        let announcement =
+            find_salary_announcement(&records, 0, 600_000, Some(leader.name.as_str()))
+                .expect("应找到底薪播报");
+        let candidates = collect_income_candidates(&records, 0, 600_000);
+        assert_eq!(candidates.len(), 2, "两笔整金先进入候选");
+        let filtered: Vec<IncomeCandidate> = candidates
+            .into_iter()
+            .filter(|candidate| candidate.time_sec > announcement.time_sec)
+            .collect();
+        assert_eq!(filtered.len(), 1, "底薪播报之前的卖装备收入应被排除");
+        let resolution = resolve_income_amount(
+            &filtered,
+            90,
+            Some(announcement.salary),
+            Some(announcement.time_sec),
+            None,
+        );
+        assert!(resolution.income_matched);
+        assert!(!resolution.income_review_required);
+        assert_eq!(resolution.total_gold, 710);
+        assert_eq!(resolution.income_time_sec, Some(310));
     }
 
     #[test]
@@ -13875,6 +15500,38 @@ mod tests {
     /// 构造购买记录
     fn make_purchase(count: u32, total_price: i64) -> PurchaseInfo {
         PurchaseInfo { count, total_price }
+    }
+
+    /// 测试：购买记录段不依赖分类——分类缺失（unknown）的物品也必须记录
+    ///（2026-12-13 发白少案：拍下《惊羽诀·秘卷》5000 金，因掉落表缺口分类失败，
+    /// 旧逻辑 notes 只列分类成功的装备，购买痕迹丢失）
+    #[test]
+    fn test_purchases_note_independent_of_classification() {
+        let mut purchased = HashMap::new();
+        // 两个物品均无分类信息（模拟分类失败/unknown）
+        purchased.insert("《惊羽诀·秘卷》".to_string(), make_purchase(1, 5000));
+        purchased.insert("飒野指环".to_string(), make_purchase(1, 2000));
+
+        let note = purchases_note(&purchased)
+            .expect("有购买记录时 notes 应包含购买段");
+        assert!(
+            note.contains("《惊羽诀·秘卷》"),
+            "分类失败的物品也必须出现在购买记录: {}",
+            note
+        );
+        assert!(note.contains("飒野指环"), "全部购买物品都应列出: {}", note);
+        assert!(note.starts_with("购买: "), "购买段前缀应为「购买:」: {}", note);
+        // 名称排序稳定
+        let idx_book = note.find("《惊羽诀·秘卷》").unwrap();
+        let idx_ring = note.find("飒野指环").unwrap();
+        assert!(idx_book < idx_ring, "物品应按名称排序");
+    }
+
+    /// 测试：无购买记录时购买段为 None（notes 不写该栏目）
+    #[test]
+    fn test_purchases_note_empty() {
+        let purchased: HashMap<String, PurchaseInfo> = HashMap::new();
+        assert!(purchases_note(&purchased).is_none());
     }
 
     /// 测试：空购买记录应返回空散件清单
@@ -18286,6 +19943,73 @@ mod tests {
             value["bossIds"],
             serde_json::json!(["luoyangzhizhan_1"]),
             "bossIds 应保留旧值并与新值合并"
+        );
+    }
+
+    /// 记录已判定 pending 后，后续轮询即使因新增收入候选需人工核对而重算为
+    /// scanning，也不得把状态回退——否则副本已结算、角色仍在线时会长期锁在
+    /// 「副本进行中」。
+    ///
+    /// 回归来源：2026-12-13 唐宝宝 25人英雄洛阳之战，02:32 收入单候选自动入账
+    /// 判 pending；02:35 第二笔整金（补贴/补发）入账后候选变 2 笔待核对，记录被
+    /// 更新回 scanning，直到 02:38 角色切走才恢复 pending。
+    #[test]
+    fn test_upsert_keeps_pending_when_rescan_requires_income_review() {
+        let (conn, _temp_dir) = create_scan_test_db();
+        let (account_id, role_id) = create_test_account_role(&conn);
+        let start_time = 1_700_000_000_000_i64;
+        let record_id = "auto-record-1";
+        let jcl = "2026-12-13-01-16-17-25人英雄洛阳之战(836)-突利和顺(139360).jcl";
+        insert_pending_auto_record(
+            &conn,
+            &account_id,
+            &role_id,
+            record_id,
+            "25人英雄洛阳之战",
+            start_time,
+            50_000,
+            None,
+            &[jcl],
+            &["掉落A"],
+        );
+
+        let instance = build_upsert_test_instance(&account_id, "25人英雄洛阳之战", start_time);
+        upsert_raid_drop_record(
+            &conn,
+            &instance,
+            &["掉落A".to_string()],
+            &HashMap::new(),
+            &[],
+            &["突利和顺".to_string()],
+            &Some(role_id.clone()),
+            "唐宝宝",
+            "梦江南",
+            "电信区",
+            "洛阳之战",
+            "25人英雄洛阳之战",
+            0,
+            None,
+            &[],
+            true, // 收入候选需人工核对
+            0,
+            &[jcl.to_string()],
+            "scanning",
+            &[],
+        )
+        .expect("upsert 应成功");
+
+        let (status, data): (String, String) = conn
+            .query_row(
+                "SELECT status, data FROM records WHERE id = ?1",
+                params![record_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("应能读取记录");
+        assert_eq!(status, "pending", "已完成记录不得回退为 scanning");
+        let value: serde_json::Value = serde_json::from_str(&data).expect("data 应为 JSON");
+        assert_eq!(
+            value["status"], "pending",
+            "data.status 也必须与表状态一致，保持 pending"
         );
     }
 

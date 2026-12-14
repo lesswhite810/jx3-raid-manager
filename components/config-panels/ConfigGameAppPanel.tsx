@@ -602,7 +602,7 @@ export const ConfigGameAppPanel: React.FC<ConfigGameAppPanelProps> = ({
                             <span className={ROW_LABEL_CLASS}>JCL 缓存</span>
                             <div className="flex-1 flex items-center justify-between gap-4 min-w-0">
                                 <p className={`${ROW_HINT_CLASS} min-w-0`}>
-                                    清空副本战斗日志解析缓存，下次扫描会重新解析所有 JCL 文件
+                                    清空副本战斗日志的解析与参战名单缓存，下次扫描会重新解析所有 JCL 文件
                                 </p>
                                 <button
                                     onClick={handleClearJclCache}

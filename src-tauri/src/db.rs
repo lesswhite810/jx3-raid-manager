@@ -1636,6 +1636,8 @@ fn ensure_baseline_tables(conn: &Connection) -> Result<(), String> {
         );
 
         -- JCL 解析缓存表（跨会话复用，避免重复解析 GBK 编码的 JCL 文件）
+        -- 一行对应一份 JCL 文件的全部解析内容：战斗判定 + 参战名单。
+        -- players/early_dead 为 JSON 字符串数组；NULL 表示名单尚未解析（按需回源补解析）。
         CREATE TABLE IF NOT EXISTS jcl_cache (
             file_path TEXT PRIMARY KEY,
             file_mtime INTEGER NOT NULL,
@@ -1643,6 +1645,8 @@ fn ensure_baseline_tables(conn: &Connection) -> Result<(), String> {
             fight_start_ms INTEGER NOT NULL,
             fight_end_ms INTEGER NOT NULL,
             is_kill INTEGER NOT NULL,
+            players TEXT,
+            early_dead TEXT,
             cached_at TEXT NOT NULL
         );
 
@@ -1785,7 +1789,11 @@ fn ensure_records_columns(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// 确保 jcl_cache 表存在（V14 新增，JCL 解析缓存）
+/// 确保 jcl_cache 表存在并具备名单列（V14 新增，JCL 解析缓存）
+///
+/// 2026-12-14 起名单缓存并入本表（players/early_dead 两列）：老库缺列时
+/// ALTER TABLE ADD COLUMN 补齐，无需 schema 版本迁移；同时清理已弃用的
+/// jcl_roster_cache 遗留表（纯缓存，DROP 无损）。
 fn ensure_jcl_cache_table(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         r#"
@@ -1796,11 +1804,37 @@ fn ensure_jcl_cache_table(conn: &Connection) -> Result<(), String> {
             fight_start_ms INTEGER NOT NULL,
             fight_end_ms INTEGER NOT NULL,
             is_kill INTEGER NOT NULL,
+            players TEXT,
+            early_dead TEXT,
             cached_at TEXT NOT NULL
         );
         "#,
     )
     .map_err(|e| format!("创建 jcl_cache 表失败: {}", e))?;
+
+    // 老库升级：探测缺失的名单列并补齐
+    let existing: Vec<String> = {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(jcl_cache)")
+            .map_err(|e| format!("探测 jcl_cache 表结构失败: {}", e))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| format!("探测 jcl_cache 表结构失败: {}", e))?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    for (column, ddl) in [
+        ("players", "ALTER TABLE jcl_cache ADD COLUMN players TEXT"),
+        ("early_dead", "ALTER TABLE jcl_cache ADD COLUMN early_dead TEXT"),
+    ] {
+        if !existing.iter().any(|c| c.eq_ignore_ascii_case(column)) {
+            conn.execute_batch(ddl)
+                .map_err(|e| format!("jcl_cache 补列 {} 失败: {}", column, e))?;
+        }
+    }
+
+    // 名单缓存并入 jcl_cache 后，清理弃用的遗留表（纯缓存，无业务数据）
+    conn.execute_batch("DROP TABLE IF EXISTS jcl_roster_cache;")
+        .map_err(|e| format!("清理遗留 jcl_roster_cache 表失败: {}", e))?;
     Ok(())
 }
 
@@ -2493,6 +2527,8 @@ fn create_latest_schema(conn: &Connection) -> Result<(), String> {
         );
 
         -- JCL 解析缓存表（跨会话复用，避免重复解析 GBK 编码的 JCL 文件）
+        -- 一行对应一份 JCL 文件的全部解析内容：战斗判定 + 参战名单。
+        -- players/early_dead 为 JSON 字符串数组；NULL 表示名单尚未解析（按需回源补解析）。
         CREATE TABLE IF NOT EXISTS jcl_cache (
             file_path TEXT PRIMARY KEY,
             file_mtime INTEGER NOT NULL,
@@ -2500,6 +2536,8 @@ fn create_latest_schema(conn: &Connection) -> Result<(), String> {
             fight_start_ms INTEGER NOT NULL,
             fight_end_ms INTEGER NOT NULL,
             is_kill INTEGER NOT NULL,
+            players TEXT,
+            early_dead TEXT,
             cached_at TEXT NOT NULL
         );
 

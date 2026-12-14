@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 const JX3BOX_DROP_API_BASE: &str = "https://node.jx3box.com/fb/drop/v2";
 const JX3BOX_ITEM_MERGED_API_BASE: &str = "https://node.jx3box.com/item_merged/id";
+/// JX3Box 物品搜索接口（keyword 搜索），用于掉落表缺口物品的兜底分类
+const JX3BOX_ITEM_SEARCH_API_BASE: &str = "https://node.jx3box.com/item/search";
 /// 魔盒交易行成交聚合接口（物品页"价格走势/成交记录"图表同款数据源）。
 /// POST JSON: { item_id, server, aggregate_type: "hourly" | "daily" }，
 /// 返回按时段聚合的真实成交均价与成交量数组（非挂单快照）。
@@ -90,6 +92,20 @@ pub struct DropItem {
 struct DropApiResponse {
     #[serde(default)]
     list: Vec<DropItem>,
+}
+
+/// JX3Box item/search 接口响应外层（code/msg/data）
+#[derive(Debug, Deserialize)]
+struct ItemSearchResponse {
+    #[serde(rename = "data")]
+    data: ItemSearchPayload,
+}
+
+/// item/search 接口 data 内层（分页字段 + 物品列表，列表字段名与 item_merged 相同）
+#[derive(Debug, Deserialize)]
+struct ItemSearchPayload {
+    #[serde(rename = "data", default)]
+    items: Vec<ItemMerged>,
 }
 
 /// JX3Box item_merged 接口布尔字段的容错反序列化。
@@ -437,8 +453,92 @@ pub async fn classify_drops(
         uncached_items.len()
     );
 
+    // 入库时记录当前赛季（item/search 兜底与主流程共用）
+    let current_season_id = crate::db::query_current_season_id(&conn);
+
+    // 4.5 item/search 兜底：完全不在副本掉落表中的名字（JX3Box 数据缺口，
+    // 如 25 人英雄洛阳之战(836) 的秘籍类物品——掉落表 471 条中 AucGenre=24 计数为 0），
+    // 按关键词搜索物品详情，仅当存在与名称完全相等的物品时才分类并入库，
+    // 避免模糊匹配把不相关物品错误分类。
+    let matched_names: std::collections::HashSet<&str> = uncached_items
+        .iter()
+        .map(|d| d.item_name.as_str())
+        .collect();
+    let search_fallback_names: Vec<String> = uncached_names
+        .iter()
+        .filter(|n| !matched_names.contains(*n))
+        .map(|n| n.to_string())
+        .collect();
+    if !search_fallback_names.is_empty() {
+        info!(
+            "[DropTable] {} 条未命中物品不在副本可能掉落中，走 item/search 兜底: {:?}",
+            search_fallback_names.len(),
+            search_fallback_names
+        );
+        let mut synthetic_drops: Vec<DropItem> = Vec::new();
+        let mut search_merged: Vec<ItemMerged> = Vec::new();
+        for name in &search_fallback_names {
+            match fetch_item_by_search(name).await {
+                Ok(Some(hit)) => {
+                    let (item_type, item_id) = match parse_item_key(&hit.id) {
+                        Ok(v) => v,
+                        Err(()) => {
+                            warn!(
+                                "[DropTable] item/search 兜底: 物品 '{}' 的 id '{}' 无法解析",
+                                name, hit.id
+                            );
+                            continue;
+                        }
+                    };
+                    synthetic_drops.push(DropItem {
+                        map_id,
+                        item_type,
+                        item_id,
+                        item_ext_id: 0,
+                        item_name: hit.name.clone(),
+                        item_quality: hit.quality.unwrap_or(0) as i32,
+                        item_icon_id: hit.icon_id.unwrap_or(0) as i32,
+                        boss_name: String::new(),
+                        applicable_school_ids: None,
+                        id: 0,
+                    });
+                    search_merged.push(hit);
+                }
+                Ok(None) => {
+                    info!("[DropTable] item/search 兜底: '{}' 无同名物品", name);
+                }
+                Err(e) => {
+                    warn!("[DropTable] item/search 兜底查询失败 '{}': {}", name, e);
+                }
+            }
+        }
+        if !synthetic_drops.is_empty() {
+            let synthetic_refs: Vec<&DropItem> = synthetic_drops.iter().collect();
+            save_items_to_db(
+                &mut conn,
+                map_id,
+                raid_name,
+                &synthetic_refs,
+                &search_merged,
+                current_season_id,
+            )?;
+            let search_names: Vec<String> = synthetic_drops
+                .iter()
+                .map(|d| d.item_name.clone())
+                .collect();
+            let search_categories = query_categories_by_names(&conn, &search_names)?;
+            info!(
+                "[DropTable] item/search 兜底分类入库 {} 条: {:?}",
+                search_categories.len(),
+                search_categories
+            );
+            cached_categories.extend(search_categories);
+        }
+    }
+
     if uncached_items.is_empty() {
-        // 未命中物品不在副本可能掉落中，直接返回已缓存的分类
+        // 未命中物品全部不在副本可能掉落中：应用离线名称规则兜底后返回
+        apply_name_rule_fallback(&mut cached_categories, actual_drop_names);
         return Ok(cached_categories);
     }
 
@@ -454,7 +554,6 @@ pub async fn classify_drops(
     );
 
     // 6. 分类并入库（记录入库时的当前赛季，供下个赛季的缓存失效检查比对）
-    let current_season_id = crate::db::query_current_season_id(&conn);
     save_items_to_db(
         &mut conn,
         map_id,
@@ -471,6 +570,10 @@ pub async fn classify_drops(
     // 8. 合并缓存分类和新分类
     let mut all_categories = cached_categories;
     all_categories.extend(new_categories);
+
+    // 8.5 离线名称规则兜底：对 API 全部未命中的名字应用名称特征规则
+    //（内存级，不入库，规则演进无需清理缓存）
+    apply_name_rule_fallback(&mut all_categories, actual_drop_names);
 
     Ok(all_categories)
 }
@@ -1184,6 +1287,73 @@ pub fn classify_item(item: &ItemMerged) -> String {
         "trinket" => classify_trinket(item),
         "other" => classify_other(item),
         _ => "unknown".to_string(),
+    }
+}
+
+/// 按名称搜索 JX3Box 物品详情（item/search 接口）。
+///
+/// 仅当返回结果中存在与关键词**完全同名**的物品时才返回该物品，
+/// 避免模糊匹配把不相关物品错误分类。
+async fn fetch_item_by_search(keyword: &str) -> Result<Option<ItemMerged>, DropTableError> {
+    let resp = http_client()
+        .get(JX3BOX_ITEM_SEARCH_API_BASE)
+        .query(&[("keyword", keyword), ("client", "std")])
+        .header("Accept", "application/json")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        warn!(
+            "[DropTable] item/search 接口返回非 2xx: {}",
+            resp.status()
+        );
+        return Err(DropTableError::Database(format!(
+            "JX3Box item/search 接口返回状态码: {}",
+            resp.status()
+        )));
+    }
+
+    let body: ItemSearchResponse = resp.json().await?;
+    Ok(body
+        .data
+        .items
+        .into_iter()
+        .find(|it| it.name == keyword))
+}
+
+/// 解析 "ItemType_ItemID" 形式的物品键（如 "5_45800"）
+fn parse_item_key(id: &str) -> Result<(i32, i64), ()> {
+    let (type_part, id_part) = id.split_once('_').ok_or(())?;
+    let item_type = type_part.parse::<i32>().map_err(|_| ())?;
+    let item_id = id_part.parse::<i64>().map_err(|_| ())?;
+    Ok((item_type, item_id))
+}
+
+/// 离线名称规则兜底（内存级，不入库）。
+///
+/// 背景：JX3Box 副本掉落表（drop/v2）不含秘籍类物品（如 25 人英雄洛阳之战
+/// 的《惊羽诀·秘卷》，836 掉落表 471 条中 AucGenre=24 计数为 0），交集式分类
+/// 对这类物品永远无法命中，item/search 也不可用时（断网/接口异常）需要兜底。
+/// 拍卖行播报的秘卷物品名固定为「《心法名·秘卷》」，名称特征稳定，
+/// 直接按名称归类，保证秘籍特殊掉落统计不丢。
+fn fallback_category_by_name(name: &str) -> Option<&'static str> {
+    if name.contains("·秘卷") {
+        return Some("secret_book");
+    }
+    None
+}
+
+/// 对仍无分类的物品应用离线名称规则
+fn apply_name_rule_fallback(categories: &mut HashMap<String, String>, names: &[String]) {
+    for name in names {
+        if categories.contains_key(name) {
+            continue;
+        }
+        if let Some(category) = fallback_category_by_name(name) {
+            info!("[DropTable] 名称规则兜底: '{}' -> {}", name, category);
+            categories.insert(name.clone(), category.to_string());
+        }
     }
 }
 
@@ -1985,5 +2155,135 @@ mod tests {
         }
 
         println!("========== 部分缓存命中测试通过 ==========");
+    }
+
+    /// 离线名称规则兜底：秘卷类物品归 secret_book，普通物品不误判
+    #[test]
+    fn test_fallback_category_by_name() {
+        assert_eq!(
+            fallback_category_by_name("《惊羽诀·秘卷》"),
+            Some("secret_book"),
+            "心法秘卷（带书名号）应归 secret_book"
+        );
+        assert_eq!(
+            fallback_category_by_name("北傲诀·秘卷"),
+            Some("secret_book"),
+            "不带书名号的秘卷也应归 secret_book"
+        );
+        assert_eq!(
+            fallback_category_by_name("河清砂·腰坠（体质）"),
+            None,
+            "普通饰品不应误判为秘卷"
+        );
+        assert_eq!(
+            fallback_category_by_name("侠客秘籍"),
+            None,
+            "「秘籍」字样但非秘卷的物品不触发规则"
+        );
+    }
+
+    /// 名称规则兜底：只填充缺失分类，不覆盖已有分类
+    #[test]
+    fn test_apply_name_rule_fallback() {
+        let mut categories = HashMap::new();
+        categories.insert("《北傲诀·秘卷》".to_string(), "material".to_string());
+        let names = vec![
+            "《北傲诀·秘卷》".to_string(), // 已有分类，应保留
+            "《惊羽诀·秘卷》".to_string(), // 缺失，应补 secret_book
+            "元元衣·少林".to_string(),     // 非秘卷，保持缺失
+        ];
+        apply_name_rule_fallback(&mut categories, &names);
+        assert_eq!(categories.get("《北傲诀·秘卷》").unwrap(), "material");
+        assert_eq!(categories.get("《惊羽诀·秘卷》").unwrap(), "secret_book");
+        assert!(!categories.contains_key("元元衣·少林"));
+    }
+
+    /// 物品键解析："ItemType_ItemID" → (i32, i64)
+    #[test]
+    fn test_parse_item_key() {
+        assert_eq!(parse_item_key("5_45800"), Ok((5, 45800)));
+        assert_eq!(parse_item_key("0_1"), Ok((0, 1)));
+        assert!(parse_item_key("45800").is_err(), "缺少下划线应失败");
+        assert!(parse_item_key("a_b").is_err(), "非数字应失败");
+    }
+
+    /// item/search 响应反序列化：真实接口返回结构（含 code/msg/data.data 嵌套）
+    #[test]
+    fn test_item_search_response_deserialization() {
+        // 摘自 https://node.jx3box.com/item/search?keyword=《惊羽诀·秘卷》 的真实响应
+        let json = r#"{
+            "code": 200,
+            "msg": "物品列表",
+            "data": {
+                "current_page": 1,
+                "per_page": 10,
+                "total": 1,
+                "data": [{
+                    "id": "5_45800",
+                    "UiID": 260944,
+                    "Source": "other",
+                    "SourceID": 45800,
+                    "Name": "《惊羽诀·秘卷》",
+                    "Genre": 24,
+                    "SubType": 2,
+                    "AucGenre": 24,
+                    "AucSubType": null,
+                    "Quality": 4,
+                    "IsEquip": false,
+                    "CanConsume": 1,
+                    "CanTrade": true,
+                    "CanDestroy": true,
+                    "GetType": null,
+                    "Price": 1,
+                    "IconID": 2273,
+                    "ItemExtID": null
+                }]
+            }
+        }"#;
+        let body: ItemSearchResponse =
+            serde_json::from_str(json).expect("item/search 响应应可反序列化");
+        assert_eq!(body.data.items.len(), 1);
+        let item = &body.data.items[0];
+        assert_eq!(item.name, "《惊羽诀·秘卷》");
+        assert_eq!(item.auc_genre, Some(24));
+        assert_eq!(item.sub_type, Some(2));
+        // 用与 item_merged 相同的分类规则应得到 secret_book
+        assert_eq!(classify_item(item), "secret_book");
+    }
+
+    /// 端到端验证：掉落表缺口物品的兜底分类（2026-12-13 发白少案回归测试）
+    ///
+    /// 场景：25 人英雄洛阳之战(836) 的 JX3Box 掉落表不含秘籍类物品，
+    /// 《惊羽诀·秘卷》此前永远无法命中交集 → unknown → hasSecretBook=false。
+    /// 修复后应通过 item/search 兜底或名称规则兜底得到 secret_book。
+    ///
+    /// 运行方式：cargo test test_e2e_secret_book_fallback -- --ignored --nocapture
+    #[test]
+    #[ignore] // 需要网络访问 jx3box API；使用隔离临时数据库，不操作生产库
+    fn test_e2e_secret_book_fallback() {
+        let map_id: i64 = 836;
+        let raid_name = "25人英雄洛阳之战";
+        let drop_names = vec!["《惊羽诀·秘卷》".to_string()];
+
+        let _temp_guard = setup_isolated_test_db();
+        let conn = crate::db::init_db().expect("init_db 失败");
+        conn.execute("DELETE FROM drop_items", []).expect("清空 drop_items 失败");
+        drop(conn);
+
+        let result = classify_drops_sync(map_id, Some(raid_name), &drop_names)
+            .expect("classify_drops_sync 失败");
+        println!("分类结果: {:?}", result);
+
+        assert_eq!(
+            result.get("《惊羽诀·秘卷》"),
+            Some(&"secret_book".to_string()),
+            "秘卷应归为 secret_book（item/search 兜底或名称规则兜底）"
+        );
+
+        // 第二次调用应命中缓存/兜底，结果一致
+        let result2 = classify_drops_sync(map_id, Some(raid_name), &drop_names)
+            .expect("第二次 classify_drops_sync 失败");
+        assert_eq!(result, result2, "两次调用结果应一致");
+        println!("========== 秘卷兜底分类端到端验证通过 ==========");
     }
 }
