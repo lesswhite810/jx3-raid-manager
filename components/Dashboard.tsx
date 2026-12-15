@@ -420,21 +420,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-          {/* 本期总收入（含散件副标签） */}
+          {/* 本期总收入（含散件预期净收入副标签） */}
           <div className="rounded-lg border border-ds-success-soft/60 bg-ds-success-soft/60 p-3 dark:border-ds-success-soft/30 dark:bg-ds-success-soft/10">
             <div className="text-xs font-medium text-ds-success-strong dark:text-ds-success-strong">本期总收入</div>
-            <div className="mt-1.5 text-2xl font-bold text-ds-success dark:text-ds-success">
+            <div className="mt-1 text-2xl font-bold text-ds-success dark:text-ds-success">
               <MoneyBar amount={stats.totalGold} iconSize={22} />
             </div>
-            {(stats.totalScrapsValue ?? 0) > 0 && (
+            {((stats.totalScrapsValue ?? 0) > 0 || (stats.totalScrapsExpense ?? 0) > 0) && (
               <div
-                className="mt-1 text-xs text-muted"
-                title="散件估价：白名单材料与 0 金装备的市场价估算；散件支出：白名单材料的实际购买花费（装备/小铁等其他购买不计入）"
+                className="mt-0.5 text-xs text-muted"
+                title="散件预期净收入 = 散件估价 − 散件支出；估价为白名单材料与 0 金装备的市场价估算，支出为白名单材料的实际购买花费；收支明细请在详情中查看"
               >
-                散件估价 <MoneyBar amount={stats.totalScrapsValue ?? 0} iconSize={12} />
-                {(stats.totalScrapsExpense ?? 0) > 0 && (
-                  <> · 散件支出 <MoneyBar amount={stats.totalScrapsExpense ?? 0} iconSize={12} /></>
-                )}
+                散件预期净收入 <MoneyBar amount={(stats.totalScrapsValue ?? 0) - (stats.totalScrapsExpense ?? 0)} iconSize={12} />
               </div>
             )}
           </div>
