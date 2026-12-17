@@ -120,7 +120,8 @@ const renderCellText = (cell: CdCell): string => {
 const renderActivityText = (cell: CdActivityCell): string => {
   if (cell.status === 'na') return CELL_TEXT.na;
   if (cell.status === 'pending') return CELL_TEXT.pending;
-  return `${cell.clearedCount}/${cell.totalCount}`;
+  const base = `${cell.clearedCount}/${cell.totalCount}`;
+  return cell.extraCount && cell.extraCount > 0 ? `${base} +${cell.extraCount}` : base;
 };
 
 const formatEquipmentScore = (score?: number): string => {
@@ -840,7 +841,7 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
                                 ? `${cleanRoleName(row.roleName)} · 试炼之地进行中${cell.inProgressLabel ? `（${cell.inProgressLabel}）` : ''}，尚未出终局${cell.status === 'pending' ? '；另有记录待确认' : ''}（点击查看试炼记录）`
                                 : cell.status === 'pending'
                                   ? `${cleanRoleName(row.roleName)} · 试炼之地有记录待确认（点击查看并确认）`
-                                  : `${cleanRoleName(row.roleName)} · 试炼之地本周翻牌 ${cell.clearedCount}/${cell.totalCount}（${cellActionHint(cell.status)}）`}
+                                  : `${cleanRoleName(row.roleName)} · 试炼之地本周翻牌 ${cell.clearedCount}/${cell.totalCount}${cell.extraCount && cell.extraCount > 0 ? `，另有层首通额外 ${cell.extraCount} 次（不占周额度）` : ''}（${cellActionHint(cell.status)}）`}
                           >
                             <span className="inline-flex items-center justify-center gap-1">
                               {isInProgress && <Loader2 size={12} className="animate-spin shrink-0" />}

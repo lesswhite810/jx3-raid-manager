@@ -4,7 +4,7 @@ import { calculateBossCooldowns } from './bossCooldownManager';
 import { getRaidKey } from './raidUtils';
 import { shouldShowClientRoleInRaid } from './raidVersionUtils';
 import { buildWeeklyRaidGroups, isCurrentSeasonRaid, SeasonContext } from './weeklyRaids';
-import { getTrialWeeklyDrawProgress } from './trialWeeklyDrawProgress';
+import { getTrialWeeklyDrawProgress, TRIAL_WEEKLY_DRAW_TARGET } from './trialWeeklyDrawProgress';
 import { TrialProgressPeriod } from './trialProgress';
 import { shouldShowRoleByLevel } from './roleLevelFilter';
 import { isRaidRoleDisabled, RaidRoleVisibilityMap } from './raidRoleUtils';
@@ -64,6 +64,8 @@ export interface CdActivityCell {
   clearedCount: number;
   /** 本周目标次数 */
   totalCount: number;
+  /** 试炼列专用：本周层首通提供的额外翻牌次数，不占周额度。 */
+  extraCount?: number;
   /**
    * 试炼列专用：该角色是否有正在打但尚未出终局的试炼。
    * 进行中还没出终局，与翻牌次数是正交信息，叠加在四态之上展示。
@@ -167,8 +169,8 @@ export interface BuildRaidCdOverviewOptions {
 const PLAYER_COUNT_ORDER: Record<number, number> = { 10: 0, 25: 1 };
 const DIFFICULTY_ORDER: Record<string, number> = { '普通': 0, '英雄': 1, '挑战': 2 };
 
-/** 试炼之地每周目标翻牌次数，与详情页「三次打满」口径一致 */
-export const TRIAL_WEEKLY_TARGET = 3;
+/** 试炼之地每周基础翻牌次数；层首通翻牌不占用该额度。 */
+export const TRIAL_WEEKLY_TARGET = TRIAL_WEEKLY_DRAW_TARGET;
 
 /** 百战每周目标次数 */
 export const BAIZHAN_WEEKLY_TARGET = 1;
@@ -490,7 +492,12 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
         safeTrialRecords.filter(record => record.roleId === roleId),
         { weekStart: getLastMonday(now), progressPeriod: trialProgressPeriod },
       );
-      const cell = resolveActivityCell(progress.drawCount, TRIAL_WEEKLY_TARGET, progress.pendingRunCount > 0);
+      const cell = resolveActivityCell(
+        progress.weeklyUsedDrawCount,
+        TRIAL_WEEKLY_TARGET,
+        progress.pendingRunCount > 0,
+      );
+      cell.extraCount = progress.firstClearDrawCount;
       const inProgress = findTrialInProgress(account, roleName);
       if (inProgress) {
         cell.inProgress = true;

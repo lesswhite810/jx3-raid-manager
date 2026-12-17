@@ -1083,6 +1083,7 @@ fn scan_jcl_files(
 ///
 /// 两个返回列表互斥：试炼之地的 JCL 只会出现在 `trial_jcl_files`，绝不进入
 /// `regular_jcl_files`。需要「任意下一场战斗（含试炼）」的调用方自行合并两个列表。
+#[cfg(test)]
 fn scan_jcl_files_with_trial_context(
     account_dir: &Path,
     since_ms: i64,
@@ -1090,9 +1091,44 @@ fn scan_jcl_files_with_trial_context(
     end_ms: i64,
     trial_context_start_ms: i64,
 ) -> Result<(Vec<JclFileInfo>, Vec<JclFileInfo>, bool), String> {
+    let scanned = scan_jcl_files_with_trial_history(
+        account_dir,
+        since_ms,
+        start_ms,
+        end_ms,
+        trial_context_start_ms,
+    )?;
+    Ok((
+        scanned.regular,
+        scanned.trial_context,
+        scanned.has_current_session_trial,
+    ))
+}
+
+/// 一次目录枚举的结果。试炼日志分为当前解析上下文与更早的历史候选：
+/// 历史只提供文件名和元数据，只有试炼解析器发现待补终局时才按需回读内容。
+struct ScannedJclFiles {
+    regular: Vec<JclFileInfo>,
+    trial_context: Vec<JclFileInfo>,
+    trial_history: Vec<JclFileInfo>,
+    has_current_session_trial: bool,
+}
+
+fn scan_jcl_files_with_trial_history(
+    account_dir: &Path,
+    since_ms: i64,
+    start_ms: i64,
+    end_ms: i64,
+    trial_context_start_ms: i64,
+) -> Result<ScannedJclFiles, String> {
     let combat_logs_dir = account_dir.join("userdata").join("combat_logs");
     if !combat_logs_dir.exists() {
-        return Ok((Vec::new(), Vec::new(), false));
+        return Ok(ScannedJclFiles {
+            regular: Vec::new(),
+            trial_context: Vec::new(),
+            trial_history: Vec::new(),
+            has_current_session_trial: false,
+        });
     }
     // 没有任何本进程新增 JCL 时，不必为了试炼上下文每 30 秒枚举、探测并解析
     // 本周旧日志；下一份新 JCL 写入会更新目录 mtime，再走完整的单次枚举。
@@ -1104,7 +1140,12 @@ fn scan_jcl_files_with_trial_context(
                 .map(|duration| duration.as_millis() as i64)
                 .unwrap_or(0);
             if dir_mtime_ms < since_ms {
-                return Ok((Vec::new(), Vec::new(), false));
+                return Ok(ScannedJclFiles {
+                    regular: Vec::new(),
+                    trial_context: Vec::new(),
+                    trial_history: Vec::new(),
+                    has_current_session_trial: false,
+                });
             }
         }
     }
@@ -1134,13 +1175,12 @@ fn scan_jcl_files_full_range(
     start_ms: i64,
     end_ms: i64,
     trial_context_start_ms: i64,
-) -> Result<(Vec<JclFileInfo>, Vec<JclFileInfo>, bool), String> {
+) -> Result<ScannedJclFiles, String> {
     let start_date = (start_ms > 0).then(|| timestamp_to_local_date_string(start_ms));
-    let trial_start_date = (trial_context_start_ms > 0)
-        .then(|| timestamp_to_local_date_string(trial_context_start_ms));
     let end_date = (end_ms > 0).then(|| timestamp_to_local_date_string(end_ms));
     let mut regular_jcl_files = Vec::new();
-    let mut trial_jcl_files = Vec::new();
+    let mut trial_context_files = Vec::new();
+    let mut trial_history_files = Vec::new();
     let mut skipped_old = 0u32;
     let mut skipped_out_of_range = 0u32;
     let mut failed_parse = 0u32;
@@ -1162,16 +1202,20 @@ fn scan_jcl_files_full_range(
 
         let file_name = entry.file_name().to_string_lossy().to_string();
         let is_trial = file_name.contains("-试炼之地(");
-        let in_date_range = |range_start: Option<&String>| {
-            extract_date_prefix(&file_name).is_none_or(|date| {
-                range_start.is_none_or(|start| date.as_str() >= start.as_str())
-                    && end_date
-                        .as_ref()
-                        .is_none_or(|end| date.as_str() <= end.as_str())
-            })
-        };
-        let in_regular_date_range = in_date_range(start_date.as_ref());
-        let in_trial_date_range = is_trial && in_date_range(trial_start_date.as_ref());
+        let in_regular_date_range = extract_date_prefix(&file_name).is_none_or(|date| {
+            start_date
+                .as_ref()
+                .is_none_or(|start| date.as_str() >= start.as_str())
+                && end_date
+                    .as_ref()
+                    .is_none_or(|end| date.as_str() <= end.as_str())
+        });
+        // 试炼历史不设起始日期：只要在本次输出上界之前，都先保留文件名候选，
+        // 内容是否读取由解析器按需决定。常规团本仍严格受 start_date 约束。
+        let in_trial_date_range = is_trial
+            && end_date.as_ref().is_none_or(|end| {
+                extract_date_prefix(&file_name).is_none_or(|date| date.as_str() <= end.as_str())
+            });
         if !in_regular_date_range && !in_trial_date_range {
             skipped_out_of_range += 1;
             continue;
@@ -1187,6 +1231,9 @@ fn scan_jcl_files_full_range(
             && (end_ms <= 0 || info.timestamp < end_ms);
         let in_trial_context = info.raid_display_name == TRIAL_DISPLAY_NAME
             && (trial_context_start_ms <= 0 || info.timestamp >= trial_context_start_ms)
+            && (end_ms <= 0 || info.timestamp < end_ms);
+        let in_trial_history = info.raid_display_name == TRIAL_DISPLAY_NAME
+            && !in_trial_context
             && (end_ms <= 0 || info.timestamp < end_ms);
         // 常规团本仍按原窗口读取 mtime；试炼则只为可能作为本次终局来源的周内
         // 文件读取一次 mtime。这样文件名早于扫描下界、但终局消息晚于下界的
@@ -1219,25 +1266,30 @@ fn scan_jcl_files_full_range(
         }
 
         if in_trial_context {
-            trial_jcl_files.push(info);
+            trial_context_files.push(info);
+        } else if in_trial_history {
+            trial_history_files.push(info);
         }
     }
 
     regular_jcl_files.sort_by_key(|file| file.timestamp);
-    trial_jcl_files.sort_by_key(|file| file.timestamp);
+    trial_context_files.sort_by_key(|file| file.timestamp);
+    trial_history_files.sort_by_key(|file| file.timestamp);
     log::info!(
-        "[DropScanner] JCL 单次扫描完成: 常规窗口 {} 个, 试炼周上下文 {} 个, 跳过历史 {} 个, 跳过范围外 {} 个, 解析失败 {} 个",
+        "[DropScanner] JCL 单次扫描完成: 常规窗口 {} 个, 试炼周上下文 {} 个, 试炼历史候选 {} 个, 跳过历史 {} 个, 跳过范围外 {} 个, 解析失败 {} 个",
         regular_jcl_files.len(),
-        trial_jcl_files.len(),
+        trial_context_files.len(),
+        trial_history_files.len(),
         skipped_old,
         skipped_out_of_range,
         failed_parse
     );
-    Ok((
-        regular_jcl_files,
-        trial_jcl_files,
+    Ok(ScannedJclFiles {
+        regular: regular_jcl_files,
+        trial_context: trial_context_files,
+        trial_history: trial_history_files,
         has_current_session_trial,
-    ))
+    })
 }
 
 /// 查找指定账号在 `after_ms` 时间戳之后的第一个 JCL 文件时间戳
@@ -7014,7 +7066,7 @@ pub fn scan_raid_drops_internal(
 ///
 /// Returns `(trial_scan_start_ms, trial_context_start_ms)`. The scan start is
 /// the terminal lower bound passed to `trial::scan_trial_records`; the context
-/// start feeds `scan_jcl_files_with_trial_context` for filename range checks.
+/// start feeds `scan_jcl_files_with_trial_history` for filename range checks.
 /// Offline catch-up scans ("扫描本周") look back one extra game week so trial
 /// runs completed before the app was opened still get imported; realtime
 /// sessions keep the original tighter window so settled logs are never
@@ -7157,14 +7209,18 @@ pub fn scan_raid_drops_with_raids(
     };
     let (trial_scan_start_ms, trial_context_start_ms) =
         trial_scan_window(start_ms, trial_output_start_ms, realtime_trial_session);
-    let (jcl_files, trial_jcl_files, has_current_session_trial) =
-        scan_jcl_files_with_trial_context(
-            &account_dir,
-            process_start_ms,
-            start_ms,
-            end_ms,
-            trial_context_start_ms,
-        )?;
+    let scanned_trial_files = scan_jcl_files_with_trial_history(
+        &account_dir,
+        process_start_ms,
+        start_ms,
+        end_ms,
+        trial_context_start_ms,
+    )?;
+    let jcl_files = scanned_trial_files.regular;
+    let trial_jcl_files = scanned_trial_files.trial_context;
+    let trial_history_jcl_files = scanned_trial_files.trial_history;
+    let has_current_session_trial = scanned_trial_files.has_current_session_trial;
+
     // 常规窗口已剔除试炼之地，但有两处语义刻意要求「任意下一场战斗（不限试炼）」：
     // 实时场景广播与试炼翻牌窗口上界。这里合并一次，避免它们各自重建列表。
     let all_session_jcl_files: Vec<JclFileInfo> = {
@@ -7214,8 +7270,9 @@ pub fn scan_raid_drops_with_raids(
     // trial 模块以 path + mtime 缓存已解析事件，30 秒轮询不会反复解码未变化的 GBK
     // 战斗日志。
     let trial_scan_result = if has_current_session_trial {
-        trial::scan_trial_records(
+        trial::scan_trial_records_with_history(
             &trial_jcl_files,
+            &trial_history_jcl_files,
             &account_dir,
             account_id,
             trial_scan_start_ms,
@@ -10736,6 +10793,153 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Vec<String>>(&bosses).expect("bosses should remain JSON"),
             vec!["寅", "濯尘", "叶冬辰"]
+        );
+        fs::remove_dir_all(temp_dir).expect("temporary fixture should be removed");
+    }
+
+    #[test]
+    fn trial_history_backfills_saved_stages_from_an_earlier_game_week() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("trial-history-backfill-{}", Uuid::new_v4()));
+        let combat_logs = temp_dir.join("userdata").join("combat_logs");
+        fs::create_dir_all(&combat_logs).expect("combat logs directory should be created");
+        let uid = "123456";
+        let first_file = "2026-11-29-12-41-37-试炼之地(143)-雷神(18138).jcl";
+        let second_file = "2026-11-29-13-51-54-试炼之地(143)-濯尘(17619).jcl";
+        let final_file = "2026-12-17-00-51-20-试炼之地(143)-藤原樱奈(129670).jcl";
+        let first_ms = parse_jcl_filename(first_file).unwrap().timestamp;
+        let second_ms = parse_jcl_filename(second_file).unwrap().timestamp;
+        let final_ms = parse_jcl_filename(final_file).unwrap().timestamp;
+        let write_gbk = |file_name: &str, content: String| {
+            let (gbk, _, _) = encoding_rs::GBK.encode(&content);
+            fs::write(combat_logs.join(file_name), gbk.as_ref())
+                .expect("GBK fixture should be written");
+        };
+        let stage_log = |timestamp_ms: i64, message: &str| {
+            format!(
+                "1\t1\t{}\t0\t1\t{{true,\"服务器::U{}/1\",0}}\n1\t1\t{}\t0\t18\t{{\"{}\",\"MSG_SYS\"}}\n1\t1\t{}\t0\t18\t{{\"当前进度已保存。\",\"MSG_SYS\"}}\n",
+                timestamp_ms / 1_000 - 1,
+                uid,
+                timestamp_ms / 1_000,
+                message,
+                timestamp_ms / 1_000,
+            )
+        };
+
+        // 前两关在更早的游戏周完成并显式存档；文件 mtime 也早于本进程启动。
+        write_gbk(first_file, stage_log(first_ms, "你通过了第3层的第1关。"));
+        write_gbk(second_file, stage_log(second_ms, "你通过了第3层的第2关。"));
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let process_start_mtime_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock should be after Unix epoch")
+            .as_millis() as i64;
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        write_gbk(
+            final_file,
+            format!(
+                "1\t1\t{}\t0\t1\t{{true,\"服务器::U{}/1\",0}}\n1\t1\t{}\t0\t15\t{{\"MSG_NOTICE_GREEN\",\"你通过了第3层的所有关卡。\"}}\n",
+                final_ms / 1_000 - 1,
+                uid,
+                final_ms / 1_000,
+            ),
+        );
+
+        let context_start_ms = trial::game_week_start_ms(final_ms);
+        let start_ms = final_ms - 60_000;
+        let end_ms = final_ms + 1_000;
+        let scanned = scan_jcl_files_with_trial_history(
+            &temp_dir,
+            process_start_mtime_ms,
+            start_ms,
+            end_ms,
+            context_start_ms,
+        )
+        .expect("directory scan should succeed");
+        assert!(scanned.regular.is_empty(), "试炼日志不得进入常规团本窗口");
+        assert!(
+            scanned.has_current_session_trial,
+            "本进程终局应触发试炼解析"
+        );
+        assert_eq!(scanned.trial_context.len(), 1, "本轮上下文只含终局所在文件");
+        assert_eq!(
+            scanned.trial_history.len(),
+            2,
+            "更早游戏周的已存档关卡应作为候选历史保留"
+        );
+
+        let context_only =
+            trial::scan_trial_records(&scanned.trial_context, &temp_dir, uid, start_ms, end_ms)
+                .expect("context-only scan should parse");
+        assert_eq!(context_only.len(), 1);
+        assert_eq!(context_only[0].status, trial::TrialCandidateStatus::Pending);
+        assert_eq!(context_only[0].bosses, ["", "", "藤原樱奈"]);
+
+        let backfilled = trial::scan_trial_records_with_history(
+            &scanned.trial_context,
+            &scanned.trial_history,
+            &temp_dir,
+            uid,
+            start_ms,
+            end_ms,
+        )
+        .expect("history backfill should parse");
+        assert_eq!(backfilled.len(), 1, "历史补全不得重新导入历史终局");
+        assert_eq!(backfilled[0].status, trial::TrialCandidateStatus::Confirmed);
+        assert_eq!(backfilled[0].bosses, ["雷神", "濯尘", "藤原樱奈"]);
+        assert_eq!(backfilled[0].layer, Some(3));
+        assert_eq!(backfilled[0].completed_at_ms, final_ms);
+        assert_eq!(
+            backfilled[0].dedupe_key,
+            format!("trial:{uid}:143:{final_ms}")
+        );
+        assert_eq!(
+            backfilled.stage_signals,
+            vec![trial::TrialStageSignal {
+                map_id: 143,
+                stage: 3,
+                occurred_at_ms: final_ms,
+            }],
+            "历史关卡只能用于补全首领，不得成为本轮的关卡/截图信号"
+        );
+
+        let missing_history = vec![JclFileInfo {
+            file_name: "missing-trial-history.jcl".to_string(),
+            timestamp: first_ms,
+            raid_display_name: "试炼之地".to_string(),
+            raid_id: 143,
+            boss_name: "雷神".to_string(),
+            boss_id: 0,
+        }];
+        let mut complete_context = scanned.trial_history.clone();
+        complete_context.extend(scanned.trial_context.clone());
+        let complete = trial::scan_trial_records_with_history(
+            &complete_context,
+            &missing_history,
+            &temp_dir,
+            uid,
+            0,
+            0,
+        )
+        .expect("已完整的一轮不应读取历史");
+        assert_eq!(complete.candidates.len(), 1);
+        assert_eq!(
+            complete.candidates[0].status,
+            trial::TrialCandidateStatus::Confirmed
+        );
+
+        let history_read_error = trial::scan_trial_records_with_history(
+            &scanned.trial_context,
+            &missing_history,
+            &temp_dir,
+            uid,
+            start_ms,
+            end_ms,
+        )
+        .expect_err("待确认终局应按需读取历史");
+        assert!(
+            history_read_error.contains("missing-trial-history.jcl"),
+            "回读失败应指向对应历史文件: {history_read_error}"
         );
         fs::remove_dir_all(temp_dir).expect("temporary fixture should be removed");
     }

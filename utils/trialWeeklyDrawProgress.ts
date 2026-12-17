@@ -5,11 +5,28 @@ import { trialRecordNeedsReview } from './trialReviewState';
 export interface TrialWeeklyDrawProgress {
   /** 本周当前大版本内已观察到的翻牌次数；一次通关可以有多次。 */
   drawCount: number;
+  /** 本周首次通关的层数；每层首通提供一次不占周额度的额外翻牌。 */
+  firstClearDrawCount: number;
+  /** 本周首次通关的层号，按升序排列，供界面说明首通翻牌来源。 */
+  firstClearLayers: number[];
+  /** 本周首通记录中已观察到的额外翻牌次数；每层最多计 1 次。 */
+  firstClearUsedDrawCount: number;
+  /** 扣除已观察到的首通额外翻牌后，本周实际占用的周额度次数。 */
+  weeklyUsedDrawCount: number;
+  /** 每周 3 次基础额度还剩多少次，最小为 0。 */
+  weeklyRemainingDrawCount: number;
+  /** 本周可用翻牌总次数：每周 3 次 + 本周层首通次数。 */
+  availableDrawCount: number;
+  /** 扣除已观察翻牌后本周剩余的可翻牌次数，最小为 0。 */
+  remainingDrawCount: number;
   /** 需要用户处理的通关轮次数；同一轮无论有几项问题只计一次。 */
   pendingRunCount: number;
   /** 因手工翻牌没有日志收据时间，按父通关日期归入本周的次数。 */
   manualDateFallbackDrawCount: number;
 }
+
+/** 试炼之地每周基础翻牌次数；层首通翻牌不占用该额度。 */
+export const TRIAL_WEEKLY_DRAW_TARGET = 3;
 
 export interface TrialWeeklyDrawProgressOptions {
   /** 游戏周起点，含该时刻。 */
@@ -97,6 +114,43 @@ const isTimestampInWeek = (timestamp: number | null, weekStart: number, weekEnd:
   timestamp !== null && timestamp >= weekStart && timestamp < weekEnd
 );
 
+interface FirstClearRecord {
+  layer: number;
+  record: TrialPlaceRecord;
+  timestamp: number;
+}
+
+/**
+ * 找出当前大版本内本周首次通关的层及其对应记录。
+ *
+ * 首通资格按大版本重置，因此必须先在完整版本周期内找出每层的最早通关，
+ * 再判断该最早通关是否落在本周。同一层重复通关只算一次；待确认记录只要
+ * 已带层号，也代表观察到的首次通关，确认状态只影响待处理提示。
+ */
+const getFirstClearRecordsInWeek = (
+  records: readonly TrialPlaceRecord[],
+  progressPeriod: TrialProgressPeriod,
+  weekStart: number,
+  weekEnd: number,
+): FirstClearRecord[] => {
+  const firstClearRecords = new Map<number, FirstClearRecord>();
+
+  for (const record of records) {
+    if (!Number.isInteger(record.layer) || record.layer < 1) continue;
+    const timestamp = toTrialProgressTimestamp(record.date);
+    if (!isTimestampInProgressPeriod(timestamp, progressPeriod)) continue;
+
+    const known = firstClearRecords.get(record.layer);
+    if (known === undefined || timestamp < known.timestamp) {
+      firstClearRecords.set(record.layer, { layer: record.layer, record, timestamp });
+    }
+  }
+
+  return [...firstClearRecords.values()]
+    .filter(({ timestamp }) => isTimestampInWeek(timestamp, weekStart, weekEnd))
+    .sort((a, b) => a.layer - b.layer);
+};
+
 /** 基于本地日历推导下周起点，保持游戏周切换时刻并避免 DST 的毫秒偏移。 */
 export const getTrialWeekEnd = (weekStart: Date | number): number | null => {
   const weekStartTimestamp = toWeekBoundaryTimestamp(weekStart);
@@ -146,12 +200,30 @@ export const getTrialWeeklyDrawProgress = (
     : weekStart.getTime();
   const weekEndTimestamp = getTrialWeekEnd(weekStartTimestamp);
   if (!Number.isFinite(weekStartTimestamp) || weekEndTimestamp === null || !progressPeriod) {
-    return { drawCount: 0, pendingRunCount: 0, manualDateFallbackDrawCount: 0 };
+    return {
+      drawCount: 0,
+      firstClearDrawCount: 0,
+      firstClearLayers: [],
+      firstClearUsedDrawCount: 0,
+      weeklyUsedDrawCount: 0,
+      weeklyRemainingDrawCount: TRIAL_WEEKLY_DRAW_TARGET,
+      availableDrawCount: TRIAL_WEEKLY_DRAW_TARGET,
+      remainingDrawCount: TRIAL_WEEKLY_DRAW_TARGET,
+      pendingRunCount: 0,
+      manualDateFallbackDrawCount: 0,
+    };
   }
 
   let drawCount = 0;
   let pendingRunCount = 0;
   let manualDateFallbackDrawCount = 0;
+  const firstClearRecords = getFirstClearRecordsInWeek(
+    records,
+    progressPeriod,
+    weekStartTimestamp,
+    weekEndTimestamp,
+  );
+  const firstClearLayers = firstClearRecords.map(({ layer }) => layer);
 
   for (const record of records) {
     const currentDraws = getTimedDraws(record).filter(({ timestamp }) => (
@@ -176,5 +248,28 @@ export const getTrialWeeklyDrawProgress = (
     }
   }
 
-  return { drawCount, pendingRunCount, manualDateFallbackDrawCount };
+  // 首通额外翻牌当场使用：首通记录中观察到的第一笔翻牌视为额外额度，
+  // 其余翻牌才计入每周 3 次基础额度。每层最多只抵扣 1 次。
+  const firstClearUsedDrawCount = firstClearRecords.reduce((count, { record }) => {
+    const firstClearDraws = getTimedDraws(record).filter(({ timestamp }) => (
+      isTimestampInProgressPeriod(timestamp, progressPeriod)
+      && isTimestampInWeek(timestamp, weekStartTimestamp, weekEndTimestamp)
+    ));
+    return firstClearDraws.length > 0 ? count + 1 : count;
+  }, 0);
+  const firstClearDrawCount = firstClearLayers.length;
+  const weeklyUsedDrawCount = Math.max(0, drawCount - firstClearUsedDrawCount);
+  const availableDrawCount = TRIAL_WEEKLY_DRAW_TARGET + firstClearDrawCount;
+  return {
+    drawCount,
+    firstClearDrawCount,
+    firstClearLayers,
+    firstClearUsedDrawCount,
+    weeklyUsedDrawCount,
+    weeklyRemainingDrawCount: Math.max(0, TRIAL_WEEKLY_DRAW_TARGET - weeklyUsedDrawCount),
+    availableDrawCount,
+    remainingDrawCount: Math.max(0, availableDrawCount - drawCount),
+    pendingRunCount,
+    manualDateFallbackDrawCount,
+  };
 };

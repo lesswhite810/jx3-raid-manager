@@ -5,22 +5,25 @@ import type { TrialPlaceRecord } from '../types';
 const WEEK_START = new Date(1793548800000);
 const PROGRESS_PERIOD = { start: 1793228400000 };
 
-type Stats = { weeklyDrawCount: number; pendingCount: number };
+type Stats = { weeklyUsedDrawCount: number; pendingCount: number };
 
 /** 复刻 TrialPlaceManager 中的三态判定（与组件内 getTrialStatus 保持一致） */
-const getTrialStatus = (weeklyDrawCount: number): 'none' | 'partial' | 'complete' => {
-  if (weeklyDrawCount === 0) return 'none';
-  if (weeklyDrawCount >= 3) return 'complete';
+const getTrialStatus = (weeklyUsedDrawCount: number): 'none' | 'partial' | 'complete' => {
+  if (weeklyUsedDrawCount === 0) return 'none';
+  if (weeklyUsedDrawCount >= 3) return 'complete';
   return 'partial';
 };
 
-/** 复刻组件的 roleStats 计算：统计本周翻牌次数 */
+/** 复刻组件的 roleStats 计算：统计本周实际占用的周额度 */
 const calcStats = (records: TrialPlaceRecord[]): Stats => {
   const progress = getTrialWeeklyDrawProgress(records, {
     weekStart: WEEK_START,
     progressPeriod: PROGRESS_PERIOD as never,
   });
-  return { weeklyDrawCount: progress.drawCount, pendingCount: progress.pendingRunCount };
+  return {
+    weeklyUsedDrawCount: progress.weeklyUsedDrawCount,
+    pendingCount: progress.pendingRunCount,
+  };
 };
 
 const mkRecord = (over: Partial<TrialPlaceRecord> = {}): TrialPlaceRecord => ({
@@ -65,13 +68,13 @@ describe('试炼三态按本周翻牌次数判定', () => {
     const record = mkRecord({ draws: draws as never });
     const stats = calcStats([record]);
 
-    expect(stats.weeklyDrawCount).toBe(4);
+    expect(stats.weeklyUsedDrawCount).toBe(3);
     expect(stats.pendingCount).toBe(0);
-    // 旧口径按通关次数（1 条）会判为 partial；新口径按翻牌 4 次判为 complete
-    expect(getTrialStatus(stats.weeklyDrawCount)).toBe('complete');
+    // 首通额外 1 次不占周额度，其余 3 次刚好用完每周 3 次额度
+    expect(getTrialStatus(stats.weeklyUsedDrawCount)).toBe('complete');
   });
 
-  it('我的大老婆：2 次通关含 3 笔翻牌 -> 完全清', () => {
+  it('我的大老婆：3 笔翻牌中 1 笔为首通额外，周额度只用了 2 次 -> 部分清', () => {
     const record = mkRecord({
       id: 'r2',
       draws: [1, 2, 3].map((seq) => ({
@@ -87,8 +90,8 @@ describe('试炼三态按本周翻牌次数判定', () => {
     });
 
     const stats = calcStats([record]);
-    expect(stats.weeklyDrawCount).toBe(3);
-    expect(getTrialStatus(stats.weeklyDrawCount)).toBe('complete');
+    expect(stats.weeklyUsedDrawCount).toBe(2);
+    expect(getTrialStatus(stats.weeklyUsedDrawCount)).toBe('partial');
   });
 
   it('翻牌 1-2 次仍判为部分清（保留中间态语义）', () => {
@@ -107,17 +110,17 @@ describe('试炼三态按本周翻牌次数判定', () => {
     });
 
     const stats = calcStats([record]);
-    expect(stats.weeklyDrawCount).toBe(2);
-    expect(getTrialStatus(stats.weeklyDrawCount)).toBe('partial');
+    expect(stats.weeklyUsedDrawCount).toBe(1);
+    expect(getTrialStatus(stats.weeklyUsedDrawCount)).toBe('partial');
   });
 
   it('无翻牌记录判为未清', () => {
     const stats = calcStats([]);
-    expect(stats.weeklyDrawCount).toBe(0);
-    expect(getTrialStatus(stats.weeklyDrawCount)).toBe('none');
+    expect(stats.weeklyUsedDrawCount).toBe(0);
+    expect(getTrialStatus(stats.weeklyUsedDrawCount)).toBe('none');
   });
 
-  it('旧记录无子笔但牌位已知时，兼容计为 1 笔（发白少场景，不会误判为未清）', () => {
+  it('旧记录无子笔但牌位已知时，兼容计为首通额外 1 笔，不占周额度', () => {
     const record = mkRecord({
       id: 'r4',
       roleName: '发白少',
@@ -127,7 +130,7 @@ describe('试炼三态按本周翻牌次数判定', () => {
     });
 
     const stats = calcStats([record]);
-    expect(stats.weeklyDrawCount).toBe(1);
-    expect(getTrialStatus(stats.weeklyDrawCount)).toBe('partial');
+    expect(stats.weeklyUsedDrawCount).toBe(0);
+    expect(getTrialStatus(stats.weeklyUsedDrawCount)).toBe('none');
   });
 });

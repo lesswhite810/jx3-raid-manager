@@ -11,7 +11,10 @@ import { filterRaidRoles, getClientAccountNote } from '../utils/raidRoleUtils';
 import { SectIcon } from './SectIcon';
 import { calculateTrialFlipStats } from '../utils/trialFlipStats';
 import { isConfirmedTrialRecord } from '../utils/trialRecordUtils';
-import { getTrialWeeklyDrawProgress } from '../utils/trialWeeklyDrawProgress';
+import {
+    getTrialWeeklyDrawProgress,
+    TRIAL_WEEKLY_DRAW_TARGET,
+} from '../utils/trialWeeklyDrawProgress';
 import { getCardClass, getAddButtonClass, getViewButtonClass, SECONDARY_BUTTON_CLASS, CardStatus } from '../utils/cardStatusStyles';
 import { RoleCredentialInfo } from './RoleCredentialInfo';
 import { useAppConfig } from '../contexts/AppConfigContext';
@@ -134,8 +137,12 @@ export const TrialPlaceManager: React.FC<TrialPlaceManagerProps> = ({
         const stats = new Map<string, {
             /** 保留既有通关次数口径，供层数、排序和三态样式使用。 */
             weeklyCount: number;
-            /** 卡片面向用户展示的本周翻牌次数，可超过三次。 */
-            weeklyDrawCount: number;
+            /** 扣除首通额外翻牌后，本周实际占用的 3 次周额度。 */
+            weeklyUsedDrawCount: number;
+            /** 本周层首通提供的额外翻牌次数，不占每周 3 次额度。 */
+            firstClearDrawCount: number;
+            /** 首通记录中已观察到的额外翻牌次数。 */
+            firstClearUsedDrawCount: number;
             /** 手工翻牌按父通关日期归属的次数，需要在卡片明确说明。 */
             manualDateFallbackDrawCount: number;
             /** 该角色本周内仍待处理的通关轮次数，按游戏周与大版本双窗口限定。 */
@@ -176,7 +183,9 @@ export const TrialPlaceManager: React.FC<TrialPlaceManagerProps> = ({
 
             stats.set(role.id, {
                 weeklyCount: thisWeekRecords.length,
-                weeklyDrawCount: weeklyDrawProgress.drawCount,
+                weeklyUsedDrawCount: weeklyDrawProgress.weeklyUsedDrawCount,
+                firstClearDrawCount: weeklyDrawProgress.firstClearDrawCount,
+                firstClearUsedDrawCount: weeklyDrawProgress.firstClearUsedDrawCount,
                 manualDateFallbackDrawCount: weeklyDrawProgress.manualDateFallbackDrawCount,
                 pendingCount: weeklyDrawProgress.pendingRunCount,
                 maxLayer,
@@ -201,20 +210,21 @@ export const TrialPlaceManager: React.FC<TrialPlaceManagerProps> = ({
         const sorted = [...allRoles];
         sorted.sort((a, b) => {
             const statsA = roleStats.get(a.id) || {
-                weeklyCount: 0, weeklyDrawCount: 0, manualDateFallbackDrawCount: 0, pendingCount: 0, maxLayer: 0, lastRunDate: undefined,
+                weeklyCount: 0, weeklyUsedDrawCount: 0, firstClearDrawCount: 0, firstClearUsedDrawCount: 0, manualDateFallbackDrawCount: 0, pendingCount: 0, maxLayer: 0, lastRunDate: undefined,
             };
             const statsB = roleStats.get(b.id) || {
-                weeklyCount: 0, weeklyDrawCount: 0, manualDateFallbackDrawCount: 0, pendingCount: 0, maxLayer: 0, lastRunDate: undefined,
+                weeklyCount: 0, weeklyUsedDrawCount: 0, firstClearDrawCount: 0, firstClearUsedDrawCount: 0, manualDateFallbackDrawCount: 0, pendingCount: 0, maxLayer: 0, lastRunDate: undefined,
             };
 
-            // 1. 三态排序：未清(0) > 部分清(1-2次) > 完全清(3次)，口径与卡片配色一致，均按本周翻牌次数
+            // 1. 三态排序：未清(0) > 部分清 > 完全清，口径与卡片配色一致。
+            // 三态只看每周 3 次基础额度；层首通额外翻牌不改变“本周是否清完”。
             const getStatus = (count: number): number => {
                 if (count === 0) return 0; // 未清
-                if (count >= 3) return 2; // 完全清
+                if (count >= TRIAL_WEEKLY_DRAW_TARGET) return 2; // 完全清
                 return 1; // 部分清
             };
-            const aStatus = getStatus(statsA.weeklyDrawCount);
-            const bStatus = getStatus(statsB.weeklyDrawCount);
+            const aStatus = getStatus(statsA.weeklyUsedDrawCount);
+            const bStatus = getStatus(statsB.weeklyUsedDrawCount);
             if (aStatus !== bStatus) return aStatus - bStatus;
 
             // 2. Equipment Score (Desc)
@@ -372,15 +382,14 @@ export const TrialPlaceManager: React.FC<TrialPlaceManagerProps> = ({
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                         {filteredRoles.map(role => {
                             const stats = roleStats.get(role.id) || {
-                                weeklyCount: 0, weeklyDrawCount: 0, manualDateFallbackDrawCount: 0, pendingCount: 0, maxLayer: 0, lastRunDate: undefined,
+                                weeklyCount: 0, weeklyUsedDrawCount: 0, firstClearDrawCount: 0, firstClearUsedDrawCount: 0, manualDateFallbackDrawCount: 0, pendingCount: 0, maxLayer: 0, lastRunDate: undefined,
                             };
                             const pendingCount = stats.pendingCount;
-                            // 三态按「本周翻牌次数」判定：卡片上唯一展示的进度数字就是
-                            // 「本周翻牌 N 次」，若用通关次数判定会出现「显示 4 次却是未打满」
-                            // 的自我矛盾（一次通关内可翻多张牌）。
+                            // 三态只按「每周 3 次基础额度」判定；层首通额外翻牌不占该额度，
+                            // 也不会把“本周是否清完”的门槛从 3 次抬高。
                             const getTrialStatus = (): 'none' | 'partial' | 'complete' => {
-                                if (stats.weeklyDrawCount === 0) return 'none';
-                                if (stats.weeklyDrawCount >= 3) return 'complete';
+                                if (stats.weeklyUsedDrawCount === 0) return 'none';
+                                if (stats.weeklyUsedDrawCount >= TRIAL_WEEKLY_DRAW_TARGET) return 'complete';
                                 return 'partial';
                             };
                             // 按钮禁用逻辑：不限制添加次数
@@ -473,9 +482,14 @@ export const TrialPlaceManager: React.FC<TrialPlaceManagerProps> = ({
                                             <div className="flex items-baseline gap-1">
                                             <span className="text-xs text-muted">本周翻牌:</span>
                                             <span className={`font-bold ${pendingCount > 0 ? 'text-ds-warning-strong' : trialStatus === 'complete' ? 'text-ds-neutral' : trialStatus === 'partial' ? 'text-ds-info-strong' : 'text-ds-success-strong'}`}>
-                                                {stats.weeklyDrawCount}<span className="text-xs text-muted font-normal">次</span>
+                                                {stats.weeklyUsedDrawCount}/{TRIAL_WEEKLY_DRAW_TARGET}<span className="text-xs text-muted font-normal">次</span>
                                             </span>
                                             </div>
+                                            {stats.firstClearDrawCount > 0 && (
+                                                <span className="text-ds-xs text-muted">
+                                                    首通额外 {stats.firstClearDrawCount} 次（已观察 {stats.firstClearUsedDrawCount} 次），不占周额度
+                                                </span>
+                                            )}
                                             {stats.manualDateFallbackDrawCount > 0 && (
                                                 <span className="text-[11px] text-muted">
                                                     含手工 {stats.manualDateFallbackDrawCount} 次按通关日期计入
