@@ -78,32 +78,32 @@ export const TrialFlipDetail: React.FC<TrialFlipDetailProps> = ({ trialRecords, 
             <ArrowLeft className="w-5 h-5 text-muted" />
           </button>
           <div>
-            <h2 className="text-2xl font-bold text-main">试炼翻牌统计</h2>
+            <h2 className="text-ds-2xl font-bold font-display text-main">试炼翻牌统计</h2>
             <p className="mt-1 text-sm text-muted">
               全部历史 {stats.totalRecords} 轮通关，共 {stats.drawCount} 次翻牌（已确认牌位 {stats.knownPositionDrawCount} 次），用于概率统计
             </p>
           </div>
         </div>
-        <div className="rounded-full border border-base bg-surface px-3 py-1 text-xs text-muted">
+        <div className="rounded-tag border border-base bg-surface px-3 py-1 text-xs text-muted">
           全部历史
         </div>
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-5">
       <div className="grid grid-cols-1 gap-4 md:grid-cols-5">
-        <div className="rounded-xl border border-base bg-surface p-5 shadow-sm">
+        <div className="rounded-card border border-base bg-surface p-5 shadow-sm">
           <div className="text-sm font-medium text-muted">总记录数</div>
-          <div className="mt-2 text-3xl font-bold text-main">{stats.totalRecords}</div>
+          <div className="mt-2 text-ds-3xl font-bold font-mono tabular-nums text-main">{stats.totalRecords}</div>
         </div>
-        <div className="rounded-xl border border-base bg-surface p-5 shadow-sm">
+        <div className="rounded-card border border-base bg-surface p-5 shadow-sm">
           <div className="text-sm font-medium text-muted">概率样本数</div>
-          <div className="mt-2 text-3xl font-bold text-main">{stats.equipmentReviewedRecords}</div>
+          <div className="mt-2 text-ds-3xl font-bold font-mono tabular-nums text-main">{stats.equipmentReviewedRecords}</div>
         </div>
-        <div className="rounded-xl border border-base bg-surface p-5 shadow-sm">
+        <div className="rounded-card border border-base bg-surface p-5 shadow-sm">
           <div className="text-sm font-medium text-muted">可交易装备数</div>
-          <div className="mt-2 text-3xl font-bold text-main">{tradableEquipCount}</div>
+          <div className="mt-2 text-ds-3xl font-bold font-mono tabular-nums text-main">{tradableEquipCount}</div>
         </div>
-        <div className="rounded-xl border border-base bg-surface p-5 shadow-sm">
+        <div className="rounded-card border border-base bg-surface p-5 shadow-sm">
           <div className="text-sm font-medium text-muted">翻牌装备率最高</div>
           <div className="mt-2 text-xl font-bold text-main">
             {stats.bestFlipPosition ? `${stats.bestFlipPosition.position}号位` : '-'}
@@ -117,7 +117,7 @@ export const TrialFlipDetail: React.FC<TrialFlipDetailProps> = ({ trialRecords, 
               : formatEquipmentRate(0, 0)}
           </div>
         </div>
-        <div className="rounded-xl border border-base bg-surface p-5 shadow-sm">
+        <div className="rounded-card border border-base bg-surface p-5 shadow-sm">
           <div className="text-sm font-medium text-muted">位置出现率最高</div>
           <div className="mt-2 text-xl font-bold text-main">
             {stats.bestAppearancePosition ? `${stats.bestAppearancePosition.position}号位` : '-'}
@@ -153,19 +153,19 @@ export const TrialFlipDetail: React.FC<TrialFlipDetailProps> = ({ trialRecords, 
       </div>
 
       {contentTab === 'positions' && (
-      <div className="rounded-xl border border-base bg-surface p-5 shadow-sm">
+      <div className="rounded-card border border-base bg-surface p-5 shadow-sm">
         <div className="mb-4">
           <h3 className="text-lg font-semibold text-main">位置明细</h3>
           <p className="mt-1 text-sm text-muted">按位置统计翻牌次数、翻中装备次数与出现次数</p>
         </div>
 
         {stats.totalRecords === 0 ? (
-          <div className="rounded-xl border border-dashed border-base px-4 py-10 text-center">
+          <div className="rounded-card border border-dashed border-base px-4 py-10 text-center">
             <p className="text-muted">暂无试炼翻牌记录</p>
           </div>
         ) : (
           <>
-            <div className="hidden overflow-hidden rounded-xl border border-base md:block">
+            <div className="hidden overflow-hidden rounded-card border border-base md:block">
               <div className="grid grid-cols-[88px_96px_110px_116px_110px_116px] bg-base/50 text-xs font-medium text-muted">
                 <div className="px-4 py-3">位置</div>
                 <div className="px-4 py-3">翻牌次数</div>
@@ -191,7 +191,7 @@ export const TrialFlipDetail: React.FC<TrialFlipDetailProps> = ({ trialRecords, 
 
             <div className="space-y-3 md:hidden">
               {stats.positions.map(position => (
-                <div key={`trial-flip-detail-mobile-${position.position}`} className="rounded-xl border border-base p-4">
+                <div key={`trial-flip-detail-mobile-${position.position}`} className="rounded-card border border-base p-4">
                   <div className="flex items-center justify-between mb-3">
                     <div className="font-medium text-main">{position.position}号位</div>
                     <div className="text-xs font-semibold text-ds-success-strong">
@@ -200,19 +200,19 @@ export const TrialFlipDetail: React.FC<TrialFlipDetailProps> = ({ trialRecords, 
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="rounded-lg bg-base/40 px-3 py-2">
-                      <div className="text-[11px] text-muted">翻牌次数</div>
+                      <div className="text-ds-xs text-muted">翻牌次数</div>
                       <div className="mt-1 font-semibold text-main">{position.flipCount}</div>
                     </div>
                     <div className="rounded-lg bg-base/40 px-3 py-2">
-                      <div className="text-[11px] text-muted">翻中装备/已确认</div>
+                      <div className="text-ds-xs text-muted">翻中装备/已确认</div>
                       <div className="mt-1 font-semibold text-main">{formatEquipmentCount(position.flippedEquipmentCount, position.equipmentReviewCount)}</div>
                     </div>
                     <div className="rounded-lg bg-base/40 px-3 py-2">
-                      <div className="text-[11px] text-muted">出现次数/已确认</div>
+                      <div className="text-ds-xs text-muted">出现次数/已确认</div>
                       <div className="mt-1 font-semibold text-main">{formatEquipmentCount(position.appearanceCount, stats.equipmentReviewedRecords)}</div>
                     </div>
                     <div className="rounded-lg bg-base/40 px-3 py-2">
-                      <div className="text-[11px] text-muted">位置出现率</div>
+                      <div className="text-ds-xs text-muted">位置出现率</div>
                       <div className="mt-1 font-semibold text-main">{formatEquipmentRate(position.appearanceRate, stats.equipmentReviewedRecords)}</div>
                     </div>
                   </div>

@@ -186,7 +186,7 @@ export const RaidCollectionView: React.FC<RaidCollectionViewProps> = ({
       {favoriteMergedRaids.length > 0 && (
         <div className="flex items-center gap-3">
           <div className="h-px bg-ds-warning-soft flex-1"></div>
-          <h3 className="text-sm font-bold text-ds-warning-strong uppercase tracking-wider bg-ds-warning-soft px-3 py-1 rounded-full border border-ds-warning-soft flex items-center gap-1.5">
+          <h3 className="text-sm font-bold text-ds-warning-strong uppercase tracking-wider bg-ds-warning-soft px-3 py-1 rounded-tag border border-ds-warning/40 flex items-center gap-1.5">
             <Star size={14} fill="currentColor" />
             收藏
           </h3>
@@ -200,7 +200,7 @@ export const RaidCollectionView: React.FC<RaidCollectionViewProps> = ({
           return (
             <div
               key={`favorite-${mergedRaid.name}`}
-              className="p-4 rounded-xl border transition-all duration-200 relative group bg-ds-warning-soft/30 border-ds-warning-soft hover:border-ds-warning hover:shadow-sm"
+              className="p-4 rounded-card border transition-all duration-200 relative group bg-ds-warning-soft/30 border-ds-warning/40 hover:border-ds-warning hover:shadow-sm"
             >
               <div className="flex justify-between items-start mb-3">
                 <div className="flex items-center gap-2">
@@ -274,7 +274,7 @@ export const RaidCollectionView: React.FC<RaidCollectionViewProps> = ({
       </div>
 
       {favoriteRaids.size === 0 && weeklyRaidGroups.length === 0 && (
-        <div className="text-center py-12 text-muted bg-surface rounded-xl border border-base">
+        <div className="text-center py-12 text-muted bg-surface rounded-card border border-base">
           <Shield className="w-12 h-12 mx-auto mb-2 opacity-20" />
           <p>暂无副本数据</p>
         </div>

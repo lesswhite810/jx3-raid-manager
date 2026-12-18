@@ -607,7 +607,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
           >
             <Clock className="w-4 h-4" />
             <span>待确认</span>
-            <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-ds-warning text-ds-fg-inverse text-xs font-bold">
+            <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-tag bg-ds-warning text-ds-fg-inverse text-xs font-bold">
               {pendingRecords.length}
             </span>
           </button>
@@ -621,7 +621,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
           onClick={closeModal}
         >
           <div
-            className="bg-surface border border-base rounded-2xl shadow-ds-modal w-full max-w-2xl max-h-[85vh] overflow-hidden flex flex-col animate-in"
+            className="bg-surface border border-base rounded-card shadow-ds-modal w-full max-w-2xl max-h-[85vh] overflow-hidden flex flex-col animate-in"
             onClick={e => e.stopPropagation()}
           >
             {/* 标题栏 */}
@@ -671,7 +671,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                     key={record.id}
                     className={`p-3 rounded-lg border transition-opacity ${
                       isScanning
-                        ? 'border-slate-200 dark:border-slate-700 bg-slate-50/30 dark:bg-slate-800/5'
+                        ? 'border-ds-border bg-ds-surface-2/30'
                         : 'border-ds-warning-soft dark:border-ds-warning-soft/50 bg-ds-warning-soft/30 dark:bg-ds-warning-soft/5'
                     } ${pendingActionId === record.id ? 'opacity-50' : ''}`}
                   >
@@ -683,7 +683,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                       )}
                       <span className="text-sm text-main font-medium">{record.raidName}</span>
                       {isScanning && (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-tag text-ds-xs bg-ds-surface-2 text-ds-fg-soft border border-ds-border">
                           <Loader2 className="w-3 h-3 animate-spin" />
                           扫描中
                         </span>
@@ -697,7 +697,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                         <TrendingUp className="w-3.5 h-3.5 text-ds-success-strong" />
                         <span className="text-muted text-xs">收入</span>
                         <span className="font-mono font-semibold text-ds-success dark:text-ds-success">
-                          <MoneyBar amount={income} iconSize={14} />
+                          <MoneyBar amount={income} />
                         </span>
                       </span>
                       {incomeCandidates.length > 0 && (
@@ -709,7 +709,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                         <TrendingDown className="w-3.5 h-3.5 text-ds-warning-strong" />
                         <span className="text-muted text-xs">支出</span>
                         <span className="font-mono font-semibold text-ds-warning dark:text-ds-warning">
-                          <MoneyBar amount={record.goldExpense || 0} iconSize={14} />
+                          <MoneyBar amount={record.goldExpense || 0} />
                         </span>
                       </span>
                       {record.scrapsItems && record.scrapsItems.length > 0 && (
@@ -719,7 +719,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                           <span className="font-mono font-semibold text-main">{record.scrapsItems.length}</span>
                           {scrapsTotal > 0 && (
                             <span className="text-muted text-xs ml-1">
-                              ≈ <MoneyBar amount={scrapsTotal} iconSize={12} />
+                              ≈ <MoneyBar amount={scrapsTotal} />
                             </span>
                           )}
                           {scrapsExpense > 0 && (
@@ -727,7 +727,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                               className="text-muted text-xs ml-1"
                               title="白名单材料的实际购买花费合计；装备/小铁等其他购买不属于散件支出"
                             >
-                              支出 <MoneyBar amount={scrapsExpense} iconSize={12} />
+                              支出 <MoneyBar amount={scrapsExpense} />
                             </span>
                           )}
                         </span>
@@ -748,7 +748,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                         {bosses.map((boss, idx) => (
                           <span
                             key={`${boss}-${idx}`}
-                            className="px-1.5 py-0.5 rounded text-[11px] bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-800"
+                            className="px-1.5 py-0.5 rounded text-ds-xs bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-800"
                           >
                             {boss}
                           </span>
@@ -810,7 +810,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
           onClick={closeEditModal}
         >
           <div
-            className="bg-surface border border-base rounded-xl shadow-ds-modal w-full max-w-lg overflow-hidden animate-in"
+            className="bg-surface border border-base rounded-card shadow-ds-modal w-full max-w-lg overflow-hidden animate-in"
             onClick={e => e.stopPropagation()}
           >
             {/* 标题栏 */}
@@ -914,7 +914,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                             </span>
                             <span>{getIncomeCandidateDate(candidate)}</span>
                             {isEstimatedIncomeCandidate(candidate) && (
-                              <span className="rounded border border-ds-warning-soft px-1 text-[11px] text-ds-warning-strong">
+                              <span className="rounded border border-ds-warning-soft px-1 text-ds-xs text-ds-warning-strong">
                                 预估
                               </span>
                             )}
@@ -980,13 +980,13 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 bg-base rounded-lg border border-base">
                 {[
                   { key: 'hasXuanjing' as const, label: '玄晶', icon: Sparkles, color: 'text-ds-warning-strong' },
-                  { key: 'hasMaJu' as const, label: '马具', icon: Anchor, color: 'text-blue-500' },
-                  { key: 'hasPet' as const, label: '宠物', icon: Ghost, color: 'text-purple-500' },
-                  { key: 'hasPendant' as const, label: '挂件', icon: PackageIcon, color: 'text-orange-500' },
-                  { key: 'hasMount' as const, label: '坐骑', icon: Flag, color: 'text-green-500' },
+                  { key: 'hasMaJu' as const, label: '马具', icon: Anchor, color: 'text-blue-500' }, // design-scan-ignore: R10 掉落品分类色
+                  { key: 'hasPet' as const, label: '宠物', icon: Ghost, color: 'text-purple-500' }, // design-scan-ignore: R10 掉落品分类色
+                  { key: 'hasPendant' as const, label: '挂件', icon: PackageIcon, color: 'text-orange-500' }, // design-scan-ignore: R10 掉落品分类色
+                  { key: 'hasMount' as const, label: '坐骑', icon: Flag, color: 'text-green-500' }, // design-scan-ignore: R10 掉落品分类色
                   { key: 'hasAppearance' as const, label: '外观', icon: Shirt, color: 'text-pink-500' },
-                  { key: 'hasTitle' as const, label: '称号', icon: Crown, color: 'text-yellow-600' },
-                  { key: 'hasSecretBook' as const, label: '秘籍', icon: BookOpen, color: 'text-cyan-600' },
+                  { key: 'hasTitle' as const, label: '称号', icon: Crown, color: 'text-yellow-600' }, // design-scan-ignore: R10 掉落品分类色
+                  { key: 'hasSecretBook' as const, label: '秘籍', icon: BookOpen, color: 'text-cyan-600' }, // design-scan-ignore: R10 掉落品分类色
                 ].map(({ key, label, icon: Icon, color }) => (
                   <div key={key} className="flex items-center gap-2">
                     <input
@@ -1019,7 +1019,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                     <Boxes className={`w-3.5 h-3.5 ${editForm.isScrapsBoss ? 'text-ds-success-strong' : 'text-muted'}`} />
                     <h3 className="text-sm font-semibold text-main">散件老板</h3>
                   </label>
-                  <span className="text-[10px] text-muted">勾选后估价计入统计</span>
+                  <span className="text-ds-xs text-muted">勾选后估价计入统计</span>
                 </div>
                 {computeScrapsExpense(editForm.scrapsItems) > 0 && (
                   <p
@@ -1027,7 +1027,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                     title="白名单材料的实际购买花费合计；装备/小铁等其他购买不属于散件支出"
                   >
                     <Coins className="w-3.5 h-3.5" />
-                    散件支出: <MoneyBar amount={computeScrapsExpense(editForm.scrapsItems)} iconSize={14} />
+                    散件支出: <MoneyBar amount={computeScrapsExpense(editForm.scrapsItems)} />
                   </p>
                 )}
                 <ScrapsItemsEditor
@@ -1094,7 +1094,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
           onClick={() => setCdConflictRecord(null)}
         >
           <div
-            className="bg-surface border border-base rounded-2xl shadow-ds-modal w-full max-w-sm p-6 animate-in"
+            className="bg-surface border border-base rounded-card shadow-ds-modal w-full max-w-sm p-6 animate-in"
             onClick={e => e.stopPropagation()}
           >
             <div className="flex items-center gap-3 mb-4">

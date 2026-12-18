@@ -134,7 +134,7 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
             <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-xs font-medium text-ds-fg-soft">装备：</span>
                 {cards.filter(card => card.equipId).map(card => (
-                    <span key={`${draw.id}-equipment-${card.cardIndex}`} title={`卡 ${card.cardIndex}：${card.label}`} className={`max-w-full truncate rounded-tag border border-base bg-surface px-1.5 py-0.5 text-[11px] ${card.cardIndex === draw.flippedIndex ? 'text-ds-success-strong' : card.tone}`}>
+                    <span key={`${draw.id}-equipment-${card.cardIndex}`} title={`卡 ${card.cardIndex}：${card.label}`} className={`max-w-full truncate rounded-tag border border-base bg-surface px-1.5 py-0.5 text-ds-xs ${card.cardIndex === draw.flippedIndex ? 'text-ds-success-strong' : card.tone}`}>
                         卡 {card.cardIndex}：{card.label}
                     </span>
                 ))}
@@ -162,7 +162,7 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                                         {cards.map(card => <button key={`${draw.id}-card-${card.cardIndex}`} type="button" disabled={isSaving}
                                             onClick={() => { setSelectedCard(card.cardIndex); setSaveError(null); setLastSavedCard(null); }} aria-pressed={selectedCard === card.cardIndex}
                                             title={`卡 ${card.cardIndex}：${card.label}`}
-                                            className={`max-w-48 min-w-0 truncate rounded-tag border px-2 py-1 text-left text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60 ${selectedCard === card.cardIndex ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong' : 'border-base bg-base/30 text-main hover:bg-base'}`}>
+                                            className={`max-w-48 min-w-0 truncate rounded-tag border px-2 py-1 text-left text-ds-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60 ${selectedCard === card.cardIndex ? 'border-ds-success/40 bg-ds-success-soft text-ds-success-strong' : 'border-base bg-base/30 text-main hover:bg-base'}`}>
                                             <span className="font-medium">卡 {card.cardIndex}</span><span className="ml-1 text-muted">{card.label}</span>
                                         </button>)}
                                     </div>

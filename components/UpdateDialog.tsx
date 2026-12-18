@@ -39,7 +39,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
     <>
       <div className="fixed inset-0 bg-ds-scrim backdrop-blur-sm z-[120]" onClick={isBusy ? undefined : onClose} />
       <div className="fixed inset-0 z-[121] flex items-center justify-center p-4 pointer-events-none">
-        <div className="w-full max-w-xl bg-surface border border-base rounded-xl shadow-ds-modal overflow-hidden pointer-events-auto">
+        <div className="w-full max-w-xl bg-surface border border-base rounded-card shadow-ds-modal overflow-hidden pointer-events-auto">
           <div className="px-6 py-4 border-b border-base flex items-center justify-between">
             <div>
               <h2 className="text-lg font-bold text-main">发现新版本</h2>
@@ -59,7 +59,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
           <div className="p-6 space-y-5">
             <div className="rounded-lg border border-base bg-base/40 p-4">
               <div className="flex flex-wrap items-center gap-3 text-sm">
-                <span className="px-2.5 py-1 rounded-full bg-surface border border-base text-main">
+                <span className="px-2.5 py-1 rounded-tag bg-surface border border-base text-main">
                   {isPortable ? '便携版' : '安装版'}
                 </span>
                 {publishedAtText && (

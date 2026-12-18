@@ -72,7 +72,7 @@ function makeFullClear(roleId: string, date = IN_WEEK): RaidRecord {
     roleId,
     date,
     bossIds: BOSS_IDS,
-    bossNames: ['突利和顺', '田承嗣', '伊曼·寂夜', '阿史那承庆', '史朝义'],
+    bossNames: ['突利和顺', '田承嗣', '伊曼·寂夜、伊曼·逐焰', '阿史那承庆', '史朝义'],
   });
 }
 
@@ -1159,4 +1159,3 @@ describe('buildRaidCdOverview - 行上的账号类型', () => {
     expect(byRole.get('代清角色')).toBe(AccountType.CLIENT);
   });
 });
-

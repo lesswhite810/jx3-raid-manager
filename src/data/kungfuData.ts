@@ -97,18 +97,18 @@ export const FORCES_DATA: Force[] = [
         "id": 10014,
         "name": "紫霞功",
         "iconId": 10014,
-        "color": "bg-sky-100 dark:bg-sky-900/30",
-        "textColor": "text-sky-700 dark:text-sky-400",
-        "borderColor": "border-sky-200 dark:border-sky-800",
+        "color": "bg-ds-info-soft",
+        "textColor": "text-ds-info-strong",
+        "borderColor": "border-ds-info",
         "shortName": "气纯"
       },
       {
         "id": 10015,
         "name": "太虚剑意",
         "iconId": 10015,
-        "color": "bg-sky-100 dark:bg-sky-900/30",
-        "textColor": "text-sky-700 dark:text-sky-400",
-        "borderColor": "border-sky-200 dark:border-sky-800",
+        "color": "bg-ds-info-soft",
+        "textColor": "text-ds-info-strong",
+        "borderColor": "border-ds-info",
         "shortName": "剑纯"
       }
     ]
@@ -497,15 +497,15 @@ export const SECT_CONFIG: Record<string, SectConfig> = {
     "shortName": "天策T"
   },
   "紫霞功": {
-    "color": "bg-sky-100 dark:bg-sky-900/30",
-    "textColor": "text-sky-700 dark:text-sky-400",
-    "borderColor": "border-sky-200 dark:border-sky-800",
+    "color": "bg-ds-info-soft",
+    "textColor": "text-ds-info-strong",
+    "borderColor": "border-ds-info",
     "shortName": "气纯"
   },
   "太虚剑意": {
-    "color": "bg-sky-100 dark:bg-sky-900/30",
-    "textColor": "text-sky-700 dark:text-sky-400",
-    "borderColor": "border-sky-200 dark:border-sky-800",
+    "color": "bg-ds-info-soft",
+    "textColor": "text-ds-info-strong",
+    "borderColor": "border-ds-info",
     "shortName": "剑纯"
   },
   "云裳心经": {

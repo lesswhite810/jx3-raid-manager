@@ -200,7 +200,7 @@ describe('RaidCdOverview', () => {
   it('打完全部 BOSS 后该格子显示为已清', () => {
     const markup = renderOverview({
       records: [
-        makeRecord({ bossIds: BOSS_IDS, bossNames: ['突利和顺', '田承嗣', '伊曼·寂夜', '阿史那承庆', '史朝义'] }),
+        makeRecord({ bossIds: BOSS_IDS, bossNames: ['突利和顺', '田承嗣', '伊曼·寂夜、伊曼·逐焰', '阿史那承庆', '史朝义'] }),
       ],
       // 试炼与百战也打满，避免它们各自的「未清」绿色底干扰本用例的配色断言
       trialRecords: [
@@ -434,7 +434,7 @@ describe('RaidCdOverview', () => {
   it('已清单元格提示点击查看记录', () => {
     const markup = renderOverview({
       records: [
-        makeRecord({ bossIds: BOSS_IDS, bossNames: ['突利和顺', '田承嗣', '伊曼·寂夜', '阿史那承庆', '史朝义'] }),
+        makeRecord({ bossIds: BOSS_IDS, bossNames: ['突利和顺', '田承嗣', '伊曼·寂夜、伊曼·逐焰', '阿史那承庆', '史朝义'] }),
       ],
       trialRecords: [
         makeTrialRecord(),

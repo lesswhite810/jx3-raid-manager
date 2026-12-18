@@ -153,7 +153,7 @@ export const BaizhanManager: React.FC<BaizhanManagerProps> = ({
             <div className="space-y-4">
                 <div className="flex items-center justify-between">
                     <h2 className="text-lg font-bold text-main flex items-center gap-2">
-                        <Swords className="w-5 h-5 text-purple-500" />
+                        <Swords className="w-5 h-5 text-ds-accent-strong" />
                         角色百战进度
                     </h2>
                 </div>
@@ -181,7 +181,7 @@ export const BaizhanManager: React.FC<BaizhanManagerProps> = ({
                 </div>
 
                 {filteredRoles.length === 0 ? (
-                    <div className="text-center py-8 text-muted bg-surface rounded-xl border border-base border-dashed">
+                    <div className="text-center py-8 text-muted bg-surface rounded-card border border-base border-dashed">
                         {roleSearchTerm
                             ? `没有找到与“${roleSearchTerm}”匹配的角色`
                             : '请先在账号管理中添加并启用角色'}
@@ -237,7 +237,7 @@ export const BaizhanManager: React.FC<BaizhanManagerProps> = ({
                                                         <SectIcon sectName={role.martial} variant="image" size="sm" />
                                                     )}
                                                     {role.equipmentScore !== undefined && role.equipmentScore !== null && role.equipmentScore > 0 && (
-                                                        <span className="text-xs bg-blue-100 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 px-2 py-1 rounded-md font-medium flex-shrink-0">
+                                                        <span className="text-ds-xs bg-ds-info-soft text-ds-info-strong px-2 py-1 rounded-tag font-medium flex-shrink-0">
                                                             装分 {role.equipmentScore.toLocaleString()}
                                                         </span>
                                                     )}
@@ -250,7 +250,7 @@ export const BaizhanManager: React.FC<BaizhanManagerProps> = ({
                                         <div className="flex items-baseline gap-1">
                                             <span className="text-xs text-muted">本周收入:</span>
                                             <span className={`font-bold font-mono ${stats.weeklyIncome > 0 ? 'text-ds-success' : 'text-main'}`}>
-                                                {stats.weeklyIncome > 0 ? <span>+<MoneyBar amount={stats.weeklyIncome} iconSize={13} /></span> : '-'}
+                                                {stats.weeklyIncome > 0 ? <span>+<MoneyBar amount={stats.weeklyIncome} /></span> : '-'}
                                             </span>
                                         </div>
                                     </div>

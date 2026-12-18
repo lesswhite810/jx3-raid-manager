@@ -340,7 +340,7 @@ export const TrialPlaceManager: React.FC<TrialPlaceManagerProps> = ({
                     <label className="flex items-center gap-2 cursor-pointer select-none">
                         <span className="text-xs text-muted">自动填充</span>
                         <div
-                            className={`relative w-10 h-5 rounded-full transition-colors ${autoFillEnabled ? 'bg-primary' : 'bg-slate-300 dark:bg-slate-600'}`}
+                            className={`relative w-10 h-5 rounded-full transition-colors ${autoFillEnabled ? 'bg-primary' : 'bg-ds-neutral'}`}
                             onClick={() => handleToggleAutoFill(!autoFillEnabled)}
                         >
                             <div
@@ -373,7 +373,7 @@ export const TrialPlaceManager: React.FC<TrialPlaceManagerProps> = ({
                 </div>
 
                 {filteredRoles.length === 0 ? (
-                    <div className="text-center py-8 text-muted bg-surface rounded-xl border border-base border-dashed">
+                    <div className="text-center py-8 text-muted bg-surface rounded-card border border-base border-dashed">
                         {roleSearchTerm
                             ? `没有找到与“${roleSearchTerm}”匹配的角色`
                             : '请先在账号管理中添加并启用角色'}
@@ -461,7 +461,7 @@ export const TrialPlaceManager: React.FC<TrialPlaceManagerProps> = ({
                                                         <SectIcon sectName={role.martial} variant="image" size="sm" />
                                                     )}
                                                     {role.equipmentScore !== undefined && role.equipmentScore !== null && role.equipmentScore > 0 && (
-                                                        <span className="text-xs bg-blue-100 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 px-2 py-1 rounded-md font-medium flex-shrink-0">
+                                                        <span className="text-ds-xs bg-ds-info-soft text-ds-info-strong px-2 py-1 rounded-tag font-medium flex-shrink-0">
                                                             装分 {role.equipmentScore.toLocaleString()}
                                                         </span>
                                                     )}
@@ -491,7 +491,7 @@ export const TrialPlaceManager: React.FC<TrialPlaceManagerProps> = ({
                                                 </span>
                                             )}
                                             {stats.manualDateFallbackDrawCount > 0 && (
-                                                <span className="text-[11px] text-muted">
+                                                <span className="text-ds-xs text-muted">
                                                     含手工 {stats.manualDateFallbackDrawCount} 次按通关日期计入
                                                 </span>
                                             )}

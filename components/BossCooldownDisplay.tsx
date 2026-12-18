@@ -25,13 +25,13 @@ export const BossCooldownDisplay: React.FC<BossCooldownDisplayProps> = ({
             key={boss.bossId}
             onClick={() => onBossClick?.(boss.bossId, boss.bossName)}
             className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-xs transition-all ${boss.hasRecord
-                ? 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
-                : 'bg-ds-success-soft text-ds-success-strong dark:bg-ds-success-soft/30 dark:text-ds-success-strong hover:bg-ds-success-soft'
+                ? 'bg-ds-neutral-soft text-ds-neutral'
+                : 'bg-ds-success-soft text-ds-success-strong hover:bg-ds-success-soft'
               } ${onBossClick ? 'cursor-pointer' : 'cursor-default'}`}
             title={boss.hasRecord ? `${boss.bossName} - 已完成` : `${boss.bossName} - 可打`}
           >
             <span
-              className={`w-2 h-2 rounded-full ${boss.hasRecord ? 'bg-gray-400' : 'bg-ds-success'
+              className={`w-2 h-2 rounded-full ${boss.hasRecord ? 'bg-ds-neutral' : 'bg-ds-success'
                 }`}
             />
             <span>{boss.bossName}</span>
@@ -55,7 +55,7 @@ export const BossCooldownDisplay: React.FC<BossCooldownDisplayProps> = ({
             key={boss.bossId}
             onClick={() => onBossClick?.(boss.bossId, boss.bossName)}
             className={`relative p-2 rounded-lg border transition-all text-center ${boss.hasRecord
-                ? 'bg-gray-50 border-gray-200 dark:bg-gray-800/50 dark:border-gray-700'
+                ? 'bg-ds-surface-2 border-ds-border'
                 : 'bg-ds-success-soft border-ds-success-soft dark:bg-ds-success-soft/20 dark:border-ds-success-soft hover:border-ds-success hover:shadow-sm'
               } ${onBossClick ? 'cursor-pointer' : 'cursor-default'}`}
             title={boss.hasRecord
@@ -66,7 +66,7 @@ export const BossCooldownDisplay: React.FC<BossCooldownDisplayProps> = ({
             <div className="flex flex-col items-center gap-1">
               <div
                 className={`w-3 h-3 rounded-full flex items-center justify-center ${boss.hasRecord
-                    ? 'bg-gray-400'
+                    ? 'bg-ds-neutral'
                     : 'bg-ds-success'
                   }`}
               >
@@ -76,20 +76,20 @@ export const BossCooldownDisplay: React.FC<BossCooldownDisplayProps> = ({
               </div>
               <span
                 className={`text-xs font-medium truncate max-w-full ${boss.hasRecord
-                    ? 'text-gray-500 dark:text-gray-400'
-                    : 'text-ds-success dark:text-ds-success'
+                    ? 'text-ds-neutral'
+                    : 'text-ds-success'
                   }`}
               >
                 {boss.bossName}
               </span>
               {boss.hasRecord && boss.lastRecordDate && (
-                <span className="text-[10px] text-gray-400 dark:text-gray-500 flex items-center gap-0.5">
+                <span className="text-ds-xs text-ds-fg-mute flex items-center gap-0.5">
                   <Clock className="w-2.5 h-2.5" />
                   {new Date(boss.lastRecordDate).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}
                 </span>
               )}
             </div>
-            <div className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-surface border border-base text-[10px] text-muted flex items-center justify-center">
+            <div className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-surface border border-base text-ds-xs text-muted flex items-center justify-center">
               {index + 1}
             </div>
           </button>
@@ -120,15 +120,15 @@ export const BossCooldownSummary: React.FC<BossCooldownSummaryProps> = ({
     <div className={`flex items-center gap-2 text-xs ${transparent
         ? 'bg-transparent text-main'
         : `px-2 py-1 rounded-lg ${allComplete
-          ? 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400'
-          : 'bg-ds-success-soft text-ds-success-strong dark:bg-ds-success-soft/30 dark:text-ds-success-strong'
+? 'bg-ds-neutral-soft text-ds-neutral'
+                    : 'bg-ds-success-soft text-ds-success-strong'
         }`
       }`}>
       <div className="flex items-center gap-1">
         {bossCooldowns.map((boss) => (
           <span
             key={boss.bossId}
-            className={`w-2 h-2 rounded-full ${boss.hasRecord ? 'bg-gray-400' : 'bg-ds-success'
+            className={`w-2 h-2 rounded-full ${boss.hasRecord ? 'bg-ds-neutral' : 'bg-ds-success'
               }`}
             title={boss.bossName}
           />

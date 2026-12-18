@@ -174,14 +174,14 @@ export const CrystalDetail: React.FC<CrystalDetailProps> = ({ records, accounts,
 
   const getBadgeClassName = (type: SpecialDropType): string => {
     if (type === '玄晶') {
-      return 'bg-violet-50 text-violet-600 border-violet-200 dark:bg-violet-900/20 dark:text-violet-300 dark:border-violet-800/30';
+      return 'bg-ds-accent-soft text-ds-accent-strong border-ds-accent/40';
     }
 
     if (type === '马具' || type === '宠物' || type === '挂件' || type === '坐骑') {
       return 'bg-ds-warning-soft text-ds-warning-strong border-ds-warning-soft dark:bg-ds-warning-soft/20 dark:text-ds-warning-strong dark:border-ds-warning-soft/30';
     }
 
-    return 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+    return 'bg-ds-surface-2 text-ds-fg-soft border-ds-border';
   };
 
   const DROP_TYPE_ORDER: SpecialDropType[] = ['玄晶', '外观', '坐骑', '称号', '宠物', '马具', '挂件', '秘籍'];
@@ -229,7 +229,7 @@ export const CrystalDetail: React.FC<CrystalDetailProps> = ({ records, accounts,
             <ArrowLeft className="w-5 h-5 text-muted" />
           </button>
           <div>
-            <h2 className="text-2xl font-bold text-main">稀有掉落统计</h2>
+            <h2 className="text-ds-2xl font-bold font-display text-main">稀有掉落统计</h2>
             <p className="text-sm text-muted mt-1">
               {statsPeriod === 'week' ? '本周' : statsPeriod === 'season' ? '本赛季' : '全部'}
               {hasTypeFilter
@@ -273,28 +273,28 @@ export const CrystalDetail: React.FC<CrystalDetailProps> = ({ records, accounts,
 
       <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-5">
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-surface rounded-xl p-5 shadow-sm border border-base">
+        <div className="bg-surface rounded-card p-5 shadow-sm border border-base">
           <div className="flex items-center gap-3 mb-3">
             <span className="text-muted font-medium text-sm">特殊掉落总数</span>
           </div>
-          <p className="text-3xl font-bold text-main">{totalDrops}</p>
+          <p className="text-ds-3xl font-bold font-mono tabular-nums text-main">{totalDrops}</p>
         </div>
-        <div className="bg-surface rounded-xl p-5 shadow-sm border border-base">
+        <div className="bg-surface rounded-card p-5 shadow-sm border border-base">
           <div className="flex items-center gap-3 mb-3">
             <span className="text-muted font-medium text-sm">当前版本玄晶</span>
           </div>
-          <p className="text-3xl font-bold text-violet-600 dark:text-violet-400">{xuanjingTotalInSeason}</p>
+          <p className="text-ds-3xl font-bold font-mono tabular-nums text-ds-accent-strong">{xuanjingTotalInSeason}</p>
         </div>
-        <div className="bg-surface rounded-xl p-5 shadow-sm border border-base">
+        <div className="bg-surface rounded-card p-5 shadow-sm border border-base">
           <div className="flex items-center gap-3 mb-3">
             <span className="text-muted font-medium text-sm">涉及角色</span>
           </div>
-          <p className="text-3xl font-bold text-main">{totalRoles}</p>
+          <p className="text-ds-3xl font-bold font-mono tabular-nums text-main">{totalRoles}</p>
         </div>
       </div>
 
       {/* 掉落类型筛选：默认全选，点击切换。chip 上展示该类型全量数量。 */}
-      <div className="bg-surface rounded-xl shadow-sm border border-base p-4">
+      <div className="bg-surface rounded-card shadow-sm border border-base p-4">
         <div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-main">按类型筛选</span>
@@ -319,10 +319,10 @@ export const CrystalDetail: React.FC<CrystalDetailProps> = ({ records, accounts,
                 key={type}
                 onClick={() => toggleType(type)}
                 disabled={disabled}
-                className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-all ${
+                className={`px-2.5 py-1 rounded-tag text-xs font-medium border transition-all ${
                   active
                     ? 'bg-ds-success-soft text-ds-success-strong border-ds-success-soft hover:border-ds-success dark:bg-ds-success-soft/20 dark:text-ds-success-strong dark:border-ds-success-soft/30'
-                    : 'bg-slate-50 text-slate-500 border-slate-200 hover:border-slate-300 dark:bg-slate-800/50 dark:text-slate-400 dark:border-slate-700/50 dark:hover:border-slate-600'
+                    : 'bg-ds-surface-2 text-ds-fg-mute border-ds-border hover:border-ds-border-strong'
                 } ${disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
                 title={disabled ? `${type}：暂无记录` : `${active ? '隐藏' : '显示'}${type}（共 ${count} 条）`}
               >
@@ -338,11 +338,11 @@ export const CrystalDetail: React.FC<CrystalDetailProps> = ({ records, accounts,
         )}
       </div>
 
-      <div className="bg-surface rounded-xl shadow-sm border border-base">
+      <div className="bg-surface rounded-card shadow-sm border border-base">
         {roleStats.length === 0 ? (
           <div className="text-center py-12">
-            <div className="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto mb-3">
-              <span className="text-slate-400 dark:text-slate-500 text-xl font-bold">0</span>
+            <div className="w-12 h-12 rounded-full bg-ds-surface-2 flex items-center justify-center mx-auto mb-3">
+              <span className="text-ds-fg-mute text-ds-xl font-bold font-mono tabular-nums">0</span>
             </div>
             <p className="text-muted">
               {allDropsTotal === 0 ? '暂无稀有掉落记录' : '当前筛选条件下无匹配记录'}
@@ -377,7 +377,7 @@ export const CrystalDetail: React.FC<CrystalDetailProps> = ({ records, accounts,
                       <div className="flex items-center gap-2">
                         <h4 className="font-semibold text-main truncate">{stat.roleName}</h4>
                         {index === 0 && stat.totalCount > 0 && (
-                          <span className="px-2 py-0.5 bg-primary/10 text-primary text-xs rounded-full flex-shrink-0">榜首</span>
+                          <span className="px-2 py-0.5 bg-primary/10 text-primary text-xs rounded-tag flex-shrink-0">榜首</span>
                         )}
                       </div>
                       <p className="text-sm text-muted truncate">{stat.server}</p>
@@ -387,7 +387,7 @@ export const CrystalDetail: React.FC<CrystalDetailProps> = ({ records, accounts,
                       {getOrderedDropTypes(stat.dropTypeCounts).map(({ type, count }) => (
                         <span
                           key={type}
-                          className={`px-1.5 py-0.5 rounded text-[11px] font-medium border whitespace-nowrap ${getBadgeClassName(type)}`}
+                          className={`px-1.5 py-0.5 rounded text-ds-xs font-medium border whitespace-nowrap ${getBadgeClassName(type)}`}
                         >
                           {type}×{count}
                         </span>
@@ -428,7 +428,7 @@ export const CrystalDetail: React.FC<CrystalDetailProps> = ({ records, accounts,
                               <p className="text-xs text-muted">{record.notes || '稀有特殊掉落'}</p>
                             </div>
                             <div className="flex-shrink-0">
-                              <span className={`px-2 py-0.5 rounded text-[11px] font-medium border ${getBadgeClassName(record.type)}`}>
+                              <span className={`px-2 py-0.5 rounded text-ds-xs font-medium border ${getBadgeClassName(record.type)}`}>
                                 {record.type}
                               </span>
                             </div>

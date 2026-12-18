@@ -317,7 +317,7 @@ export const ConfigGameAppPanel: React.FC<ConfigGameAppPanelProps> = ({
         ?? '点击关闭按钮时的行为';
 
     return (
-        <div className="bg-surface p-6 rounded-xl shadow-sm border border-base">
+        <div className="bg-surface p-6 rounded-card shadow-sm border border-base">
             <div className="flex items-center gap-3 mb-6">
                 <div className="w-10 h-10 bg-primary/10 text-primary rounded-lg flex items-center justify-center">
                     <FolderOpen className="w-5 h-5" />

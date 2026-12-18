@@ -103,12 +103,63 @@ const rules = [
     fix: '展示位改用 font-display / font-body',
     note: 'font-sans 仅在 Tailwind 默认主题里出现；如用作默认栈则合规',
   },
+  {
+    id: 'R9',
+    desc: '§2.1 圆角：rounded-xl / rounded-2xl（新代码应使用 rounded-card / rounded-tag）',
+    severity: 'low',
+    re: /\brounded-(?:[a-z-]+-)?(?:xl|2xl)\b/g,
+    fix: '改用 rounded-card（4px）；侧边变体用 rounded-t-card 等',
+    note: '2026-12-14 已全量清零（113 处迁移至 rounded-card 系）；新增会在此可见',
+  },
+  {
+    id: 'R9-legacy',
+    desc: '§2.1 圆角：rounded-sm / rounded-md / rounded-lg / rounded-3xl（历史遗留，新代码应使用 rounded-card / rounded-tag）',
+    severity: 'low',
+    re: /\brounded-(?:[a-z-]+-)?(?:sm|md|lg|3xl)\b/g,
+    fix: '卡片/输入框/弹窗用 rounded-card（4px）；Tag/Chip/按钮用 rounded-tag（2px）',
+    note: '2026-12-15 新增可见性门禁；spec 仅允许 2 档圆角，存量待清理，不阻断 CI',
+  },
+  {
+    id: 'R9-full',
+    desc: '§2.1 圆角：rounded-full（50% 圆角）',
+    severity: 'info',
+    re: /\brounded-full\b/g,
+    fix: '文字胶囊/徽章改用 rounded-tag；固定尺寸圆点/头像/开关/滑杆保留 rounded-full 属合规场景',
+    note: '2026-12-14 迁移后余 40 处均为合规圆形（状态点/空态图标容器/开关滑杆/spinner）',
+  },
+  {
+    id: 'R9-info',
+    desc: '§2.3 字号地板：text-[10px] 等小于 12px 的显式字号（正文不 < 12px，KPI 数字除外）',
+    severity: 'low',
+    re: /text-\[(?:[0-9]|1[01])px\]/g,
+    fix: '改用 text-ds-xs（12px）',
+    note: '2026-12-14 已全量清零；新增会在此可见',
+  },
+  {
+    id: 'R9-sky',
+    desc: '语义色迁移残留：裸 sky-*（应为 ds-info，一套类覆盖光暗，无需 dark: 变体）',
+    severity: 'low',
+    re: /\b(text|bg|border|ring)-(sky)-[0-9]+\b/g,
+    fix: '改用 text-ds-info(-strong) / bg-ds-info-soft / border-ds-info',
+    note: '2026-12-14 已清零；新增会在此可见',
+  },
+  {
+    id: 'R10',
+    desc: '§5.2 语义色：装饰性裸调色板色（slate/gray/zinc/...），应使用 ds-* token 一套覆盖光暗',
+    severity: 'low',
+    // red/rose 已由 R7/R7-info 覆盖，sky 已由 R9-sky 覆盖，此处不重复计数。
+    // 只匹配带数字档的 Tailwind 工具类，不会误伤门派色源数据里的 hex 值。
+    re: /\b(text|bg|border|ring|from|to|via|divide|placeholder|fill|stroke)-(slate|gray|zinc|neutral|stone|violet|purple|fuchsia|indigo|blue|cyan|teal|emerald|green|lime|yellow|amber|orange)-[0-9]+\b/g,
+    fix: '中性改 bg-surface/bg-ds-surface-2/text-muted；收入改 ds-success；支出改 ds-warning；信息改 ds-info；已读改 ds-neutral。优先用 -soft 底 + -strong 字，去掉手写 dark: 变体',
+    note: '2026-12-14 立项收敛；severity=low 不阻断 CI，仅作回潮可见性门禁',
+  },
 ];
 
 // === 扫描 ===
 const violations = [];
 for (const file of allFiles) {
   const text = fs.readFileSync(file, 'utf8');
+  const rawLines = text.split('\n');
   // 移除单行注释减少误报
   const codeText = text
     .split('\n')
@@ -122,9 +173,21 @@ for (const file of allFiles) {
       // 找到行号
       const before = codeText.substring(0, m.index);
       const lineNum = before.split('\n').length;
-      const lineText = text.split('\n')[lineNum - 1] || '';
+      const lineText = rawLines[lineNum - 1] || '';
       // R5 排除注释行(以 // 开头)
       if (rule.id === 'R5' && /^\s*\/\//.test(lineText)) continue;
+      // R10 排除门派色源数据：剑网3各门派有固定代表色（纯阳蓝/万花绿等），
+      // 属题材本身的语言而非模板套壳；该文件由 data/kungfu_data.json 生成，改源头无效。
+      if (rule.id === 'R10' && file.replace(/\\/g, '/').endsWith('src/data/kungfuData.ts')) continue;
+      // R10 支持行级豁免：在当前行或上一行写 `design-scan-ignore: R10 原因`
+      // （JSX 行可在上一行写 `// design-scan-ignore: R10 ...`）。
+      // 掉落品分类色（马具蓝/宠物紫/挂件橙/称号黄/秘籍青等）是剑网3玩家辨认
+      // 掉落类型的视觉速记，压成语义色会丢失辨识度，因此在具体行上逐条声明，
+      // 避免整个组件文件被豁免后掩盖其他新增裸色。
+      if (rule.id === 'R10') {
+        const ignoreDirective = /design-scan-ignore:\s*R10\b/;
+        if (ignoreDirective.test(lineText) || ignoreDirective.test(rawLines[lineNum - 2] || '')) continue;
+      }
       violations.push({
         file: file.replace(/\\/g, '/'),
         line: lineNum,

@@ -186,7 +186,7 @@ export const ScrapsItemsEditor: React.FC<ScrapsItemsEditorProps> = ({
 
         {/* 来源标签 */}
         {showSourceLabel && (
-          <span className="text-[10px] text-muted whitespace-nowrap px-1.5 py-0.5 rounded bg-base/60 flex-shrink-0">
+          <span className="text-ds-xs text-muted whitespace-nowrap px-1.5 py-0.5 rounded bg-base/60 flex-shrink-0">
             {categoryLabel}·{sourceLabel}
           </span>
         )}
@@ -194,16 +194,16 @@ export const ScrapsItemsEditor: React.FC<ScrapsItemsEditorProps> = ({
         {/* 实际购买价（来自扫描的"花费[..]购买了"消息；装备/小铁等其他购买不在此显示） */}
         {item.totalPrice != null && item.totalPrice > 0 && (
           <span
-            className="text-[10px] font-mono text-muted whitespace-nowrap flex-shrink-0"
+            className="text-ds-xs font-mono text-muted whitespace-nowrap flex-shrink-0"
             title="实际购买花费合计"
           >
-            购 <MoneyBar amount={item.totalPrice} iconSize={11} />
+            购 <MoneyBar amount={item.totalPrice} />
           </span>
         )}
 
         {/* 单价输入 */}
         <div className="relative w-24 flex-shrink-0">
-          <Coins className={`absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 ${isReadOnly ? 'text-slate-400' : 'text-ds-success-strong'}`} />
+          <Coins className={`absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 ${isReadOnly ? 'text-ds-fg-mute' : 'text-ds-success-strong'}`} />
           <input
             type="number"
             min="0"
@@ -223,7 +223,7 @@ export const ScrapsItemsEditor: React.FC<ScrapsItemsEditorProps> = ({
                   : 'bg-surface border-ds-success dark:border-ds-success text-main focus:ring-ds-success'
             }`}
           />
-          <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] text-muted pointer-events-none">金</span>
+          <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-ds-xs text-muted pointer-events-none">金</span>
         </div>
 
         {/* 删除（仅自定义装备项可删除） */}
@@ -246,7 +246,7 @@ export const ScrapsItemsEditor: React.FC<ScrapsItemsEditorProps> = ({
       {/* 添加自定义装备（仅手动新增弹窗） */}
       {allowAddCustom && (
         <div className="p-2.5 bg-surface rounded-lg border border-base">
-          <div className="text-[11px] text-muted mb-1.5">添加装备</div>
+          <div className="text-ds-xs text-muted mb-1.5">添加装备</div>
           <div className="flex items-center gap-2 flex-wrap">
             <input
               ref={customNameRef}
@@ -283,8 +283,8 @@ export const ScrapsItemsEditor: React.FC<ScrapsItemsEditorProps> = ({
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted">散件清单（{displayItems.length} 项）</span>
             {pendingCount > 0 && (
-              <span className="flex items-center gap-1 text-[11px] font-medium text-ds-warning-strong dark:text-ds-warning-strong">
-                <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-ds-warning-soft dark:bg-ds-warning-soft/30 text-ds-warning-strong dark:text-ds-warning-strong text-[10px] font-bold">
+              <span className="flex items-center gap-1 text-ds-xs font-medium text-ds-warning-strong dark:text-ds-warning-strong">
+                <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-tag bg-ds-warning-soft dark:bg-ds-warning-soft/30 text-ds-warning-strong dark:text-ds-warning-strong text-ds-xs font-bold">
                   {pendingCount}
                 </span>
                 项待填单价
@@ -298,12 +298,12 @@ export const ScrapsItemsEditor: React.FC<ScrapsItemsEditorProps> = ({
                 <div key={group.key} className="space-y-1.5">
                   {/* 组标题：名称 + 数量 + 组内估价小计 */}
                   <div className="flex items-center justify-between px-0.5 pt-0.5">
-                    <span className="text-[11px] font-medium text-muted">
+                    <span className="text-ds-xs font-medium text-muted">
                       {group.label}
                       <span className="ml-1 text-muted/70">({group.rows.length})</span>
                     </span>
-                    <span className="text-[11px] font-mono text-muted">
-                      小计 <MoneyBar amount={groupValue} iconSize={11} />
+                    <span className="text-ds-xs font-mono text-muted">
+                      小计 <MoneyBar amount={groupValue} />
                     </span>
                   </div>
                   {group.rows.map(({ item, idx }) => renderRow(item, idx))}
@@ -328,9 +328,9 @@ export const ScrapsItemsEditor: React.FC<ScrapsItemsEditorProps> = ({
           <span className={`font-mono font-semibold ${
             pendingCount > 0 ? 'text-ds-warning dark:text-ds-warning' : 'text-muted'
           }`}>
-            <MoneyBar amount={totalValue} iconSize={12} />
+            <MoneyBar amount={totalValue} />
           </span>
-          <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
+          <span className={`text-ds-xs font-medium px-1.5 py-0.5 rounded ${
             isScrapsBoss
               ? 'bg-ds-success-soft dark:bg-ds-success-soft/20 text-ds-success-strong dark:text-ds-success-strong'
               : 'bg-base/60 text-muted'
@@ -351,7 +351,7 @@ export const ScrapsItemsEditor: React.FC<ScrapsItemsEditorProps> = ({
             <span className="ml-1 text-muted/70">（白名单材料实际购买价）</span>
           </span>
           <span className="font-mono font-semibold text-ds-warning dark:text-ds-warning">
-            <MoneyBar amount={totalExpense} iconSize={12} />
+            <MoneyBar amount={totalExpense} />
           </span>
         </div>
       )}

@@ -958,7 +958,7 @@ function App() {
   if (!appConfig) {
     return (
       <div className="min-h-screen bg-base flex items-center justify-center p-4">
-        <div className="w-full max-w-lg bg-surface border border-base rounded-xl p-6 space-y-4">
+        <div className="w-full max-w-lg bg-surface border border-base rounded-card p-6 space-y-4">
           <div className="flex items-center gap-2 text-ds-warning-strong">
             <AlertTriangle size={18} />
             <h2 className="text-base font-semibold">读取应用配置失败</h2>
@@ -1017,7 +1017,7 @@ function App() {
           <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center text-primary-foreground font-bold text-lg shadow-sm">
             剑
           </div>
-          <h1 className="text-xl font-bold tracking-tight text-main">副本管家 <span className="text-xs font-normal text-muted bg-base px-2 py-0.5 rounded-full border border-border">JX3</span></h1>
+          <h1 className="text-xl font-bold tracking-tight text-main">副本管家 <span className="text-xs font-normal text-muted bg-base px-2 py-0.5 rounded-tag border border-border">JX3</span></h1>
         </div>
         <div className="flex items-stretch app-region-no-drag">
           <div className="flex items-center gap-3 pr-3">
@@ -1255,7 +1255,7 @@ function App() {
 const NavButton = ({ active, onClick, icon, label }: { active: boolean, onClick: () => void, icon: React.ReactNode, label: string }) => (
   <button
     onClick={onClick}
-    className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${active ? 'bg-base text-primary' : 'text-muted hover:text-main hover:bg-base/50'
+    className={`flex items-center gap-2 px-3 py-2 rounded-tag text-sm font-medium transition-colors ${active ? 'bg-ds-success-soft text-ds-success-strong' : 'text-muted hover:text-main hover:bg-base/50'
       }`}
   >
     {icon} {label}
@@ -1265,11 +1265,11 @@ const NavButton = ({ active, onClick, icon, label }: { active: boolean, onClick:
 const MobileNavButton = ({ active, onClick, icon, label }: { active: boolean, onClick: () => void, icon: React.ReactNode, label: string }) => (
   <button
     onClick={onClick}
-    className={`flex flex-col items-center justify-center w-full h-full gap-1 transition-colors ${active ? 'text-primary' : 'text-muted'
+    className={`flex flex-col items-center justify-center w-full h-full gap-1 transition-colors ${active ? 'text-ds-success-strong' : 'text-muted'
       }`}
   >
     {icon}
-    <span className="text-[10px] font-medium">{label}</span>
+    <span className="text-ds-xs font-medium">{label}</span>
   </button>
 );
 

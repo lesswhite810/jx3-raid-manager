@@ -48,6 +48,12 @@ export default tseslint.config(
       'scripts/**',
       'test-screenshots/**',
       '.tmp-screenshots/**',
+      // docs 内保留的第三方原始 JS（jx3box 抓包/数据目录存档），非仓库代码，不做 lint
+      'docs/data-catalog/**',
+      // 会话代理留下的 worktree 快照（DSH 自动生成，非仓库代码）
+      '.agents/**',
+      // vite 运行时生成的临时配置副本
+      'vite.config.ts.timestamp-*.mjs',
       // 自动生成的静态数据，不参与 lint
       'src/data/kungfuData.ts',
     ],

@@ -203,7 +203,7 @@ export const SetupGuide: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-base flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl bg-surface rounded-xl border border-base shadow-sm overflow-hidden">
+      <div className="w-full max-w-2xl bg-surface rounded-card border border-base shadow-sm overflow-hidden">
         {/* 顶部标题区 */}
         <div className="px-8 pt-8 pb-6 border-b border-base">
           <div className="flex items-center gap-3 mb-3">

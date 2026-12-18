@@ -48,7 +48,7 @@ export const ConfigSupportPanel: React.FC = () => {
     }, [closeZoom, isZoomed]);
 
     return (
-        <div className="bg-surface p-5 rounded-xl shadow-sm border border-base h-full flex flex-col min-h-0">
+        <div className="bg-surface p-5 rounded-card shadow-sm border border-base h-full flex flex-col min-h-0">
             <div className="flex items-center gap-3 mb-3 flex-shrink-0">
                 <div className="w-9 h-9 bg-primary/10 text-primary rounded-lg flex items-center justify-center">
                     <HandHeart className="w-4 h-4" />
@@ -88,7 +88,7 @@ export const ConfigSupportPanel: React.FC = () => {
                             role="dialog"
                             aria-modal="true"
                             aria-label="微信赞赏码"
-                            className="bg-surface rounded-xl border border-base shadow-ds-modal p-4 pointer-events-auto flex flex-col items-center max-h-full"
+                            className="bg-surface rounded-card border border-base shadow-ds-modal p-4 pointer-events-auto flex flex-col items-center max-h-full"
                             onClick={(e) => e.stopPropagation()}
                         >
                             <div className="flex items-center justify-between w-full mb-2">

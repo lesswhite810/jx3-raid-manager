@@ -685,7 +685,7 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
                           {column.raidName}
                         </span>
                       </span>
-                      <span className="text-[10px] font-mono text-muted whitespace-nowrap">
+                      <span className="text-ds-xs font-mono text-muted whitespace-nowrap">
                         {column.raid.playerCount}人{column.raid.difficulty} · {column.clearedCount}/{column.totalCount}
                       </span>
                     </button>
@@ -705,7 +705,7 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
                       <span className="text-ds-xs font-bold text-main group-hover:text-ds-accent-strong whitespace-nowrap">
                         试炼之地
                       </span>
-                      <span className="text-[10px] text-muted whitespace-nowrap">本周翻牌</span>
+                      <span className="text-ds-xs text-muted whitespace-nowrap">本周翻牌</span>
                     </button>
                   </th>
                 )}
@@ -723,7 +723,7 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
                       <span className="text-ds-xs font-bold text-main group-hover:text-ds-accent-strong whitespace-nowrap">
                         百战
                       </span>
-                      <span className="text-[10px] text-muted whitespace-nowrap">本周次数</span>
+                      <span className="text-ds-xs text-muted whitespace-nowrap">本周次数</span>
                     </button>
                   </th>
                 )}

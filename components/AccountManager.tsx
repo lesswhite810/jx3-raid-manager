@@ -1048,7 +1048,7 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
     <div className="flex flex-col h-full gap-4">
       <div className="flex flex-col gap-4 flex-shrink-0">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-          <h2 className="text-xl font-bold text-main">账号管理</h2>
+              <h2 className="text-ds-2xl font-bold font-display text-main">账号管理</h2>
           <div className="flex items-center gap-2">
             {/* 导入本地角色按钮 */}
             {
@@ -1186,7 +1186,7 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
       {/* 无筛选结果提示 */}
       {
         filteredAccounts.length === 0 && dedupedAccounts.length > 0 && (
-          <div className="bg-surface rounded-xl shadow-sm border border-base p-8 text-center">
+          <div className="bg-surface rounded-card shadow-sm border border-base p-8 text-center">
             <Search className="w-12 h-12 text-muted/30 mx-auto mb-3" />
             <p className="text-muted mb-2">未找到匹配的结果</p>
             <p className="text-sm text-muted/80">
@@ -1250,7 +1250,7 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
                 }
               }}
               style={cardStyle}
-              className={`relative bg-surface rounded-lg border transition-[background-color,border-color,box-shadow,opacity,backdrop-filter] duration-200 ease-out ${isExpanded ? 'ring-1 ring-primary/20 shadow-sm' : 'hover:border-primary/30'} ${account.disabled ? 'opacity-60' : ''} ${isDragging ? 'z-30 border-primary/40 bg-white/90 dark:bg-slate-800/90 backdrop-blur-sm shadow-ds-stack' : 'border-base'} ${isDragTarget ? '' : ''}`}
+              className={`relative bg-surface rounded-card border transition-[background-color,border-color,box-shadow,opacity,backdrop-filter] duration-200 ease-out ${isExpanded ? 'ring-1 ring-primary/20 shadow-sm' : 'hover:border-primary/30'} ${account.disabled ? 'opacity-60' : ''} ${isDragging ? 'z-30 border-primary/40 bg-ds-surface/90 backdrop-blur-sm shadow-ds-stack' : 'border-base'} ${isDragTarget ? '' : ''}`}
             >
               {/* 可点击的头部区域 */}
               <div
@@ -1275,7 +1275,7 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
                   </div>
 
                   {/* 账号类型图标 */}
-                  <span className={`p-2 rounded-xl shrink-0 border ${account.type === AccountType.OWN ? 'bg-primary/5 text-primary border-primary/10' : 'bg-ds-success-soft text-ds-success-strong border-ds-success-soft'}`}>
+                  <span className={`p-2 rounded-card shrink-0 border ${account.type === AccountType.OWN ? 'bg-primary/5 text-primary border-primary/10' : 'bg-ds-success-soft text-ds-success-strong border-ds-success/40'}`}>
                     {account.type === AccountType.OWN ? <User size={16} /> : <UserCheck size={16} />}
                   </span>
 
@@ -1284,10 +1284,10 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
                     <div className="flex items-center gap-2 min-w-0">
                       <h3 className={`text-[1rem] font-semibold text-main truncate ${account.disabled ? 'line-through text-muted' : ''}`}>{account.accountName}</h3>
                       {account.type === AccountType.CLIENT && (
-                        <span className="text-[10px] font-medium text-ds-success-strong bg-ds-success-soft px-1.5 py-0.5 rounded-full border border-ds-success-soft shrink-0">代清</span>
+                        <span className="text-ds-xs font-medium text-ds-success-strong bg-ds-success-soft px-1.5 py-0.5 rounded-tag border border-ds-success/40 shrink-0">代清</span>
                       )}
                       {account.disabled && (
-                        <span className="text-[10px] font-medium text-ds-warning-strong bg-ds-warning-soft px-1.5 py-0.5 rounded-full border border-ds-warning-soft shrink-0">已禁用</span>
+                        <span className="text-ds-xs font-medium text-ds-warning-strong bg-ds-warning-soft px-1.5 py-0.5 rounded-tag border border-ds-warning/40 shrink-0">已禁用</span>
                       )}
                       <button
                         onClick={(e) => {
@@ -1330,7 +1330,7 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
                 <div className="flex gap-1 shrink-0 ml-2" onClick={e => e.stopPropagation()} data-no-account-drag="true">
                   <button
                     onClick={() => handleOpenEditAccountModal(account)}
-                    className="p-2 rounded-xl text-muted hover:text-primary hover:bg-base/80 active:scale-95 transition-all duration-200"
+                    className="p-2 rounded-card text-muted hover:text-primary hover:bg-base/80 active:scale-95 transition-all duration-200"
                     title="编辑账号信息"
                   >
                     <Pencil size={16} />
@@ -1347,7 +1347,7 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
                         return a;
                       }));
                     }}
-                    className={`p-2 rounded-xl transition-all active:scale-95 duration-200 ${account.type === AccountType.CLIENT ? 'text-ds-success-strong bg-ds-success-soft hover:bg-ds-success-soft' : 'text-muted hover:text-primary hover:bg-base/80'}`}
+                    className={`p-2 rounded-card transition-all active:scale-95 duration-200 ${account.type === AccountType.CLIENT ? 'text-ds-success-strong bg-ds-success-soft hover:bg-ds-success-soft' : 'text-muted hover:text-primary hover:bg-base/80'}`}
                     title={account.type === AccountType.CLIENT ? '取消代清' : '标记代清'}
                   >
                     {account.type === AccountType.CLIENT ? <UserCheck size={16} /> : <User size={16} />}
@@ -1361,14 +1361,14 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
                         return a;
                       }));
                     }}
-                    className={`p-2 rounded-xl transition-all active:scale-95 duration-200 ${account.disabled ? 'text-ds-warning-strong bg-ds-warning-soft hover:bg-ds-warning-soft' : 'text-ds-success-strong bg-ds-success-soft hover:bg-ds-success-soft'}`}
+                    className={`p-2 rounded-card transition-all active:scale-95 duration-200 ${account.disabled ? 'text-ds-warning-strong bg-ds-warning-soft hover:bg-ds-warning-soft' : 'text-ds-success-strong bg-ds-success-soft hover:bg-ds-success-soft'}`}
                     title={account.disabled ? '启用账号' : '禁用账号'}
                   >
                     {account.disabled ? <XCircle size={16} /> : <CheckCircle2 size={16} />}
                   </button>
                   <button
                     onClick={() => handleDeleteAccountClick(account.id)}
-                    className="p-2 rounded-xl text-muted hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 active:scale-95 transition-all duration-200"
+                    className="p-2 rounded-card text-muted hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 active:scale-95 transition-all duration-200"
                   >
                     <Trash2 size={16} />
                   </button>
@@ -1380,10 +1380,10 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
                 <div className="p-4 border-t border-base animate-in slide-in-from-top-2 duration-200 fade-in cursor-default">
                   <div className="space-y-4">
                   {/* Roles Section */}
-                  <div className="bg-surface rounded-xl border border-base p-4">
+                  <div className="bg-surface rounded-card border border-base p-4">
                     <div className="flex justify-between items-start gap-3 mb-4">
                       <div className="flex items-start gap-3 min-w-0">
-                        <span className="w-9 h-9 rounded-xl bg-base/60 border border-base flex items-center justify-center shrink-0">
+                        <span className="w-9 h-9 rounded-card bg-base/60 border border-base flex items-center justify-center shrink-0">
                           <User className="w-4 h-4 text-primary" />
                         </span>
                         <div className="min-w-0">
@@ -1427,7 +1427,7 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
                                       <button
                                         type="button"
                                         onClick={() => setEquipmentRole({ name: role.name, server: role.server })}
-                                        className="text-[11px] bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-100 dark:border-blue-900/60 px-2 py-0.5 rounded-md font-medium hover:bg-blue-100 dark:hover:bg-blue-950/70 active:scale-95 transition-all"
+                                        className="text-ds-xs bg-ds-info-soft text-ds-info-strong border border-ds-info/40 px-2 py-0.5 rounded-tag font-medium hover:bg-ds-info-soft/70 active:scale-95 transition-all"
                                         title="查看该角色装备"
                                       >
                                         装分 {role.equipmentScore.toLocaleString()}
@@ -1513,7 +1513,7 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
                                         key={type.id}
                                         onClick={() => !role.disabled && handleToggleVisibility(role.id, type.type, isVisible)}
                                         disabled={role.disabled}
-                                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md border cursor-pointer transition-all min-w-[58px] text-center ${role.disabled
+                                        className={`px-2.5 py-1 text-ds-xs font-medium rounded-tag border cursor-pointer transition-all min-w-[58px] text-center ${role.disabled
                                           ? 'bg-base text-muted border-base opacity-40 cursor-not-allowed'
                                           : isVisible
                                             ? 'bg-ds-success-soft text-ds-success-strong border-ds-success-soft dark:bg-ds-success-soft/30 dark:text-ds-success-strong dark:border-ds-success-soft'
@@ -1665,7 +1665,7 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
           onClick={handleCloseEditRoleModal}
         >
           <div
-            className="bg-surface p-6 rounded-xl shadow-ds-modal border border-base max-w-md w-full mx-4 animate-in fade-in zoom-in-95 duration-200"
+            className="bg-surface p-6 rounded-card shadow-ds-modal border border-base max-w-md w-full mx-4 animate-in fade-in zoom-in-95 duration-200"
             onClick={e => e.stopPropagation()}
           >
             <h3 className="text-lg font-semibold text-main mb-4">修改角色信息</h3>
@@ -1737,7 +1737,7 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
           onClick={handleCloseEditAccountModal}
         >
           <div
-            className="bg-surface rounded-xl shadow-ds-modal border border-base max-w-md w-full mx-4 animate-in fade-in zoom-in-95 duration-200 overflow-hidden"
+            className="bg-surface rounded-card shadow-ds-modal border border-base max-w-md w-full mx-4 animate-in fade-in zoom-in-95 duration-200 overflow-hidden"
             onClick={e => e.stopPropagation()}
           >
             <div className="px-6 py-4 flex items-center justify-between border-b border-base">
@@ -1761,7 +1761,7 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
                     <User className="w-4 h-4 text-primary shrink-0" />
                     <span className="truncate">{editingAccount.accountName}</span>
                     {editingAccount.type === AccountType.CLIENT && (
-                      <span className="text-[10px] font-medium text-ds-success-strong bg-ds-success-soft px-1.5 py-0.5 rounded-full border border-ds-success-soft shrink-0">代清</span>
+                      <span className="text-ds-xs font-medium text-ds-success-strong bg-ds-success-soft px-1.5 py-0.5 rounded-tag border border-ds-success/40 shrink-0">代清</span>
                     )}
                   </div>
                 ) : null;
@@ -1892,5 +1892,4 @@ export const AccountManager: React.FC<AccountManagerProps> = ({ accounts, setAcc
     </div>
   );
 };
-
 
