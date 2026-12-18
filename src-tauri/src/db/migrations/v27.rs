@@ -1,7 +1,7 @@
 use crate::db::migration::error_to_string;
 use rusqlite::{params, Connection};
 
-/// V27 迁移：修正预置版本/赛季名称与边界、洛阳之战三号首领名称，并补入浮屠寂庐。
+/// V27 迁移：修正预置版本/赛季名称与边界，并补入浮屠寂庐。
 ///
 /// 背景：`init_static_raids` 使用 `INSERT OR IGNORE`，只能补缺行，无法修正已经
 /// 写入老库的错误静态数据。本迁移只修正「仍保持旧预置值」的行：只要用户
@@ -169,17 +169,8 @@ fn fix_static_seasons(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// 修正首领展示名与所有静态副本的版本文字，并处理旧库里 0 值赛季边界。
+/// 修正所有静态副本的版本文字，并处理旧库里 0 值赛季边界。
 fn fix_static_raids(conn: &Connection) -> Result<(), String> {
-    // 伊曼·寂夜、伊曼·逐焰是同一场双首领战斗，展示名称必须完整；
-    // boss_id / order 保持不变，避免已记录的 bossId 对不上。
-    conn.execute(
-        "UPDATE raid_bosses SET name = '伊曼·寂夜、伊曼·逐焰'
-         WHERE raid_name = '洛阳之战' AND boss_id = 'luoyangzhizhan_3' AND name = '伊曼·寂夜'",
-        [],
-    )
-    .map_err(error_to_string)?;
-
     // 旧预置赛季把 5 条静态赛季日期写错后，所有 season_id 也可能落在错的赛季上。
     // 以 static_raids.json 的 season 字段为准回填（仅静态行、仅当存在）。
     let static_json = include_str!("../static_raids.json");

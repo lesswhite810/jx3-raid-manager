@@ -18,7 +18,7 @@ const BOSS_IDS = [
   'luoyangzhizhan_5',
 ];
 
-const BOSS_NAMES = ['突利和顺', '田承嗣', '伊曼·寂夜、伊曼·逐焰', '阿史那承庆', '史朝义'];
+const BOSS_NAMES = ['突利和顺', '田承嗣', '伊曼·寂夜', '阿史那承庆', '史朝义'];
 
 function makeRaid(playerCount: 10 | 25): Raid {
   return injectDefaultBosses({

@@ -4,7 +4,7 @@ import { calculateBossCooldowns, getRaidOverallCooldownStatus } from '../utils/b
 import staticRaids from '../src-tauri/src/db/static_raids.json';
 import { getDefaultBosses, injectDefaultBosses, hasBossTracking } from './raidBosses';
 
-const LUOYANG_BOSS_NAMES = ['突利和顺', '田承嗣', '伊曼·寂夜、伊曼·逐焰', '阿史那承庆', '史朝义'];
+const LUOYANG_BOSS_NAMES = ['突利和顺', '田承嗣', '伊曼·寂夜', '阿史那承庆', '史朝义'];
 
 const createLuoyangRaid = (): Raid => injectDefaultBosses({
   name: '洛阳之战',

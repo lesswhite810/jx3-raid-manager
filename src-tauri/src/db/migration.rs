@@ -713,7 +713,7 @@ mod tests {
             vec![
                 ("luoyangzhizhan_1".to_string(), "突利和顺".to_string(), 1),
                 ("luoyangzhizhan_2".to_string(), "田承嗣".to_string(), 2),
-                ("luoyangzhizhan_3".to_string(), "伊曼·寂夜、伊曼·逐焰".to_string(), 3),
+                ("luoyangzhizhan_3".to_string(), "伊曼·寂夜".to_string(), 3),
                 ("luoyangzhizhan_4".to_string(), "阿史那承庆".to_string(), 4),
                 ("luoyangzhizhan_5".to_string(), "史朝义".to_string(), 5),
             ]

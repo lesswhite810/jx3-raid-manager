@@ -5,8 +5,8 @@ const DEFAULT_BOSSES: Record<string, Boss[]> = {
   '洛阳之战': [
     { id: 'luoyangzhizhan_1', name: '突利和顺', order: 1 },
     { id: 'luoyangzhizhan_2', name: '田承嗣', order: 2 },
-    // 伊曼·逐焰是伊曼·寂夜的分身，同场双首领、共用本体 CD，合并在第三条展示，不单独配置。
-    { id: 'luoyangzhizhan_3', name: '伊曼·寂夜、伊曼·逐焰', order: 3 },
+    // 伊曼·逐焰是伊曼·寂夜的分身，共用本体 CD，不单独配置。
+    { id: 'luoyangzhizhan_3', name: '伊曼·寂夜', order: 3 },
     { id: 'luoyangzhizhan_4', name: '阿史那承庆', order: 4 },
     { id: 'luoyangzhizhan_5', name: '史朝义', order: 5 },
   ],
