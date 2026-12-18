@@ -1112,6 +1112,8 @@ fn run_post_init_repairs(conn: &Connection) -> Result<(), String> {
     ensure_app_config_table(conn)?;
     // V18 兜底：全新安装与「版本过高修复」路径都不走增量迁移，必须显式建表
     ensure_char_sync_rollback_marks_table(conn)?;
+    // 官网公告 → 新团队副本：公告解析相关表（全新安装路径不跑增量迁移，必须显式建表）
+    crate::announcement::ensure_announcement_tables(conn)?;
     // V14 新增引导功能：历史用户已配置游戏目录且有账号数据时，自动标记引导完成
     auto_complete_setup_for_legacy_users(conn)?;
     Ok(())

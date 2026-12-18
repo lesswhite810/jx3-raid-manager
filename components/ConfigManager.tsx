@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { UpdateCheckResult, UpdateRuntimeInfo, UpdateStatus, Season } from '../types';
-import { Palette, Download, FolderOpen, MessageCircle, HandHeart } from 'lucide-react';
+import { Palette, Download, FolderOpen, MessageCircle, HandHeart, Newspaper } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { db } from '../services/db';
 import { appConfigService } from '../services/appConfig';
@@ -11,6 +11,7 @@ import { ConfigUpdatePanel } from './config-panels/ConfigUpdatePanel';
 import { ConfigGameAppPanel } from './config-panels/ConfigGameAppPanel';
 import { ConfigFeedbackPanel } from './config-panels/ConfigFeedbackPanel';
 import { ConfigSupportPanel } from './config-panels/ConfigSupportPanel';
+import { ConfigAnnouncementPanel } from './config-panels/ConfigAnnouncementPanel';
 
 interface ConfigManagerProps {
     updateRuntimeInfo: UpdateRuntimeInfo | null;
@@ -19,7 +20,7 @@ interface ConfigManagerProps {
     onCheckForUpdates: () => Promise<void>;
 }
 
-type ConfigCategoryId = 'theme' | 'update' | 'game' | 'feedback' | 'support';
+type ConfigCategoryId = 'theme' | 'update' | 'game' | 'announcement' | 'feedback' | 'support';
 
 interface ConfigCategoryDef {
     id: ConfigCategoryId;
@@ -37,6 +38,7 @@ interface ConfigCategoryDef {
 const CONFIG_CATEGORIES: ConfigCategoryDef[] = [
     { id: 'theme', label: '主题与外观', icon: <Palette className="w-4 h-4" /> },
     { id: 'game', label: '游戏与应用', icon: <FolderOpen className="w-4 h-4" /> },
+    { id: 'announcement', label: '公告副本', icon: <Newspaper className="w-4 h-4" /> },
     { id: 'update', label: '版本与更新', icon: <Download className="w-4 h-4" /> },
     { id: 'feedback', label: '问题反馈', icon: <MessageCircle className="w-4 h-4" /> },
     { id: 'support', label: '赞赏', icon: <HandHeart className="w-4 h-4" /> },
@@ -159,6 +161,8 @@ export const ConfigManager: React.FC<ConfigManagerProps> = ({
                 );
             case 'feedback':
                 return <ConfigFeedbackPanel />;
+            case 'announcement':
+                return <ConfigAnnouncementPanel />;
             case 'support':
                 return <ConfigSupportPanel />;
         }
@@ -203,7 +207,7 @@ export const ConfigManager: React.FC<ConfigManagerProps> = ({
                         onClick={() => !resetting && setShowResetConfirm(false)}
                     />
                     <div className="fixed inset-0 z-[121] flex items-center justify-center p-4 pointer-events-none">
-                        <div className="bg-surface rounded-xl border border-base shadow-ds-stack p-6 max-w-sm w-full pointer-events-auto">
+                        <div className="bg-surface rounded-card border border-base shadow-ds-stack p-6 max-w-sm w-full pointer-events-auto">
                             <h3 className="text-base font-bold text-main mb-2">确认重新初始化</h3>
                             <p className="text-sm text-muted mb-5">
                                 此操作将清空游戏目录和账号配置，应用重载后回到引导界面。副本记录和 AI 配置等数据不受影响。
@@ -223,7 +227,7 @@ export const ConfigManager: React.FC<ConfigManagerProps> = ({
                 <>
                     <div className="fixed inset-0 bg-ds-scrim backdrop-blur-sm z-[120]" onClick={() => setShowPathError(false)} />
                     <div className="fixed inset-0 z-[121] flex items-center justify-center p-4 pointer-events-none">
-                        <div className="bg-surface rounded-xl border border-base shadow-ds-stack p-6 max-w-sm w-full pointer-events-auto">
+                        <div className="bg-surface rounded-card border border-base shadow-ds-stack p-6 max-w-sm w-full pointer-events-auto">
                             <h3 className="text-base font-bold text-main mb-2">游戏目录无效</h3>
                             <p className="text-sm text-muted mb-5">
                                 所选目录无法识别为剑网三安装目录。请选择包含 SeasunGame 文件夹的根目录，例如 <span className="font-mono text-main">E:\Game\SeasunGame</span>，系统会自动补全到游戏运行目录。
@@ -252,7 +256,7 @@ export const ConfigManager: React.FC<ConfigManagerProps> = ({
                 <>
                     <div className="fixed inset-0 bg-ds-scrim backdrop-blur-sm z-[120]" onClick={() => !switchingDir && setPendingDirConflict(null)} />
                     <div className="fixed inset-0 z-[121] flex items-center justify-center p-4 pointer-events-none">
-                        <div className="bg-surface rounded-xl border border-base shadow-ds-stack p-6 max-w-md w-full pointer-events-auto">
+                        <div className="bg-surface rounded-card border border-base shadow-ds-stack p-6 max-w-md w-full pointer-events-auto">
                             <div className="flex items-start gap-3 mb-3">
                                 <div className="w-9 h-9 bg-ds-warning-soft text-ds-warning-strong rounded-lg flex items-center justify-center flex-shrink-0">
                                     <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

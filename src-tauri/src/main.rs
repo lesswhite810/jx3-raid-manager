@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app_config;
+mod announcement;
 mod background_work;
 mod char_sync;
 mod char_sync_rollback_marks;
@@ -163,6 +164,8 @@ fn initialize_primary_instance(app: &mut tauri::App) -> Result<(), Box<dyn std::
         .is_some_and(app_config::is_trial_screenshot_capture_enabled);
     trial_capture::start(app.handle().clone(), capture_enabled);
     mingyi::drop_scanner::live::start();
+    // 每周从官网公告增量解析新团队副本（启动后延迟执行，不阻塞界面）
+    announcement::start_weekly_scan();
     let capture_directory = capture_config
         .as_ref()
         .and_then(|config| config.game_directory.as_deref())
@@ -302,6 +305,12 @@ fn main() {
             db::db_get_raids,
             db::db_save_raids,
             db::db_get_raid_versions,
+            // 官网公告 → 新团队副本
+            announcement::announcement_scan_now,
+            announcement::announcement_get_status,
+            announcement::announcement_get_ingested,
+            announcement::announcement_delete_ingested,
+            announcement::announcement_update_ingested,
             // 赛季相关
             db::db_get_game_versions,
             db::db_save_game_version,

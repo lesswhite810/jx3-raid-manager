@@ -448,6 +448,26 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         case 'reject_record':
           result = null;
           break;
+        // 官网公告副本（浏览器环境无后端，按空数据渲染面板）
+        case 'announcement_scan_now':
+          result = {
+            articlesChecked: 0,
+            articlesParsed: 0,
+            newRaids: 0,
+            newRaidNames: [],
+            message: '浏览器预览环境不支持解析官网公告',
+          };
+          break;
+        case 'announcement_get_status':
+          result = { lastScanAt: '', lastMessage: '', ingestedCount: 0, scannedArticleCount: 0 };
+          break;
+        case 'announcement_get_ingested':
+          result = [];
+          break;
+        case 'announcement_update_ingested':
+        case 'announcement_delete_ingested':
+          result = null;
+          break;
         default:
           console.warn(`[Mock Invoke] Unhandled command: ${cmd}`);
           result = null;
