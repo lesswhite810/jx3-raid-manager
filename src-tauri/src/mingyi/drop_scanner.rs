@@ -4961,6 +4961,7 @@ fn aggregate_jcl_rosters(files: impl IntoIterator<Item = Option<JclFileRoster>>)
     roster
 }
 
+#[cfg(test)]
 fn extract_jcl_player_names(jcl_paths: &[PathBuf]) -> JclRoster {
     aggregate_jcl_rosters(jcl_paths.iter().map(|p| analyze_jcl_file_roster(p)))
 }

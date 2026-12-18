@@ -29,10 +29,6 @@ const SLOT_NAMES: [&str; 13] = [
 /// 装备栏最多 13 个槽位（boxindex 0..=12），之后是包裹与马具，不计入装分
 const MAX_EQUIP_SLOT: i32 = 12;
 
-/// 提取文本节点时连带捕获 font 属性（105=绿色战斗属性、106=白色基础属性）。
-/// font 属性可缺失（如「需要等级50」等尾部节点），缺失时按 0 处理。
-static TEXT_NODE_FONT_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"text="((?:[^"\\]|\\.)*)"(?:\s*font=(\d+))?"#).unwrap());
 /// 富文本节点流：image 图标节点与 text 文本节点交错出现。
 ///
 /// image 的属性既可能在开标签内（`<image frame=5 ...>`），也可能在 `>` 之后、
@@ -312,22 +308,6 @@ fn unescape_desc(desc: &str) -> String {
         out.push(ch);
     }
     out
-}
-
-/// 提取 desc 富文本中的文本节点并附带 font 编码。
-///
-/// 茗伊 desc 用 font 区分属性颜色：105=绿色战斗属性（攻击/会心/破防/无双等）、
-/// 106=白色基础属性（体质/力道/防御等）；无 font 属性的节点按 0 处理。
-fn extract_text_nodes_with_font(desc: &str) -> Vec<(String, u32)> {
-    let unescaped = unescape_desc(desc);
-    TEXT_NODE_FONT_REGEX
-        .captures_iter(&unescaped)
-        .filter_map(|caps| {
-            let text = caps.get(1)?.as_str().to_string();
-            let font = caps.get(2).and_then(|m| m.as_str().parse::<u32>().ok()).unwrap_or(0);
-            Some((text, font))
-        })
-        .collect()
 }
 
 /// 解析单件装备的 desc
