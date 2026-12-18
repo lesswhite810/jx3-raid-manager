@@ -23,7 +23,7 @@ const LOG_FILE_NAME: &str = "jx3-raid-manager.log";
 const LEGACY_DATA_DIR_BOOTSTRAP_FILE: &str = "data-dir.json";
 
 /// 当前数据库 schema 版本
-pub const CURRENT_SCHEMA_VERSION: i32 = 26;
+pub const CURRENT_SCHEMA_VERSION: i32 = 27;
 
 /// 数据库连接单例
 static DB_INITIALIZED: Mutex<bool> = Mutex::new(false);
@@ -11041,8 +11041,8 @@ mod tests {
             "新装 game_versions 表应有 level_cap 列"
         );
 
-        // 静态数据回填：丝路风雨=130、苍生铸世=50、其余 NULL
-        assert_level_cap_value(&conn, "丝路风雨", Some(130));
+        // 静态数据回填：丝路风语=130、苍生铸世=50、其余 NULL
+        assert_level_cap_value(&conn, "丝路风语", Some(130));
         assert_level_cap_value(&conn, "苍生铸世", Some(50));
         // JSON 未配置 level_cap 的版本（奉天证道 sort 6 / 横刀断浪 sort 7）应写 NULL
         assert_level_cap_value(&conn, "奉天证道", None);
@@ -11134,8 +11134,16 @@ mod tests {
             "升级后 game_versions 表应有 level_cap 列"
         );
 
-        // 静态回填覆盖升级场景中已存在的版本行
-        assert_level_cap_value(&conn, "丝路风雨", Some(130));
+        // 静态回填覆盖升级场景中已存在的版本行；V27 已把错字版本名就地改为「丝路风语」
+        let legacy_name_left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM game_versions WHERE name = '丝路风雨'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("查询旧版本名应成功");
+        assert_eq!(legacy_name_left, 0, "升级后不应保留丝路风雨版本行");
+        assert_level_cap_value(&conn, "丝路风语", Some(130));
         assert_level_cap_value(&conn, "苍生铸世", Some(50));
 
         // 升级后 init_static_raids 会补齐缺失版本，这些版本不应配置 level_cap

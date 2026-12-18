@@ -41,6 +41,7 @@ pub fn apply_migration(conn: &Connection, version: i32) -> Result<(), String> {
         24 => migrations::v24::migrate(conn),
         25 => migrations::v25::migrate(conn),
         26 => migrations::v26::migrate(conn),
+        27 => migrations::v27::migrate(conn),
         _ => Err(format!("未知的迁移版本: {}", version)),
     }
 }
@@ -615,6 +616,11 @@ mod tests {
         )
         .expect("应写入旧版本缓存");
 
+        // 真实升级顺序是先跑 V27（把旧错字版本名「丝路风雨」就地改为「丝路风语」，
+        // static_seasons.json 中的赛季归属已改用新名），再执行静态同步；
+        // 这里按同样的顺序驱动，保证「暗影千机」的占位结束日期可被回填。
+        migrations::v27::migrate(&conn).expect("V27 迁移应成功");
+
         init_static_raids(&conn).expect("首次静态同步应成功");
 
         let version: (i64, i64) = conn
@@ -643,7 +649,7 @@ mod tests {
             .expect("应插入苍生铸世赛季");
         assert_eq!(
             (season.1, season.2, season.3, season.4),
-            (version.0, SEASON_TRANSITION, 0, 5)
+            (version.0, SEASON_TRANSITION, 0, 6)
         );
 
         let dark_shadow_end: i64 = conn
@@ -707,7 +713,7 @@ mod tests {
             vec![
                 ("luoyangzhizhan_1".to_string(), "突利和顺".to_string(), 1),
                 ("luoyangzhizhan_2".to_string(), "田承嗣".to_string(), 2),
-                ("luoyangzhizhan_3".to_string(), "伊曼·寂夜".to_string(), 3),
+                ("luoyangzhizhan_3".to_string(), "伊曼·寂夜、伊曼·逐焰".to_string(), 3),
                 ("luoyangzhizhan_4".to_string(), "阿史那承庆".to_string(), 4),
                 ("luoyangzhizhan_5".to_string(), "史朝义".to_string(), 5),
             ]
