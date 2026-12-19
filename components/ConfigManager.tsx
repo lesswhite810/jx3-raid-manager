@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { UpdateCheckResult, UpdateRuntimeInfo, UpdateStatus, Season } from '../types';
-import { Palette, Download, FolderOpen, MessageCircle, HandHeart, Newspaper } from 'lucide-react';
+import { Palette, Download, FolderOpen, MessageCircle, HandHeart } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { db } from '../services/db';
 import { appConfigService } from '../services/appConfig';
@@ -11,7 +11,6 @@ import { ConfigUpdatePanel } from './config-panels/ConfigUpdatePanel';
 import { ConfigGameAppPanel } from './config-panels/ConfigGameAppPanel';
 import { ConfigFeedbackPanel } from './config-panels/ConfigFeedbackPanel';
 import { ConfigSupportPanel } from './config-panels/ConfigSupportPanel';
-import { ConfigAnnouncementPanel } from './config-panels/ConfigAnnouncementPanel';
 
 interface ConfigManagerProps {
     updateRuntimeInfo: UpdateRuntimeInfo | null;
@@ -20,7 +19,7 @@ interface ConfigManagerProps {
     onCheckForUpdates: () => Promise<void>;
 }
 
-type ConfigCategoryId = 'theme' | 'update' | 'game' | 'announcement' | 'feedback' | 'support';
+type ConfigCategoryId = 'theme' | 'update' | 'game' | 'feedback' | 'support';
 
 interface ConfigCategoryDef {
     id: ConfigCategoryId;
@@ -34,11 +33,12 @@ interface ConfigCategoryDef {
  *
  * 原「游戏配置」与「自定义配置」已合并为「游戏与应用」——两者都在讲这台
  * 机器上的运行环境与应用自身行为，拆开反而让用户分不清某个开关该去哪找。
+ * 「公告副本」也并入其中：公告解析出的是副本，改动它属于日常副本维护，
+ * 单独占一个页签会让「这个副本哪来的」与「怎么改」分成两处找。
  */
 const CONFIG_CATEGORIES: ConfigCategoryDef[] = [
     { id: 'theme', label: '主题与外观', icon: <Palette className="w-4 h-4" /> },
     { id: 'game', label: '游戏与应用', icon: <FolderOpen className="w-4 h-4" /> },
-    { id: 'announcement', label: '公告副本', icon: <Newspaper className="w-4 h-4" /> },
     { id: 'update', label: '版本与更新', icon: <Download className="w-4 h-4" /> },
     { id: 'feedback', label: '问题反馈', icon: <MessageCircle className="w-4 h-4" /> },
     { id: 'support', label: '赞赏', icon: <HandHeart className="w-4 h-4" /> },
@@ -161,8 +161,6 @@ export const ConfigManager: React.FC<ConfigManagerProps> = ({
                 );
             case 'feedback':
                 return <ConfigFeedbackPanel />;
-            case 'announcement':
-                return <ConfigAnnouncementPanel />;
             case 'support':
                 return <ConfigSupportPanel />;
         }

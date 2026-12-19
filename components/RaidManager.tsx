@@ -1,8 +1,11 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { Raid, Config } from '../types';
-import { Trash2, Shield, Power, Star, RefreshCw } from 'lucide-react';
+import { Trash2, Shield, Power, Star, RefreshCw, Pencil } from 'lucide-react';
 import { getRaidKey } from '../utils/raidUtils';
 import { toast } from '../utils/toastManager';
+import { announcementRaidService, AnnouncementIngestedRaid } from '../services/announcementRaid';
+import { injectDefaultBossesForRaids } from '../data/raidBosses';
+import { RaidEditModal } from './RaidEditModal';
 import { TrialPlaceManager } from './TrialPlaceManager';
 import { BaizhanManager } from './BaizhanManager';
 import { VersionSelect } from './VersionSelect';
@@ -112,6 +115,11 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
   // 待删除的副本（副本卡片里的删除按钮触发）：用内联确认弹窗代替原生 confirm。
   // 存的是一组同难度副本（同名同赛季），删除时逐个落库。
   const [pendingDeleteRaid, setPendingDeleteRaid] = useState<Raid[] | null>(null);
+
+  // 待修改的副本（副本卡片里的编辑按钮触发，仅公告来源副本可改）
+  const [editingRaid, setEditingRaid] = useState<Raid | null>(null);
+  // 公告来源副本索引：raidId → 公告记录，用于判断某条副本是否来自公告解析
+  const [ingestedRaids, setIngestedRaids] = useState<AnnouncementIngestedRaid[]>([]);
 
   // CD 概览单元格点击目标：未清/部分清 → 添加记录，已清 → 查看该角色在该副本的记录
   const [raidCellAction, setRaidCellAction] = useState<RaidCellAction | null>(null);
@@ -448,6 +456,38 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [pendingDeleteRaid]);
 
+  // 读取公告来源副本索引：卡片上据此决定「编辑」按钮是否可用、删除走哪条命令。
+  // 读取失败不打扰用户——退化为「全部当作手动副本」，编辑按钮自然不可用。
+  const reloadIngestedRaids = useCallback(async () => {
+    try {
+      const list = await announcementRaidService.listIngested();
+      setIngestedRaids(list);
+    } catch (error) {
+      console.error('Failed to load announcement raids:', error);
+    }
+  }, []);
+
+  useEffect(() => {
+    reloadIngestedRaids();
+  }, [reloadIngestedRaids]);
+
+  const ingestedRaidIds = useMemo(
+    () => new Set(ingestedRaids.map(item => item.raidId)),
+    [ingestedRaids],
+  );
+
+  // 保存修改后重新拉取副本：名称/难度/人数可能变了，主键与 BOSS 行都会跟着变
+  const handleRaidSaved = useCallback(async () => {
+    try {
+      const latest = await db.getRaids();
+      setRaids(injectDefaultBossesForRaids(latest));
+      await reloadIngestedRaids();
+    } catch (error) {
+      console.error('Failed to reload raids:', error);
+      toast.error('副本已保存，但列表刷新失败，请重启应用后查看');
+    }
+  }, [reloadIngestedRaids, setRaids]);
+
   const filteredRaids = useMemo(() => {
     return raids.filter(raid => raid.version === selectedVersion);
   }, [raids, selectedVersion]);
@@ -586,9 +626,18 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
     setPendingDeleteRaid(null);
     deleting.forEach(raid => {
       const key = getRaidKey(raid);
-      db.deleteRaidStructured(key)
+      const fromAnnouncement = ingestedRaids.find(item => item.raidId === key);
+      // 公告来源副本必须走公告删除命令：它会同时清掉 announcement_ingest 记录，
+      // 否则下次扫描同一条公告会把副本重新入库。
+      const removeTask = fromAnnouncement
+        ? announcementRaidService.remove(fromAnnouncement.articleId, fromAnnouncement.raidId)
+        : db.deleteRaidStructured(key);
+      removeTask
         .then(() => {
           setRaids(prev => prev.filter(r => getRaidKey(r) !== key));
+          if (fromAnnouncement) {
+            setIngestedRaids(prev => prev.filter(item => item.raidId !== key));
+          }
         })
         .catch(error => {
           console.error('删除副本失败:', error);
@@ -1058,6 +1107,29 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  if (isStatic) return;
+                                  setEditingRaid(mergedRaid.raids[0]);
+                                }}
+                                disabled={isStatic || !mergedRaid.raids.some(r => ingestedRaidIds.has(getRaidKey(r)))}
+                                className={`transition-colors p-1 rounded-md ${isStatic || !mergedRaid.raids.some(r => ingestedRaidIds.has(getRaidKey(r)))
+                                  ? 'text-muted cursor-not-allowed opacity-50'
+                                  : 'text-muted hover:text-primary hover:bg-base'
+                                  }`}
+                                title={
+                                  isStatic
+                                    ? '预制副本不能修改'
+                                    : mergedRaid.raids.some(r => ingestedRaidIds.has(getRaidKey(r)))
+                                      ? `修改「${mergedRaid.name}」`
+                                      : '只有从官网公告解析出的副本可以修改'
+                                }
+                                aria-label={`修改「${mergedRaid.name}」`}
+                              >
+                                <Pencil size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
                                   if (isStatic) return; // 预制副本不可删除，按钮已 disabled
                                   setPendingDeleteRaid(mergedRaid.raids);
                                 }}
@@ -1137,6 +1209,20 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
       )}
       </div>
 
+      {/* 修改副本弹窗：仅公告来源副本可改（名称/难度/人数/首领/备注/启用） */}
+      {editingRaid && (
+        <RaidEditModal
+          raid={editingRaid}
+          candidates={
+            mergedGroupedRaids[editingRaid.version || '其他']?.find(
+              group => group.name === editingRaid.name,
+            )?.raids ?? [editingRaid]
+          }
+          onClose={() => setEditingRaid(null)}
+          onSaved={handleRaidSaved}
+        />
+      )}
+
       {/* 删除副本确认弹窗：统一用项目内的对话框样式，替换原生 confirm */}
       {pendingDeleteRaid && (
         <div
@@ -1154,6 +1240,8 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
             </h3>
             <p className="text-sm text-muted leading-relaxed">
               确认删除「{pendingDeleteRaid[0]?.name}」及其全部难度吗？此操作不可撤销。
+              {pendingDeleteRaid.some(raid => ingestedRaidIds.has(getRaidKey(raid))) &&
+                '该副本来自官网公告，删除后同一条公告不会再次自动入库。'}
             </p>
             <div className="flex justify-end gap-2 mt-6">
               <button
