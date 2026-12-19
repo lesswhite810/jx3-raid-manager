@@ -23,7 +23,7 @@ const LOG_FILE_NAME: &str = "jx3-raid-manager.log";
 const LEGACY_DATA_DIR_BOOTSTRAP_FILE: &str = "data-dir.json";
 
 /// 当前数据库 schema 版本
-pub const CURRENT_SCHEMA_VERSION: i32 = 27;
+pub const CURRENT_SCHEMA_VERSION: i32 = 28;
 
 /// 数据库连接单例
 static DB_INITIALIZED: Mutex<bool> = Mutex::new(false);
@@ -1456,6 +1456,7 @@ fn validate_post_upgrade(conn: &Connection) -> Result<(), String> {
         "seasons",
         "char_sync_rollback_marks",
         "trial_auto_scan_tombstones",
+        "mingyi_progress_ledger",
     ];
 
     for table_name in &expected_tables {
@@ -2769,6 +2770,40 @@ fn create_latest_schema(conn: &Connection) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS idx_char_sync_rollback_marks_rolled_back_at
         ON char_sync_rollback_marks (rolled_back_at DESC);
+
+        -- ===== V28: 茗伊秘境进度补齐账本表 =====
+        -- 与 db/migrations/v28.rs 保持一致。全新安装不走增量迁移，
+        -- 必须在此显式建表。R = M − (L ∪ H) 的持久化载体。
+        CREATE TABLE IF NOT EXISTS mingyi_progress_ledger (
+            id TEXT PRIMARY KEY,
+            guid TEXT NOT NULL,
+            role_id TEXT NOT NULL,
+            account_id TEXT NOT NULL,
+            role_name TEXT NOT NULL,
+            map_id INTEGER NOT NULL,
+            canonical_raid_key TEXT NOT NULL,
+            raid_full_name TEXT NOT NULL,
+            player_count INTEGER NOT NULL,
+            difficulty TEXT NOT NULL,
+            window_start INTEGER NOT NULL,
+            window_end INTEGER NOT NULL,
+            observed_at_sec INTEGER NOT NULL,
+            observed_fingerprint TEXT NOT NULL DEFAULT '',
+            catalog_version INTEGER NOT NULL DEFAULT 1,
+            claimed_boss_ids_json TEXT NOT NULL DEFAULT '[]',
+            pending_boss_ids_json TEXT NOT NULL DEFAULT '[]',
+            confirmed_boss_ids_json TEXT NOT NULL DEFAULT '[]',
+            handled_boss_ids_json TEXT NOT NULL DEFAULT '[]',
+            state TEXT NOT NULL DEFAULT 'active',
+            revision INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(role_id, canonical_raid_key, window_start)
+        );
+        CREATE INDEX IF NOT EXISTS idx_mingyi_progress_ledger_state
+        ON mingyi_progress_ledger (state, window_end);
+        CREATE INDEX IF NOT EXISTS idx_mingyi_progress_ledger_role
+        ON mingyi_progress_ledger (account_id, role_id, canonical_raid_key);
 
         -- ===== 初始数据 =====
         INSERT OR IGNORE INTO instance_types (id, type, name) VALUES (1, 'raid', '团队副本');

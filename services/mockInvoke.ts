@@ -448,6 +448,25 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         case 'reject_record':
           result = null;
           break;
+        // 茗伊进度补齐（浏览器环境无游戏目录，返回空结果 + 提示诊断）
+        case 'scan_mingyi_progress':
+          result = {
+            snapshots: 0,
+            matchedRoles: 0,
+            evaluatedScopes: 0,
+            activeCandidates: 0,
+            withdrawn: 0,
+            diagnostics: ['浏览器预览无茗伊秘境统计数据，跳过进度扫描'],
+          };
+          break;
+        case 'get_mingyi_progress_candidates':
+        case 'get_mingyi_progress_coverage':
+          result = [];
+          break;
+        case 'confirm_mingyi_progress_candidate':
+        case 'reject_mingyi_progress_candidate':
+          result = null;
+          break;
         // 官网公告副本（浏览器环境无后端，按空数据渲染面板）
         case 'announcement_scan_now':
           result = {

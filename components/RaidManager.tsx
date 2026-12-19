@@ -12,6 +12,7 @@ import { VersionSelect } from './VersionSelect';
 import { TrialPlaceRecord, Account, BaizhanRecord, RaidRecord } from '../types';
 import { db } from '../services/db';
 import { TrialInProgressWithAccount } from '../services/dropScanner';
+import { MingyiProgressCandidate, MingyiProgressCoverage } from '../services/mingyiProgress';
 import { useCancellableEffect } from '../hooks/useCancellableEffect';
 import { RaidDetail } from './RaidDetail';
 import { RaidCdOverview } from './RaidCdOverview';
@@ -56,6 +57,12 @@ interface RaidManagerProps {
   onReloadWeeklyRaids?: () => void;
   /** 正在打但尚未出终局的试炼列表（来自自动轮询扫描） */
   trialInProgressList?: TrialInProgressWithAccount[];
+  /** 茗伊进度候选列表（跨机 CD 补齐，纯进度项），透传给待确认面板 */
+  mingyiProgressCandidates?: MingyiProgressCandidate[];
+  /** 本周期已确认的茗伊进度覆盖，并入 CD 概览的已清判定 */
+  mingyiProgressCoverage?: MingyiProgressCoverage[];
+  /** 茗伊进度候选确认/忽略后的刷新回调，透传给待确认面板 */
+  onRefreshMingyiProgress?: () => void;
 }
 
 interface RaidCellAction {
@@ -98,6 +105,9 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
   weeklyRaidErrorDetail = null,
   onReloadWeeklyRaids,
   trialInProgressList,
+  mingyiProgressCandidates,
+  mingyiProgressCoverage,
+  onRefreshMingyiProgress,
 }) => {
   // 当前页面：概览（含 CD 概览表与赛季副本卡片）/ 试炼之地 / 百战 / 单个副本详情由 selectedRaid 控制。
   // 试炼之地与百战不再占据顶部页签，只通过 CD 概览表的列头进入。
@@ -848,6 +858,7 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
           setRecords={setRecords}
           onEditRecord={onEditRecord}
           onRefreshRecords={onRefreshRecords}
+          mingyiProgressCoverage={mingyiProgressCoverage}
         />
       ) : (
         <>
@@ -863,6 +874,8 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
                 openSignal={pendingPanelOpenSignal}
                 openScope={pendingPanelOpenScope}
                 trialInProgressList={trialInProgressList}
+                mingyiProgressCandidates={mingyiProgressCandidates}
+                onRefreshMingyiProgress={onRefreshMingyiProgress}
               />
               {versions.length > 0 && (
                 <VersionSelect
@@ -949,6 +962,8 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
                 baizhanRecords={baizhanRecords}
                 trialProgressPeriod={trialProgressPeriod}
                 trialInProgressList={trialInProgressList}
+                mingyiCoverage={mingyiProgressCoverage}
+                mingyiCandidates={mingyiProgressCandidates}
                 raidRoleVisibility={raidRoleVisibility}
                 weeklyRaidNames={weeklyRaidNames}
                 favoriteRaids={favoriteRaids}
@@ -1009,6 +1024,8 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
               baizhanRecords={baizhanRecords}
               trialProgressPeriod={trialProgressPeriod}
               trialInProgressList={trialInProgressList}
+              mingyiCoverage={mingyiProgressCoverage}
+              mingyiCandidates={mingyiProgressCandidates}
               raidRoleVisibility={raidRoleVisibility}
               weeklyRaidNames={weeklyRaidNames}
               favoriteRaids={favoriteRaids}

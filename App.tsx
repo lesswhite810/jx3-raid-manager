@@ -335,6 +335,9 @@ function App() {
 
   const {
     trialInProgressList,
+    mingyiProgressCandidates,
+    mingyiProgressCoverage,
+    refreshMingyiProgress,
   } = useDropScanner({
     autoScanEnabled: appConfig?.autoScanEnabled ?? false,
     onRecordsUpdated: (instanceCount) => {
@@ -1118,6 +1121,9 @@ function App() {
                 onRefreshBaizhanRecords={reloadBaizhanRecords}
                 onConfigChange={updateConfig}
                 trialInProgressList={trialInProgressList}
+                mingyiProgressCandidates={mingyiProgressCandidates}
+                mingyiProgressCoverage={mingyiProgressCoverage}
+                onRefreshMingyiProgress={refreshMingyiProgress}
               />
             )}
         </>
