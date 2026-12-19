@@ -318,6 +318,7 @@ fn unescape_desc(desc: &str) -> String {
 ///
 /// 茗伊 desc 用 font 区分属性颜色：105=绿色战斗属性（攻击/会心/破防/无双等）、
 /// 106=白色基础属性（体质/力道/防御等）；无 font 属性的节点按 0 处理。
+#[allow(dead_code)]
 fn extract_text_nodes_with_font(desc: &str) -> Vec<(String, u32)> {
     let unescaped = unescape_desc(desc);
     TEXT_NODE_FONT_REGEX

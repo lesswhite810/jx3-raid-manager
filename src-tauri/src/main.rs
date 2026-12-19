@@ -341,6 +341,13 @@ fn main() {
             mingyi::drop_scanner::confirm_record,
             mingyi::drop_scanner::reject_record,
             mingyi::drop_scanner::clear_jcl_cache,
+            // 茗伊秘境统计补齐副本 CD
+            mingyi::progress::get_mingyi_map_catalog,
+            mingyi::progress::scan_mingyi_progress,
+            mingyi::progress::get_mingyi_progress_candidates,
+            mingyi::progress::get_mingyi_progress_coverage,
+            mingyi::progress::confirm_mingyi_progress_candidate,
+            mingyi::progress::reject_mingyi_progress_candidate,
             // 缓存相关
             db::db_get_cache,
             db::db_save_cache,

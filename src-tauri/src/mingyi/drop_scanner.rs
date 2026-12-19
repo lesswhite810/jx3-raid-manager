@@ -674,7 +674,8 @@ pub(crate) fn invalidate_game_directory_cache() {
 }
 
 /// 从 app_config 获取游戏目录（自动补全为 bin/zhcn_hd 运行目录）
-fn get_game_directory() -> Result<String, String> {
+/// 茗伊进度补齐（progress.rs）复用同一目录来源。
+pub(crate) fn get_game_directory() -> Result<String, String> {
     // 测试会在同一进程内反复改写 game_directory 配置，缓存会导致串场，测试下直读。
     if !cfg!(test) {
         if let Some(cached) = GAME_DIRECTORY_CACHE
@@ -4909,6 +4910,8 @@ fn aggregate_jcl_rosters(files: impl IntoIterator<Item = Option<JclFileRoster>>)
     roster
 }
 
+/// 直读版参战名单聚合（缓存版的实现底座，保留备用）
+#[allow(dead_code)]
 fn extract_jcl_player_names(jcl_paths: &[PathBuf]) -> JclRoster {
     aggregate_jcl_rosters(jcl_paths.iter().map(|p| analyze_jcl_file_roster(p)))
 }
@@ -5427,7 +5430,8 @@ fn extract_role_id_from_chatlog(chatlog_path: &PathBuf) -> Result<Option<String>
 /// 10人本：周一 07:00 ~ 周五 07:00 或 周五 07:00 ~ 下周一 07:00（半月 CD）
 ///
 /// 用于检查同一 CD 窗口内是否已存在手工记录，避免重复创建 pending。
-fn calculate_cd_window(record_time_ms: i64, is_ten_person: bool) -> (i64, i64) {
+/// 茗伊进度补齐（progress.rs）复用同一窗口口径。
+pub(crate) fn calculate_cd_window(record_time_ms: i64, is_ten_person: bool) -> (i64, i64) {
     use chrono::{Datelike, Local, TimeZone, Timelike};
 
     let dt = match Local.timestamp_millis_opt(record_time_ms).single() {

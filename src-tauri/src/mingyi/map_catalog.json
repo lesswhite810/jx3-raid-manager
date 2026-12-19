@@ -1,0 +1,98 @@
+{
+  "793": {
+    "canonicalRaidKey": "阆风悬城",
+    "raidName": "阆风悬城",
+    "playerCount": 10,
+    "difficulty": "普通",
+    "bosses": [
+      { "bossId": "langfengxuancheng_1", "name": "笑妆娘", "order": 1 },
+      { "bossId": "langfengxuancheng_2", "name": "唐醉", "order": 2 },
+      { "bossId": "langfengxuancheng_3", "name": "柳公子", "order": 3 },
+      { "bossId": "langfengxuancheng_4", "name": "阿史那承庆", "order": 4 },
+      { "bossId": "langfengxuancheng_5", "name": "唐怀仁", "order": 5 }
+    ],
+    "expectedBossCount": 5,
+    "enabled": true,
+    "catalogVersion": 1
+  },
+  "794": {
+    "canonicalRaidKey": "阆风悬城",
+    "raidName": "阆风悬城",
+    "playerCount": 25,
+    "difficulty": "普通",
+    "bosses": [
+      { "bossId": "langfengxuancheng_1", "name": "笑妆娘", "order": 1 },
+      { "bossId": "langfengxuancheng_2", "name": "唐醉", "order": 2 },
+      { "bossId": "langfengxuancheng_3", "name": "柳公子", "order": 3 },
+      { "bossId": "langfengxuancheng_4", "name": "阿史那承庆", "order": 4 },
+      { "bossId": "langfengxuancheng_5", "name": "唐怀仁", "order": 5 }
+    ],
+    "expectedBossCount": 5,
+    "enabled": true,
+    "catalogVersion": 1
+  },
+  "795": {
+    "canonicalRaidKey": "阆风悬城",
+    "raidName": "阆风悬城",
+    "playerCount": 25,
+    "difficulty": "英雄",
+    "bosses": [
+      { "bossId": "langfengxuancheng_1", "name": "笑妆娘", "order": 1 },
+      { "bossId": "langfengxuancheng_2", "name": "唐醉", "order": 2 },
+      { "bossId": "langfengxuancheng_3", "name": "柳公子", "order": 3 },
+      { "bossId": "langfengxuancheng_4", "name": "阿史那承庆", "order": 4 },
+      { "bossId": "langfengxuancheng_5", "name": "唐怀仁", "order": 5 }
+    ],
+    "expectedBossCount": 5,
+    "enabled": true,
+    "catalogVersion": 1
+  },
+  "828": {
+    "canonicalRaidKey": "洛阳之战",
+    "raidName": "洛阳之战",
+    "playerCount": 10,
+    "difficulty": "普通",
+    "bosses": [
+      { "bossId": "luoyangzhizhan_1", "name": "突利和顺", "order": 1 },
+      { "bossId": "luoyangzhizhan_2", "name": "田承嗣", "order": 2 },
+      { "bossId": "luoyangzhizhan_3", "name": "伊曼·寂夜", "order": 3 },
+      { "bossId": "luoyangzhizhan_4", "name": "阿史那承庆", "order": 4 },
+      { "bossId": "luoyangzhizhan_5", "name": "史朝义", "order": 5 }
+    ],
+    "expectedBossCount": 5,
+    "enabled": true,
+    "catalogVersion": 1
+  },
+  "835": {
+    "canonicalRaidKey": "洛阳之战",
+    "raidName": "洛阳之战",
+    "playerCount": 25,
+    "difficulty": "普通",
+    "bosses": [
+      { "bossId": "luoyangzhizhan_1", "name": "突利和顺", "order": 1 },
+      { "bossId": "luoyangzhizhan_2", "name": "田承嗣", "order": 2 },
+      { "bossId": "luoyangzhizhan_3", "name": "伊曼·寂夜", "order": 3 },
+      { "bossId": "luoyangzhizhan_4", "name": "阿史那承庆", "order": 4 },
+      { "bossId": "luoyangzhizhan_5", "name": "史朝义", "order": 5 }
+    ],
+    "expectedBossCount": 5,
+    "enabled": true,
+    "catalogVersion": 1
+  },
+  "836": {
+    "canonicalRaidKey": "洛阳之战",
+    "raidName": "洛阳之战",
+    "playerCount": 25,
+    "difficulty": "英雄",
+    "bosses": [
+      { "bossId": "luoyangzhizhan_1", "name": "突利和顺", "order": 1 },
+      { "bossId": "luoyangzhizhan_2", "name": "田承嗣", "order": 2 },
+      { "bossId": "luoyangzhizhan_3", "name": "伊曼·寂夜", "order": 3 },
+      { "bossId": "luoyangzhizhan_4", "name": "阿史那承庆", "order": 4 },
+      { "bossId": "luoyangzhizhan_5", "name": "史朝义", "order": 5 }
+    ],
+    "expectedBossCount": 5,
+    "enabled": true,
+    "catalogVersion": 1
+  }
+}

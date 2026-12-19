@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { Account, AccountType, Raid, RaidRecord } from '../types';
 import { injectDefaultBosses } from '../data/raidBosses';
-import { buildRaidCdOverview, matchesCdAccountTypeFilter, matchesPendingRecordScope, PendingRecordScope, resolveActivityCellMode, resolveCdCellClickTarget } from './raidCdOverview';
+import { applyMingyiCoverageToBossCooldowns, buildMingyiCoverageIndex, buildRaidCdOverview, hasMingyiCoverageOnRaid, matchesCdAccountTypeFilter, matchesPendingRecordScope, PendingRecordScope, raidFullNameOf, resolveActivityCellMode, resolveCdCellClickTarget } from './raidCdOverview';
 import { buildRaidRoleVisibilityMap } from './raidRoleUtils';
 
 /** 2026-11-09 是周一，21:00 仍在当周窗口内（周界为周一 07:00） */
@@ -1160,3 +1160,260 @@ describe('buildRaidCdOverview - 行上的账号类型', () => {
   });
 });
 
+describe('buildRaidCdOverview - 茗伊进度覆盖', () => {
+  /** 窗口判定只关心是否包含 now，这里用相对 now 的区间构造 */
+  const ACTIVE_WINDOW = { windowStart: NOW.getTime() - 3600_000, windowEnd: NOW.getTime() + 3600_000 };
+  const PAST_WINDOW = { windowStart: NOW.getTime() - 7200_000, windowEnd: NOW.getTime() - 3600_000 };
+
+  const makeCoverage = (
+    confirmedBossNames: string[],
+    window: { windowStart: number; windowEnd: number } = ACTIVE_WINDOW,
+  ) => ({
+    roleId: 'role-1',
+    roleName: '张三',
+    accountId: 'account-1',
+    canonicalRaidKey: 'luoyangzhizhan_25_normal',
+    raidFullName: '25人普通洛阳之战',
+    playerCount: 25,
+    confirmedBossNames,
+    ...window,
+  });
+
+  const makeCandidate = (window: { windowStart: number; windowEnd: number } = ACTIVE_WINDOW) => ({
+    id: 'candidate-1',
+    roleId: 'role-1',
+    roleName: '张三',
+    accountId: 'account-1',
+    mapId: 836,
+    canonicalRaidKey: 'luoyangzhizhan_25_normal',
+    raidFullName: '25人普通洛阳之战',
+    playerCount: 25,
+    difficulty: '普通',
+    observedAtSec: Math.floor(NOW.getTime() / 1000),
+    revision: 1,
+    pendingBosses: [{ bossId: 'luoyangzhizhan_1', name: '突利和顺', order: 1 }],
+    claimedCount: 1,
+    confirmedCount: 0,
+    ...window,
+  });
+
+  it('本机没有记录时，茗伊已确认的 BOSS 也计入已清', () => {
+    const raid = makeRaid(25);
+    const account = makeAccount({ roles: [makeRole('role-1', '张三')] });
+
+    const result = buildRaidCdOverview({
+      raids: [raid],
+      accounts: [account],
+      records: [],
+      mingyiCoverage: [makeCoverage(['突利和顺', '田承嗣'])],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(),
+      seasonContext: SEASON_CONTEXT,
+      now: NOW,
+    });
+
+    const cell = result.rows[0].cells['25人普通洛阳之战'];
+    expect(cell.status).toBe('partial');
+    expect(cell.clearedCount).toBe(2);
+    expect(cell.totalCount).toBe(5);
+    const covered = cell.bossCooldowns?.find(boss => boss.bossName === '突利和顺');
+    expect(covered?.hasRecord).toBe(true);
+    expect(covered?.canAddRecord).toBe(false);
+  });
+
+  it('茗伊覆盖全部 BOSS 时记为已清，并计入列头已清数', () => {
+    const raid = makeRaid(25);
+    const account = makeAccount({ roles: [makeRole('role-1', '张三')] });
+
+    const result = buildRaidCdOverview({
+      raids: [raid],
+      accounts: [account],
+      records: [],
+      mingyiCoverage: [makeCoverage(['突利和顺', '田承嗣', '伊曼·寂夜', '阿史那承庆', '史朝义'])],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(),
+      seasonContext: SEASON_CONTEXT,
+      now: NOW,
+    });
+
+    const cell = result.rows[0].cells['25人普通洛阳之战'];
+    expect(cell.status).toBe('complete');
+    expect(cell.clearedCount).toBe(5);
+    expect(result.columns[0].clearedCount).toBe(1);
+  });
+
+  it('覆盖不属于当前周期时不计入已清', () => {
+    const raid = makeRaid(25);
+    const account = makeAccount({ roles: [makeRole('role-1', '张三')] });
+
+    const result = buildRaidCdOverview({
+      raids: [raid],
+      accounts: [account],
+      records: [],
+      mingyiCoverage: [makeCoverage(['突利和顺', '田承嗣'], PAST_WINDOW)],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(),
+      seasonContext: SEASON_CONTEXT,
+      now: NOW,
+    });
+
+    expect(result.rows[0].cells['25人普通洛阳之战'].status).toBe('none');
+  });
+
+  it('覆盖按副本完整名匹配，不会串到其他难度列', () => {
+    const raid25 = makeRaid(25);
+    const raid10 = makeRaid(10);
+    const account = makeAccount({ roles: [makeRole('role-1', '张三')] });
+
+    const result = buildRaidCdOverview({
+      raids: [raid25, raid10],
+      accounts: [account],
+      records: [],
+      mingyiCoverage: [makeCoverage(['突利和顺', '田承嗣'])],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(),
+      seasonContext: SEASON_CONTEXT,
+      now: NOW,
+    });
+
+    expect(result.rows[0].cells['25人普通洛阳之战'].status).toBe('partial');
+    expect(result.rows[0].cells['10人普通洛阳之战'].status).toBe('none');
+  });
+
+  it('有茗伊候选但尚未确认时显示待确认，且不算已清', () => {
+    const raid = makeRaid(25);
+    const account = makeAccount({ roles: [makeRole('role-1', '张三')] });
+
+    const result = buildRaidCdOverview({
+      raids: [raid],
+      accounts: [account],
+      records: [],
+      mingyiCandidates: [makeCandidate()],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(),
+      seasonContext: SEASON_CONTEXT,
+      now: NOW,
+    });
+
+    const cell = result.rows[0].cells['25人普通洛阳之战'];
+    expect(cell.status).toBe('pending');
+    expect(cell.clearedCount).toBe(0);
+    expect(result.rows[0].pendingClearedCount).toBe(1);
+    expect(result.columns[0].clearedCount).toBe(0);
+  });
+
+  it('候选不属于当前周期时不触发待确认', () => {
+    const raid = makeRaid(25);
+    const account = makeAccount({ roles: [makeRole('role-1', '张三')] });
+
+    const result = buildRaidCdOverview({
+      raids: [raid],
+      accounts: [account],
+      records: [],
+      mingyiCandidates: [makeCandidate(PAST_WINDOW)],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(),
+      seasonContext: SEASON_CONTEXT,
+      now: NOW,
+    });
+
+    expect(result.rows[0].cells['25人普通洛阳之战'].status).toBe('none');
+  });
+
+  it('覆盖里的 BOSS 名在本副本对不上时不判定为已清', () => {
+    // 副本没有配置 BOSS 列表（或名字对不上）时，bossCooldowns 为空；
+    // 此时不能因为「存在一条覆盖」就把格子判成已清，否则会凭空显示打完了。
+    const raid = makeRaid(25, '无名副本');
+    const account = makeAccount({ roles: [makeRole('role-1', '张三')] });
+
+    const result = buildRaidCdOverview({
+      raids: [raid],
+      accounts: [account],
+      records: [],
+      mingyiCoverage: [makeCoverage(['突利和顺', '田承嗣'])],
+      weeklyRaidNames: ['无名副本'],
+      favoriteRaids: new Set<string>(),
+      seasonContext: SEASON_CONTEXT,
+      now: NOW,
+    });
+
+    expect(result.rows[0].cells['25人普通无名副本'].status).toBe('none');
+  });
+});
+
+/**
+ * 概览表与副本详情页共用这三个纯函数。
+ * 只要它们的行为被锁住，两处的判定就不会各写一套后悄悄漂移。
+ */
+describe('茗伊覆盖判定的共用工具', () => {
+  const ACTIVE_WINDOW = { windowStart: NOW.getTime() - 3600_000, windowEnd: NOW.getTime() + 3600_000 };
+  const PAST_WINDOW = { windowStart: NOW.getTime() - 7200_000, windowEnd: NOW.getTime() - 3600_000 };
+
+  const makeCoverage = (
+    roleId: string,
+    confirmedBossNames: string[],
+    window: { windowStart: number; windowEnd: number } = ACTIVE_WINDOW,
+  ) => ({
+    roleId,
+    roleName: '张三',
+    accountId: 'account-1',
+    canonicalRaidKey: 'luoyangzhizhan_25_normal',
+    raidFullName: '25人普通洛阳之战',
+    playerCount: 25,
+    confirmedBossNames,
+    ...window,
+  });
+
+  const makeBosses = (covered: string[]) => [
+    { bossId: 'b1', bossName: '突利和顺', hasRecord: false, canAddRecord: true },
+    { bossId: 'b2', bossName: '田承嗣', hasRecord: false, canAddRecord: true },
+    { bossId: 'b3', bossName: '伊曼·寂夜', hasRecord: true, canAddRecord: false },
+  ].map(boss => ({ ...boss, hasRecord: covered.includes(boss.bossName) || boss.hasRecord }));
+
+  it('索引按角色 + 副本完整名分桶，不同角色不串', () => {
+    const index = buildMingyiCoverageIndex(
+      [makeCoverage('role-1', ['突利和顺']), makeCoverage('role-2', ['田承嗣'])],
+      NOW,
+    );
+
+    expect([...(index.get(`role-1\u0000${raidFullNameOf(makeRaid(25))}`) ?? [])]).toEqual(['突利和顺']);
+    expect([...(index.get(`role-2\u0000${raidFullNameOf(makeRaid(25))}`) ?? [])]).toEqual(['田承嗣']);
+    expect(index.get('role-3\u0000洛阳之战')).toBeUndefined();
+  });
+
+  it('索引只收当前周期内的覆盖，过期窗口不进索引', () => {
+    const index = buildMingyiCoverageIndex(
+      [makeCoverage('role-1', ['突利和顺']), makeCoverage('role-2', ['田承嗣'], PAST_WINDOW)],
+      NOW,
+    );
+
+    expect(index.size).toBe(1);
+    expect(index.has(`role-2\u0000${raidFullNameOf(makeRaid(25))}`)).toBe(false);
+  });
+
+  it('并入覆盖只改 hasRecord / canAddRecord，不伪造击杀时间', () => {
+    const merged = applyMingyiCoverageToBossCooldowns(makeBosses([]), new Set(['突利和顺']));
+    const covered = merged.find(boss => boss.bossName === '突利和顺');
+
+    expect(covered?.hasRecord).toBe(true);
+    expect(covered?.canAddRecord).toBe(false);
+    expect(covered?.lastRecordDate).toBeUndefined();
+    expect(merged.find(boss => boss.bossName === '田承嗣')?.hasRecord).toBe(false);
+  });
+
+  it('没有覆盖时原样返回同一份数组，避免无意义的重渲染', () => {
+    const bosses = makeBosses([]);
+    expect(applyMingyiCoverageToBossCooldowns(bosses, undefined)).toBe(bosses);
+    expect(applyMingyiCoverageToBossCooldowns(bosses, new Set())).toBe(bosses);
+  });
+
+  it('覆盖名对不上任何 BOSS 时不算已清', () => {
+    // 真实调用顺序是「先并入、再判定」，两个调用点都遵循这个顺序
+    const merged = applyMingyiCoverageToBossCooldowns(makeBosses([]), new Set(['突利和顺']));
+    expect(hasMingyiCoverageOnRaid(merged, new Set(['突利和顺']))).toBe(true);
+    // 名字对不上：并入后没有任何 BOSS 被标记，判定必须是未清
+    expect(hasMingyiCoverageOnRaid(makeBosses([]), new Set(['不存在的首领']))).toBe(false);
+    // 副本没有 BOSS 配置：即使有覆盖也不算已清
+    expect(hasMingyiCoverageOnRaid([], new Set(['突利和顺']))).toBe(false);
+  });
+});

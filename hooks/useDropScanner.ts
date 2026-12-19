@@ -5,6 +5,11 @@ import {
   dropScannerService,
   TrialInProgressWithAccount,
 } from '../services/dropScanner';
+import {
+  MingyiProgressCandidate,
+  MingyiProgressCoverage,
+  mingyiProgressService,
+} from '../services/mingyiProgress';
 import { getLastMonday, getNextMonday } from '../utils/cooldownManager';
 
 /**
@@ -23,6 +28,10 @@ import { getLastMonday, getNextMonday } from '../utils/cooldownManager';
  * 单一扫描路径：前端不再逐账号调用 scanRaidDrops，统一走批量扫描。
  * 后端 scan_all_active_raid_drops 内部已做 combat_logs mtime 快速过滤，
  * 未活跃的账号不会触发 JCL 解析，扫描文件范围最小化。
+ *
+ * 茗伊进度补齐：
+ * - 每轮掉落扫描后附带一次 `scan_mingyi_progress`（只读茗伊秘境统计，
+ *   外部数据源不可用时静默跳过），有新候选时通知 UI 刷新候选列表。
  *
  * 日志规范：
  * - 统一前缀 `[AutoScan]`，便于在控制台过滤自动扫描流程
@@ -52,6 +61,10 @@ export interface UseDropScannerReturn {
   lastScanAt: number | null;
   /** 正在打但尚未出终局的试炼列表（按账号聚合，最近一次扫描结果） */
   trialInProgressList: TrialInProgressWithAccount[];
+  /** 当前活动的茗伊进度候选（跨机 CD 补齐，纯进度项） */
+  mingyiProgressCandidates: MingyiProgressCandidate[];
+  /** 本周期已确认的茗伊进度覆盖（并入 CD 概览的已清判定） */
+  mingyiProgressCoverage: MingyiProgressCoverage[];
   /** 手动触发一次扫描（绕过节流） */
   refresh: () => Promise<void>;
   /**
@@ -61,6 +74,8 @@ export interface UseDropScannerReturn {
    * @returns 本次扫描处理的副本实例总数
    */
   scanThisWeek: (processStartMs?: number) => Promise<number>;
+  /** 仅刷新茗伊进度候选列表（确认/忽略后调用） */
+  refreshMingyiProgress: () => Promise<void>;
 }
 
 export const useDropScanner = (options: UseDropScannerOptions = {}): UseDropScannerReturn => {
@@ -71,6 +86,8 @@ export const useDropScanner = (options: UseDropScannerOptions = {}): UseDropScan
   const [lastError, setLastError] = useState<string | null>(null);
   const [lastScanAt, setLastScanAt] = useState<number | null>(null);
   const [trialInProgressList, setTrialInProgressList] = useState<TrialInProgressWithAccount[]>([]);
+  const [mingyiProgressCandidates, setMingyiProgressCandidates] = useState<MingyiProgressCandidate[]>([]);
+  const [mingyiProgressCoverage, setMingyiProgressCoverage] = useState<MingyiProgressCoverage[]>([]);
 
   // 从扫描结果中提取进行中试炼并整体覆盖状态（无试炼时清空，避免 stale 提示）
   const collectTrialInProgress = useCallback((scanResults: AccountScanResult[]) => {
@@ -84,6 +101,39 @@ export const useDropScanner = (options: UseDropScannerOptions = {}): UseDropScan
           ...(result.trialInProgress as NonNullable<AccountScanResult['trialInProgress']>),
         })),
     );
+  }, []);
+
+  // 刷新茗伊进度候选与已确认覆盖（扫描后 / 确认忽略后调用）
+  const refreshMingyiProgress = useCallback(async () => {
+    try {
+      const [candidates, coverage] = await Promise.all([
+        mingyiProgressService.getCandidates(),
+        mingyiProgressService.getCoverage(),
+      ]);
+      setMingyiProgressCandidates(candidates);
+      setMingyiProgressCoverage(coverage);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`${LOG_TAG} [mingyi-progress] 查询进度候选失败：${message}`);
+    }
+  }, []);
+
+  // 茗伊进度扫描：外部数据源不可用时返回 Ok + 诊断，静默跳过即可。
+  // 返回 true 表示产生了候选变化（创建/更新/撤回/过期），需要刷新候选与覆盖列表：
+  // 撤回后可能一条活动候选都不剩，只看 activeCandidates 会漏掉这次变化，
+  // 导致界面上留着已经不成立的「待确认」。
+  const runMingyiProgressScan = useCallback(async (): Promise<boolean> => {
+    try {
+      const result = await mingyiProgressService.scanProgress();
+      for (const diagnostic of result.diagnostics) {
+        console.log(`${LOG_TAG} [mingyi-progress] ${diagnostic}`);
+      }
+      return result.activeCandidates > 0 || result.withdrawn > 0;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`${LOG_TAG} [mingyi-progress] 扫描失败：${message}`);
+      return false;
+    }
   }, []);
 
   // 防止并发扫描
@@ -136,6 +186,12 @@ export const useDropScanner = (options: UseDropScannerOptions = {}): UseDropScan
         onRecordsUpdatedRef.current?.(totalScanned);
       }
 
+      // 茗伊进度补齐：跟随掉落扫描节奏，只读茗伊秘境统计并协调候选
+      const progressChanged = await runMingyiProgressScan();
+      if (progressChanged) {
+        await refreshMingyiProgress();
+      }
+
       for (const result of scanResults) {
         if (result.unregisteredRole) {
           console.warn(`${LOG_TAG} [polling] 角色身份未匹配：${result.error ?? result.accountId}`);
@@ -154,7 +210,23 @@ export const useDropScanner = (options: UseDropScannerOptions = {}): UseDropScan
       isScanningRef.current = false;
       setIsScanning(false);
     }
-  }, [collectTrialInProgress]);
+  }, [collectTrialInProgress, runMingyiProgressScan, refreshMingyiProgress]);
+
+  // 应用启动时先读账本，再补一次进度扫描：
+  // 上次退出游戏时本工具可能没在运行，茗伊统计库里已经有新的副本进度，
+  // 只读账本会漏掉这些跨机/离线进度，所以启动时主动扫一次（纯只读，无副作用）。
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      await refreshMingyiProgress();
+      if (cancelled) return;
+      const changed = await runMingyiProgressScan();
+      if (changed && !cancelled) await refreshMingyiProgress();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshMingyiProgress, runMingyiProgressScan]);
 
   // 订阅活跃检测结果 + 30 秒轮询（仅在自动扫描开启时）
   useEffect(() => {
@@ -232,6 +304,12 @@ export const useDropScanner = (options: UseDropScannerOptions = {}): UseDropScan
         onRecordsUpdatedRef.current?.(totalScanned);
       }
 
+      // 茗伊进度补齐：手动扫描同样附带一次进度扫描
+      const progressChanged = await runMingyiProgressScan();
+      if (progressChanged) {
+        await refreshMingyiProgress();
+      }
+
       for (const result of scanResults) {
         if (result.unregisteredRole) {
           console.warn(`${LOG_TAG} [manual] 角色身份未匹配：${result.error ?? result.accountId}`);
@@ -253,7 +331,7 @@ export const useDropScanner = (options: UseDropScannerOptions = {}): UseDropScan
       isScanningRef.current = false;
       setIsScanning(false);
     }
-  }, [collectTrialInProgress]);
+  }, [collectTrialInProgress, runMingyiProgressScan, refreshMingyiProgress]);
 
   // JX3 退出时触发一次"最终扫描"（离线扫描）
   // 原因：茗伊 chatlog 插件在 JX3 运行时不会实时 flush 聊天记录到磁盘，
@@ -356,6 +434,13 @@ export const useDropScanner = (options: UseDropScannerOptions = {}): UseDropScan
               }
             }
 
+            // JX3 退出后进行一次茗伊进度扫描：dungeon_stat.v3.db 在退出时落盘，
+            // 这是读取跨机 CD 补齐数据的可靠时机
+            const progressChanged = await runMingyiProgressScan();
+            if (progressChanged) {
+              await refreshMingyiProgress();
+            }
+
             const totalElapsedMs = Date.now() - totalStartedAt;
             console.log(
               `${LOG_TAG} [exit] 全部完成：${sessions.length} 个会话，账号 ${totalAccounts}（失败 ${totalFailed}），副本实例 ${totalInstances} 个，总耗时 ${totalElapsedMs}ms`,
@@ -376,14 +461,17 @@ export const useDropScanner = (options: UseDropScannerOptions = {}): UseDropScan
         window.clearTimeout(exitTimer);
       };
     }
-  }, [activeResult?.jx3Running, activeResult?.processSessions, autoScanEnabled, scanThisWeek]);
+  }, [activeResult?.jx3Running, activeResult?.processSessions, autoScanEnabled, scanThisWeek, runMingyiProgressScan, refreshMingyiProgress]);
 
   return {
     isScanning,
     lastError,
     lastScanAt,
     trialInProgressList,
+    mingyiProgressCandidates,
+    mingyiProgressCoverage,
     refresh,
     scanThisWeek,
+    refreshMingyiProgress,
   };
 };

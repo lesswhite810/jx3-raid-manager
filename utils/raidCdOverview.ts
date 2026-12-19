@@ -9,6 +9,7 @@ import { TrialProgressPeriod } from './trialProgress';
 import { shouldShowRoleByLevel } from './roleLevelFilter';
 import { isRaidRoleDisabled, RaidRoleVisibilityMap } from './raidRoleUtils';
 import { TrialInProgressWithAccount } from '../services/dropScanner';
+import { MingyiProgressCandidate, MingyiProgressCoverage } from '../services/mingyiProgress';
 
 /**
  * CD 概览单元格状态。
@@ -114,6 +115,20 @@ export interface BuildRaidCdOverviewOptions {
   raids: Raid[];
   accounts: Account[];
   records: RaidRecord[];
+  /**
+   * 本周期已确认的茗伊进度覆盖（跨机 CD 补齐）。
+   *
+   * 只并入「已清」判定：命中的 BOSS 视为本周期已打，让在别的电脑上打过的副本
+   * 也能显示为已清 / 部分清；不写 records、不进任何财务与掉率统计。
+   */
+  mingyiCoverage?: MingyiProgressCoverage[];
+  /**
+   * 待确认的茗伊进度候选。
+   *
+   * 命中时该格显示「待确认」而不是「已清」：茗伊统计到进度但用户还没确认，
+   * 与自动扫描的待确认记录同一语义，确认后才并入已清。
+   */
+  mingyiCandidates?: MingyiProgressCandidate[];
   /** 试炼之地记录，用于"本周翻牌"列 */
   trialRecords?: TrialPlaceRecord[];
   /** 百战记录，用于"本周次数"列 */
@@ -237,6 +252,73 @@ const matchesRaidInstance = (record: RaidRecord, raid: Raid): boolean => {
     record.raidName.includes(raid.difficulty) &&
     record.raidName.includes(`${raid.playerCount}人`)
   );
+};
+
+/**
+ * 副本实例的完整名（如「10人普通洛阳之战」），与茗伊目录 `raid_full_name` 同一构造规则，
+ * 用于把进度覆盖/候选对到具体的副本难度列。
+ */
+export const raidFullNameOf = (raid: Raid): string =>
+  `${raid.playerCount}人${raid.difficulty}${raid.name}`;
+
+/** 时间窗是否覆盖当前时刻（毫秒）：进度记录只在所属周期内生效 */
+const isWindowActive = (windowStart: number, windowEnd: number, now: Date): boolean => {
+  const nowMs = now.getTime();
+  return Number.isFinite(windowStart) && Number.isFinite(windowEnd)
+    && windowStart <= nowMs && nowMs < windowEnd;
+};
+
+/**
+ * 把已确认的茗伊进度按「角色 + 副本完整名」建成索引。
+ *
+ * 概览表与副本详情页共用同一份索引，避免两处各写一遍后判定口径漂移：
+ * 只有窗口覆盖当前时刻的覆盖才生效（进度记录只在所属周期内有效）。
+ */
+export const buildMingyiCoverageIndex = (
+  coverage: MingyiProgressCoverage[] | undefined,
+  now: Date,
+): Map<string, Set<string>> => {
+  const index = new Map<string, Set<string>>();
+  const safeCoverage = Array.isArray(coverage) ? coverage : [];
+  safeCoverage.forEach(item => {
+    if (!isWindowActive(item.windowStart, item.windowEnd, now)) return;
+    const key = `${item.roleId}\u0000${item.raidFullName}`;
+    const names = index.get(key) ?? new Set<string>();
+    item.confirmedBossNames.forEach(name => names.add(name));
+    index.set(key, names);
+  });
+  return index;
+};
+
+/**
+ * 把茗伊已确认的 BOSS 名并入 BOSS 冷却明细：本机没记录的 BOSS 也视为本周期已打。
+ *
+ * 只改 `hasRecord` / `canAddRecord`，不动 `lastRecordDate`——茗伊进度没有时间点，
+ * 不能伪造一个「最后一次击杀时间」。
+ */
+export const applyMingyiCoverageToBossCooldowns = (
+  bossCooldowns: BossCooldownInfo[],
+  coveredNames: Set<string> | undefined,
+): BossCooldownInfo[] => {
+  if (!coveredNames || coveredNames.size === 0) return bossCooldowns;
+  return bossCooldowns.map(boss => (
+    coveredNames.has(boss.bossName) && !boss.hasRecord
+      ? { ...boss, hasRecord: true, canAddRecord: false }
+      : boss
+  ));
+};
+
+/**
+ * 覆盖是否真正对上了本副本的 BOSS。
+ *
+ * 副本没配 BOSS 列表或名称对不上时，不能因为「存在一条覆盖记录」就判定为已清。
+ */
+export const hasMingyiCoverageOnRaid = (
+  bossCooldowns: BossCooldownInfo[],
+  coveredNames: Set<string> | undefined,
+): boolean => {
+  if (!coveredNames || coveredNames.size === 0) return false;
+  return bossCooldowns.some(boss => boss.hasRecord && coveredNames.has(boss.bossName));
 };
 
 /** 与 RaidDetail 一致：自动扫描的待确认 / 已拒绝 / 扫描中记录不参与"已清"统计 */
@@ -415,6 +497,17 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
   const hasTrialParticipants = rowSources.some(source => source.inTrial);
   const hasBaizhanParticipants = rowSources.some(source => source.inBaizhan);
 
+  // 茗伊进度覆盖 / 候选按「角色 + 副本完整名」建索引，只在所属周期内生效。
+  // 覆盖只并入已清判定，候选只并入待确认，两者都不写 records。
+  const safeCandidates = Array.isArray(options.mingyiCandidates) ? options.mingyiCandidates : [];
+  const coverageByRoleRaid = buildMingyiCoverageIndex(options.mingyiCoverage, now);
+  const pendingCandidateKeys = new Set<string>();
+  safeCandidates.forEach(item => {
+    if (!isWindowActive(item.windowStart, item.windowEnd, now)) return;
+    if (item.pendingBosses.length === 0) return;
+    pendingCandidateKeys.add(`${item.roleId}\u0000${item.raidFullName}`);
+  });
+
   uniqueColumnRaids.forEach(({ raid, source }) => {
     const weekRecords = safeRecords.filter(record => {
       if (!matchesRaidInstance(record, raid)) return false;
@@ -424,6 +517,7 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
     const confirmedRecords = weekRecords.filter(isConfirmedRecord);
     const shouldShowClientRoles = shouldShowClientRoleInRaid(raid.playerCount, raid.version || '');
     const key = getRaidKey(raid);
+    const raidFullName = raidFullNameOf(raid);
     let clearedCount = 0;
     let totalCount = 0;
 
@@ -434,6 +528,9 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
       const hasPendingRecord = weekRecords.some(
         record => record.roleId === roleId && record.source === 'auto' && (record.status === 'pending' || record.status === 'scanning'),
       );
+      // 茗伊统计到进度但用户尚未确认：同样按「待确认」处理，确认后才算已清
+      const hasMingyiPending = pendingCandidateKeys.has(`${roleId}\u0000${raidFullName}`);
+      const mingyiCoveredNames = coverageByRoleRaid.get(`${roleId}\u0000${raidFullName}`);
 
       let cell: CdCell;
       // 单副本级别的禁用（详情页的启用/禁用开关）优先于模块级可见性：
@@ -446,8 +543,19 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
           bossIds: record.bossIds,
           bossId: record.bossId,
         })), now);
-        const bossCooldowns = calculateBossCooldowns(raid, expandBossRecords(roleRecords), roleId, now);
-        cell = resolveCellStatus(hasPendingRecord, !cooldownInfo.hasRecordInCurrentCycle, bossCooldowns);
+        // 已确认的茗伊进度按 BOSS 名并入：本机没记录的 BOSS 也视为本周期已打。
+        // 只有真正对上了本副本 BOSS 的覆盖才算「本周打过」——副本没配 BOSS 或名称
+        // 对不上时不能因为存在覆盖记录就判定为已清。
+        const bossCooldowns = applyMingyiCoverageToBossCooldowns(
+          calculateBossCooldowns(raid, expandBossRecords(roleRecords), roleId, now),
+          mingyiCoveredNames,
+        );
+        const hasMingyiCoverage = hasMingyiCoverageOnRaid(bossCooldowns, mingyiCoveredNames);
+        cell = resolveCellStatus(
+          hasPendingRecord || hasMingyiPending,
+          !(cooldownInfo.hasRecordInCurrentCycle || hasMingyiCoverage),
+          bossCooldowns,
+        );
         cell.bossCooldowns = bossCooldowns;
         totalCount += 1;
         if (cell.status === 'complete') clearedCount += 1;

@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { Raid, RaidRecord, ScrapsItem, Account, IncomeCandidate } from '../types';
 import { dropScannerService, TrialInProgressWithAccount } from '../services/dropScanner';
+import { MingyiProgressCandidate, mingyiProgressService } from '../services/mingyiProgress';
 import { db } from '../services/db';
 import { getLastMonday, getNextMonday, getTenPersonCycle, getMonthStart, getMonthEnd } from '../utils/cooldownManager';
 import { getBaseServerName } from '../utils/serverUtils';
@@ -38,7 +39,7 @@ import {
   isPendingRecordBossSelected,
   togglePendingRecordBossSelection,
 } from '../utils/pendingRecordBossSelection';
-import { PendingRecordScope, matchesPendingRecordScope } from '../utils/raidCdOverview';
+import { PendingRecordScope, matchesPendingRecordScope, raidFullNameOf } from '../utils/raidCdOverview';
 
 interface PendingRecordsPanelProps {
   records: RaidRecord[];
@@ -61,6 +62,15 @@ interface PendingRecordsPanelProps {
    * 面板自身「扫描本周」的结果会合并进本地状态展示。
    */
   trialInProgressList?: TrialInProgressWithAccount[];
+  /**
+   * 茗伊进度候选列表（跨机 CD 补齐，纯进度项：无金额无掉落）。
+   * 来自 useDropScanner 的 mingyiProgressCandidates。
+   */
+  mingyiProgressCandidates?: MingyiProgressCandidate[];
+  /**
+   * 茗伊进度候选确认/忽略后的刷新回调（更新 useDropScanner 的候选状态）。
+   */
+  onRefreshMingyiProgress?: () => void;
 }
 
 /** 格式化进行中试炼的提示文案：如「试炼之地·第6层第2关·进行中」 */
@@ -115,6 +125,8 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
   openSignal,
   openScope = null,
   trialInProgressList,
+  mingyiProgressCandidates = [],
+  onRefreshMingyiProgress,
 }) => {
   const [pendingActionId, setPendingActionId] = useState<string | null>(null);
   const [cdConflictRecord, setCdConflictRecord] = useState<RaidRecord | null>(null);
@@ -152,6 +164,94 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
     );
   }, [records]);
 
+  // 面板常驻按钮的显示条件：有待确认记录或有茗伊进度候选（纯进度项也算待处理内容）
+  const hasPendingContent = pendingRecords.length > 0 || (mingyiProgressCandidates?.length ?? 0) > 0;
+
+  // ============ 茗伊进度候选（跨机 CD 补齐，纯进度项） ============
+
+  // 每个候选当前勾选的 BOSS 集合（默认全选；提交时以勾选为准）
+  const [progressSelections, setProgressSelections] = useState<Record<string, Set<string>>>({});
+  const [progressActionId, setProgressActionId] = useState<string | null>(null);
+
+  // 候选默认全选：新候选出现时初始化其勾选集合
+  useEffect(() => {
+    setProgressSelections(prev => {
+      const next: Record<string, Set<string>> = { ...prev };
+      let changed = false;
+      for (const candidate of mingyiProgressCandidates ?? []) {
+        if (!next[candidate.id]) {
+          next[candidate.id] = new Set(candidate.pendingBosses.map(boss => boss.bossId));
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [mingyiProgressCandidates]);
+
+  // 候选列表变化的清理：移除已不存在的候选勾选状态
+  useEffect(() => {
+    setProgressSelections(prev => {
+      const liveIds = new Set((mingyiProgressCandidates ?? []).map(c => c.id));
+      const stale = Object.keys(prev).filter(id => !liveIds.has(id));
+      if (stale.length === 0) return prev;
+      const next = { ...prev };
+      for (const id of stale) delete next[id];
+      return next;
+    });
+  }, [mingyiProgressCandidates]);
+
+  const toggleProgressBoss = useCallback((candidateId: string, bossId: string) => {
+    setProgressSelections(prev => {
+      const current = prev[candidateId] ?? new Set<string>();
+      const next = new Set(current);
+      if (next.has(bossId)) {
+        next.delete(bossId);
+      } else {
+        next.add(bossId);
+      }
+      return { ...prev, [candidateId]: next };
+    });
+  }, []);
+
+  /** 确认茗伊进度候选：以当前勾选为准（部分确认允许） */
+  const handleProgressConfirm = useCallback(async (candidate: MingyiProgressCandidate) => {
+    const selected = progressSelections[candidate.id];
+    if (!selected || selected.size === 0) {
+      toast.warning('请至少选择一个首领；如全部忽略请使用忽略按钮');
+      return;
+    }
+    setProgressActionId(candidate.id);
+    try {
+      await mingyiProgressService.confirmCandidate(
+        candidate.id,
+        Array.from(selected),
+        candidate.revision,
+      );
+      onRefreshMingyiProgress?.();
+      toast.success('进度已确认，本周期 CD 视为已覆盖');
+    } catch (error) {
+      console.error('确认茗伊进度候选失败:', error);
+      toast.error(error instanceof Error ? error.message : '确认失败，请重试');
+    } finally {
+      setProgressActionId(null);
+    }
+  }, [progressSelections, onRefreshMingyiProgress]);
+
+  /** 忽略茗伊进度候选：同周期同一批不再弹出 */
+  const handleProgressReject = useCallback(async (candidate: MingyiProgressCandidate) => {
+    setProgressActionId(candidate.id);
+    try {
+      await mingyiProgressService.rejectCandidate(candidate.id, candidate.revision);
+      onRefreshMingyiProgress?.();
+      toast.info('已忽略该进度候选，本周期不再提示');
+    } catch (error) {
+      console.error('忽略茗伊进度候选失败:', error);
+      toast.error(error instanceof Error ? error.message : '忽略失败，请重试');
+    } finally {
+      setProgressActionId(null);
+    }
+  }, [onRefreshMingyiProgress]);
+
   // 关闭弹窗时清除范围，让常驻按钮回到全量列表
   const closeModal = useCallback(() => {
     setIsModalOpen(false);
@@ -160,6 +260,18 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
 
   // 当前打开范围（某角色某副本）：从 CD 概览格子点进来时限定弹窗只显示范围内的记录
   const [activeScope, setActiveScope] = useState<PendingRecordScope | null>(null);
+
+  // 进度候选的弹窗内过滤：有待确认范围时匹配角色 + 副本
+  const modalProgressCandidates = useMemo(() => {
+    const candidates = mingyiProgressCandidates ?? [];
+    if (!activeScope) return candidates;
+    return candidates.filter(candidate => {
+      if (candidate.roleId !== activeScope.roleId) return false;
+      // 与 CD 概览列的判定同一套规则：按「人数 + 难度 + 副本名」的完整名精确匹配，
+      // 避免同名副本的不同难度之间串候选
+      return candidate.raidFullName === raidFullNameOf(activeScope.raid);
+    });
+  }, [mingyiProgressCandidates, activeScope]);
 
   // 弹窗内展示的记录：有待确认范围时只显示该角色该副本的记录
   const modalRecords = useMemo(() => {
@@ -170,12 +282,14 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
   // 待确认记录变空时自动关闭 modal，避免 modal 显示「待确认记录 (0)」然后被卸载。
   // 有范围（从 CD 概览格子点进来）时按范围内记录数判定：该角色该副本确认完后立即关闭；
   // 无范围（常驻按钮进入）时保持原来的全量判定。
+  // 茗伊进度候选不计入关闭判定：候选消失由其自身的确认/忽略流程处理。
   useEffect(() => {
     if (!isModalOpen) return;
     if (activeScope ? modalRecords.length === 0 : pendingRecords.length === 0) {
+      if (modalProgressCandidates.length > 0) return;
       closeModal();
     }
-  }, [activeScope, modalRecords.length, pendingRecords.length, isModalOpen, closeModal]);
+  }, [activeScope, modalRecords.length, pendingRecords.length, modalProgressCandidates.length, isModalOpen, closeModal]);
 
   // 外部（如 CD 概览表的「待确认」单元格）请求打开弹窗：只在信号递增时响应一次，
   // 同时记住这次打开的范围（某角色某副本），弹窗只展示范围内的记录。
@@ -189,10 +303,16 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
     const scopedCount = openScope
       ? pendingRecords.filter(record => matchesPendingRecordScope(record, openScope)).length
       : pendingRecords.length;
-    if (scopedCount > 0) {
+    const scopedProgressCount = openScope
+      ? (mingyiProgressCandidates ?? []).filter(candidate =>
+          candidate.roleId === openScope.roleId
+          && candidate.raidFullName === raidFullNameOf(openScope.raid),
+        ).length
+      : (mingyiProgressCandidates ?? []).length;
+    if (scopedCount > 0 || scopedProgressCount > 0) {
       setIsModalOpen(true);
     }
-  }, [openSignal, pendingRecords, openScope]);
+  }, [openSignal, pendingRecords, openScope, mingyiProgressCandidates]);
 
   // 构建 roleId -> role 信息映射
   const roleMap = useMemo(() => {
@@ -595,20 +715,20 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
           </div>
         )}
 
-        {/* 待确认按钮：仅在有待确认记录时显示 */}
-        {pendingRecords.length > 0 && (
+        {/* 待确认按钮：仅在有待确认记录或茗伊进度候选时显示 */}
+        {hasPendingContent && (
           <button
             onClick={() => {
               setActiveScope(null);
               setIsModalOpen(true);
             }}
             className="relative flex items-center gap-2 px-3 py-1.5 rounded-lg border border-ds-warning-soft dark:border-ds-warning-soft bg-ds-warning-soft dark:bg-ds-warning-soft/20 text-ds-warning-strong dark:text-ds-warning-strong hover:bg-ds-warning-soft dark:hover:bg-ds-warning-soft/30 transition-colors text-sm font-medium"
-            title="查看自动扫描的待确认记录"
+            title="查看自动扫描的待确认记录与茗伊进度候选"
           >
             <Clock className="w-4 h-4" />
             <span>待确认</span>
             <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-ds-warning text-ds-fg-inverse text-xs font-bold">
-              {pendingRecords.length}
+              {pendingRecords.length + (mingyiProgressCandidates?.length ?? 0)}
             </span>
           </button>
         )}
@@ -630,7 +750,7 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
                 <Clock className="w-5 h-5 text-ds-warning dark:text-ds-warning" />
                 <h2 className="text-lg font-bold text-main">
                   待确认记录
-                  <span className="ml-2 text-ds-warning dark:text-ds-warning">({modalRecords.length})</span>
+                  <span className="ml-2 text-ds-warning dark:text-ds-warning">({modalRecords.length + modalProgressCandidates.length})</span>
                 </h2>
                 {activeScope && (
                   <span className="text-xs text-muted">
@@ -649,6 +769,87 @@ export const PendingRecordsPanel: React.FC<PendingRecordsPanelProps> = ({
 
             {/* 记录列表 */}
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {/* 茗伊进度候选（跨机 CD 补齐，纯进度项不涉及金额） */}
+              {modalProgressCandidates.map(candidate => {
+                const selection = progressSelections[candidate.id] ?? new Set<string>();
+                const isConfirming = progressActionId === candidate.id;
+                return (
+                  <div
+                    key={candidate.id}
+                    className={`p-3 rounded-lg border border-ds-success-soft dark:border-ds-success-soft/50 bg-ds-success-soft/20 dark:bg-ds-success-soft/5 ${isConfirming ? 'opacity-50' : ''}`}
+                  >
+                    {/* 第一行：角色 · 副本 · 来源标签 */}
+                    <div className="flex items-center gap-2 flex-wrap mb-2">
+                      <span className="text-sm font-semibold text-main">{candidate.roleName}</span>
+                      <span className="text-sm text-main font-medium">{candidate.raidFullName}</span>
+                      <span
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] bg-ds-success-soft dark:bg-ds-success-soft/30 text-ds-success-strong border border-ds-success-soft"
+                        title="来自茗伊秘境统计的跨机 CD 补齐，确认后本周期该副本视为已打"
+                      >
+                        <Ghost className="w-3 h-3" />
+                        茗伊进度
+                      </span>
+                      <span className="text-xs text-muted ml-auto">
+                        茗伊已清 {candidate.claimedCount} · 已确认 {candidate.confirmedCount} · 待补 {candidate.pendingBosses.length}
+                      </span>
+                    </div>
+
+                    {/* 第二行：说明 */}
+                    <p className="text-xs text-muted mb-2 leading-relaxed">
+                      本机记录里还缺这几个首领，茗伊插件统计到了通关进度。勾选实际打过的首领后确认，
+                      即可补齐本周期 CD 显示；此项不产生收入/支出记录。
+                    </p>
+
+                    {/* 第三行：BOSS 勾选 */}
+                    <div className="flex items-center gap-1.5 flex-wrap mb-2">
+                      <Skull className="w-3.5 h-3.5 text-rose-500 flex-shrink-0" />
+                      {candidate.pendingBosses.map(boss => {
+                        const checked = selection.has(boss.bossId);
+                        return (
+                          <button
+                            key={boss.bossId}
+                            type="button"
+                            onClick={() => toggleProgressBoss(candidate.id, boss.bossId)}
+                            disabled={isConfirming}
+                            className={`px-2 py-0.5 rounded text-[11px] border transition-colors disabled:opacity-50 ${
+                              checked
+                                ? 'bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-800'
+                                : 'bg-surface text-muted border-base hover:border-rose-200 dark:hover:border-rose-800'
+                            }`}
+                          >
+                            {boss.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* 第四行：按钮 */}
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => handleProgressConfirm(candidate)}
+                        disabled={isConfirming || selection.size === 0}
+                        className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-sm font-medium text-ds-fg-inverse bg-ds-success hover:bg-ds-success transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {isConfirming ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Check className="w-3.5 h-3.5" />
+                        )}
+                        确认补齐
+                      </button>
+                      <button
+                        onClick={() => handleProgressReject(candidate)}
+                        disabled={isConfirming}
+                        className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-sm font-medium text-muted hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 border border-base hover:border-red-200 dark:hover:border-red-800 transition-colors disabled:opacity-50"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        忽略
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
               {modalRecords.map(record => {
                 const roleInfo = roleMap.get(record.roleId);
                 const roleName = roleInfo?.name ?? record.roleName ?? '未知角色';

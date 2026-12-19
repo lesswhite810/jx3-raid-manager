@@ -25,6 +25,10 @@ pub const MINGYI_ACCOUNTS_BASE_PATH: &str = GKP_BASE_PATH;
 pub const MINGYI_ROLE_STATISTICS_DIR: &str =
     r"Interface\MY#DATA\!all-users@zhcn_hd\userdata\role_statistics";
 
+/// 茗伊秘境统计库相对游戏运行目录的路径（pub 以供 mingyi::dungeon_stat 复用）
+pub const MINGYI_DUNGEON_STAT_DB: &str =
+    r"Interface\MY#DATA\!all-users@zhcn_hd\userdata\role_statistics\dungeon_stat.v3.db";
+
 // 茗伊数据库路径常量
 const MING_YI_DB_PATH: &str =
     r"Interface\MY#DATA\!all-users@zhcn_hd\userdata\role_statistics\equip_stat.v4.db";

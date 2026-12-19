@@ -222,6 +222,33 @@ vi.mock('../services/dropScanner', () => ({
     dropScannerService: dropScannerMock,
 }));
 
+/** 可控的茗伊进度服务（替代真实 invoke 调用） */
+const mingyiProgressMock = vi.hoisted(() => ({
+    scanProgress: vi.fn(async (): Promise<{
+        snapshots: number;
+        matchedRoles: number;
+        evaluatedScopes: number;
+        activeCandidates: number;
+        withdrawn: number;
+        diagnostics: string[];
+    }> => ({
+        snapshots: 0,
+        matchedRoles: 0,
+        evaluatedScopes: 0,
+        activeCandidates: 0,
+        withdrawn: 0,
+        diagnostics: [],
+    })),
+    getCandidates: vi.fn(async () => []),
+    getCoverage: vi.fn(async () => []),
+    confirmCandidate: vi.fn(async () => null),
+    rejectCandidate: vi.fn(async () => null),
+}));
+
+vi.mock('../services/mingyiProgress', () => ({
+    mingyiProgressService: mingyiProgressMock,
+}));
+
 // ─── 测试辅助 ────────────────────────────────────────────────────────────────
 
 /** 2026-02-16 为周一；2026-02-18 为周三 */
@@ -295,6 +322,19 @@ beforeEach(() => {
     pollerState.result = null;
     dropScannerMock.scanAllActiveRaidDrops.mockReset();
     dropScannerMock.scanRaidsInRange.mockReset();
+    mingyiProgressMock.scanProgress.mockReset();
+    mingyiProgressMock.getCandidates.mockReset();
+    mingyiProgressMock.getCoverage.mockReset();
+    mingyiProgressMock.scanProgress.mockResolvedValue({
+        snapshots: 0,
+        matchedRoles: 0,
+        evaluatedScopes: 0,
+        activeCandidates: 0,
+        withdrawn: 0,
+        diagnostics: [],
+    });
+    mingyiProgressMock.getCandidates.mockResolvedValue([]);
+    mingyiProgressMock.getCoverage.mockResolvedValue([]);
     // Hook 每次扫描都会 console.log / console.error，测试中静音避免污染输出
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -649,5 +689,75 @@ describe('useDropScanner JX3 退出后的延迟扫描', () => {
         await vi.advanceTimersByTimeAsync(200);
 
         expect(dropScannerMock.scanRaidsInRange).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('useDropScanner 启动时的茗伊进度扫描', () => {
+    it('挂载后先读账本，再补扫一次进度：上次退出游戏时本工具可能没运行', async () => {
+        pollerState.result = makeActiveResult({ jx3Running: false });
+        mingyiProgressMock.scanProgress.mockResolvedValue({
+            snapshots: 3,
+            matchedRoles: 2,
+            evaluatedScopes: 4,
+            activeCandidates: 1,
+            withdrawn: 0,
+            diagnostics: [],
+        });
+
+        mountHook();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(mingyiProgressMock.getCoverage).toHaveBeenCalled();
+        expect(mingyiProgressMock.scanProgress).toHaveBeenCalledTimes(1);
+        // 产生了候选变化，需要再读一次账本把候选与覆盖刷到界面
+        expect(mingyiProgressMock.getCandidates).toHaveBeenCalledTimes(2);
+    });
+
+    it('启动扫描没有产生候选变化时只读一次账本', async () => {
+        pollerState.result = makeActiveResult({ jx3Running: false });
+        mountHook();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(mingyiProgressMock.scanProgress).toHaveBeenCalledTimes(1);
+        expect(mingyiProgressMock.getCandidates).toHaveBeenCalledTimes(1);
+    });
+
+    it('只发生撤回（活动候选归零）时同样刷新账本，避免界面留着失效的待确认', async () => {
+        pollerState.result = makeActiveResult({ jx3Running: false });
+        mingyiProgressMock.scanProgress.mockResolvedValue({
+            snapshots: 2,
+            matchedRoles: 1,
+            evaluatedScopes: 2,
+            activeCandidates: 0,
+            withdrawn: 1,
+            diagnostics: [],
+        });
+
+        mountHook();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(mingyiProgressMock.getCandidates).toHaveBeenCalledTimes(2);
+    });
+
+    it('卸载后启动扫描的结果不再写回状态', async () => {
+        pollerState.result = makeActiveResult({ jx3Running: false });
+        const pending = deferred<Awaited<ReturnType<typeof mingyiProgressMock.scanProgress>>>();
+        mingyiProgressMock.scanProgress.mockImplementation(() => pending.promise);
+
+        const harness = mountHook();
+        harness.unmount();
+
+        pending.resolve({
+            snapshots: 1,
+            matchedRoles: 1,
+            evaluatedScopes: 1,
+            activeCandidates: 1,
+            withdrawn: 0,
+            diagnostics: [],
+        });
+        await vi.advanceTimersByTimeAsync(0);
+
+        // 卸载后不再触发第二次账本读取
+        expect(mingyiProgressMock.getCandidates).toHaveBeenCalledTimes(1);
     });
 });

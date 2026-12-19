@@ -4,6 +4,7 @@ import { Account, AccountType, BaizhanRecord, Raid, RaidRecord, TrialPlaceRecord
 import { CdAccountTypeFilter, CdActivityCell, CdCell, CdCellStatus, CdOverviewRow, buildRaidCdOverview, matchesCdAccountTypeFilter, resolveCdCellClickTarget } from '../utils/raidCdOverview';
 import { RaidRoleVisibilityMap } from '../utils/raidRoleUtils';
 import { TrialInProgressWithAccount } from '../services/dropScanner';
+import { MingyiProgressCandidate, MingyiProgressCoverage } from '../services/mingyiProgress';
 import {
   RoleSnapshot,
   formatSnapshotTime,
@@ -29,6 +30,10 @@ interface RaidCdOverviewProps {
   trialProgressPeriod?: TrialProgressPeriod | null;
   /** 各账号正在进行的试炼（自动扫描得到），用于试炼列标出「进行中」状态 */
   trialInProgressList?: TrialInProgressWithAccount[];
+  /** 本周期已确认的茗伊进度覆盖：本机没打过的 BOSS 也并入「已清」判定 */
+  mingyiCoverage?: MingyiProgressCoverage[];
+  /** 茗伊进度候选：有候选但未确认时，单元格按「待确认」提示 */
+  mingyiCandidates?: MingyiProgressCandidate[];
   /** 单副本级别的角色禁用配置：被禁用的角色在该副本列显示为「不适用」 */
   raidRoleVisibility?: RaidRoleVisibilityMap;
   weeklyRaidNames: string[];
@@ -205,6 +210,8 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
   baizhanRecords,
   trialProgressPeriod,
   trialInProgressList,
+  mingyiCoverage,
+  mingyiCandidates,
   raidRoleVisibility,
   weeklyRaidNames,
   favoriteRaids,
@@ -308,6 +315,8 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
       baizhanRecords,
       trialProgressPeriod,
       trialInProgressList,
+      mingyiCoverage,
+      mingyiCandidates,
       raidRoleVisibility,
       weeklyRaidNames,
       favoriteRaids,
@@ -326,6 +335,8 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
       baizhanRecords,
       trialProgressPeriod,
       trialInProgressList,
+      mingyiCoverage,
+      mingyiCandidates,
       raidRoleVisibility,
       weeklyRaidNames,
       favoriteRaids,

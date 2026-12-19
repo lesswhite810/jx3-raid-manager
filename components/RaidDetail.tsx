@@ -9,6 +9,8 @@ import { calculateCooldown, formatCountdown, getRaidRefreshInfo, CooldownInfo, g
 import { db } from '../services/db';
 import { shouldShowClientRoleInRaid } from '../utils/raidVersionUtils';
 import { calculateBossCooldowns } from '../utils/bossCooldownManager';
+import { applyMingyiCoverageToBossCooldowns, buildMingyiCoverageIndex, hasMingyiCoverageOnRaid, raidFullNameOf } from '../utils/raidCdOverview';
+import { MingyiProgressCoverage } from '../services/mingyiProgress';
 import { filterRaidRoles, getClientAccountNote, getRaidClearStats } from '../utils/raidRoleUtils';
 import { SectIcon } from './SectIcon';
 import { getBaseServerName } from '../utils/serverUtils';
@@ -24,6 +26,8 @@ interface RaidDetailProps {
   setRecords?: React.Dispatch<React.SetStateAction<RaidRecord[]>>;
   onEditRecord?: (record: RaidRecord) => void;
   onRefreshRecords?: () => void;
+  /** 茗伊进度覆盖（跨机 CD 补齐）：与 CD 概览共用同一份判定口径 */
+  mingyiProgressCoverage?: MingyiProgressCoverage[];
 }
 
 interface RoleWithStatus {
@@ -116,7 +120,7 @@ const RaidRefreshCountdown: React.FC<RaidRefreshCountdownProps> = ({ raid }) => 
   );
 };
 
-export const RaidDetail: React.FC<RaidDetailProps> = ({ raid, accounts, records, onBack, setRecords, onEditRecord, onRefreshRecords }) => {
+export const RaidDetail: React.FC<RaidDetailProps> = ({ raid, accounts, records, onBack, setRecords, onEditRecord, onRefreshRecords, mingyiProgressCoverage }) => {
 
   const [showAddRecordModal, setShowAddRecordModal] = useState(false);
   const [showRoleRecordsModal, setShowRoleRecordsModal] = useState(false);
@@ -232,6 +236,12 @@ export const RaidDetail: React.FC<RaidDetailProps> = ({ raid, accounts, records,
     const roles: RoleWithStatus[] = [];
     const processedRoleIds = new Set<string>();
 
+    // 茗伊进度覆盖：与 CD 概览共用 buildMingyiCoverageIndex / applyMingyiCoverageToBossCooldowns，
+    // 保证「详情页说清完了」和「概览格显示已清」永远是同一个判定结果。
+    const mingyiCoverageIndex = buildMingyiCoverageIndex(mingyiProgressCoverage, new Date());
+    const raidFullName = raidFullNameOf(raid);
+    const coverageOf = (roleId: string) => mingyiCoverageIndex.get(`${roleId}\u0000${raidFullName}`);
+
     const periodStartTime = weekInfo.start.getTime();
     const periodEndTime = weekInfo.end.getTime();
 
@@ -326,33 +336,10 @@ export const RaidDetail: React.FC<RaidDetailProps> = ({ raid, accounts, records,
       const recordCount = roleRecords.length;
       const roleRecordDates = roleRecords.map(r => ({ date: r.date, bossIds: r.bossIds, bossId: r.bossId }));
       const cooldownInfo = calculateCooldown(raid, roleRecordDates);
-
-      roles.push({
-        id: record.roleId,
-        name: roleName,
-        server: server,
-        region: region || '未知',
-        sect: sect || '未知',
-        martial: martial,
-        equipmentScore,
-        accountId: record.accountId,
-        accountName,
-        accountType,
-        accountNote,
-        password,
-        canRun: !cooldownInfo.hasRecordInCurrentCycle,
-        canAddMore: cooldownInfo.canAdd,
-        recordCount,
-        maxRecords,
-        cooldownInfo,
-        lastRunDate,
-        lastRunGold,
-        lastRunIncome,
-        lastRunExpense,
-        lastRunScrapsValue,
-        lastRunIsScrapsBoss,
-        cooldownDays,
-        bossCooldowns: calculateBossCooldowns(raid, roleRecords.flatMap(r => {
+      // 本机记录 + 已确认的茗伊进度合并后的 BOSS 明细
+      const coveredNames = coverageOf(record.roleId);
+      const bossCooldowns = applyMingyiCoverageToBossCooldowns(
+        calculateBossCooldowns(raid, roleRecords.flatMap(r => {
           // 支持多选BOSS：为每个bossId创建一个记录
           if (r.bossIds && r.bossIds.length > 0) {
             return r.bossIds.map(bossId => ({
@@ -376,6 +363,36 @@ export const RaidDetail: React.FC<RaidDetailProps> = ({ raid, accounts, records,
             accountId: r.accountId
           }];
         }), record.roleId),
+        coveredNames,
+      );
+      const hasMingyiCoverage = hasMingyiCoverageOnRaid(bossCooldowns, coveredNames);
+
+      roles.push({
+        id: record.roleId,
+        name: roleName,
+        server: server,
+        region: region || '未知',
+        sect: sect || '未知',
+        martial: martial,
+        equipmentScore,
+        accountId: record.accountId,
+        accountName,
+        accountType,
+        accountNote,
+        password,
+        canRun: !(cooldownInfo.hasRecordInCurrentCycle || hasMingyiCoverage),
+        canAddMore: cooldownInfo.canAdd,
+        recordCount,
+        maxRecords,
+        cooldownInfo,
+        lastRunDate,
+        lastRunGold,
+        lastRunIncome,
+        lastRunExpense,
+        lastRunScrapsValue,
+        lastRunIsScrapsBoss,
+        cooldownDays,
+        bossCooldowns,
         hasPendingRecord,
       });
 
@@ -403,6 +420,13 @@ export const RaidDetail: React.FC<RaidDetailProps> = ({ raid, accounts, records,
         const cooldownDays = raid.playerCount === 25 ? 7 : raid.playerCount === 10 ? 3 : 7;
         const maxRecords = raid.playerCount === 10 ? 2 : 1;
         const cooldownInfo = calculateCooldown(raid, []);
+        // 本机没有该角色任何记录时，茗伊进度同样要能把它显示为已清 / 部分清
+        const coveredNames = coverageOf(role.id);
+        const bossCooldowns = applyMingyiCoverageToBossCooldowns(
+          calculateBossCooldowns(raid, [], role.id),
+          coveredNames,
+        );
+        const hasMingyiCoverage = hasMingyiCoverageOnRaid(bossCooldowns, coveredNames);
 
         roles.push({
           id: role.id,
@@ -417,7 +441,7 @@ export const RaidDetail: React.FC<RaidDetailProps> = ({ raid, accounts, records,
           accountType: account.type,
           accountNote: getClientAccountNote(account.type, account.notes),
           password: account.password,
-          canRun: !cooldownInfo.hasRecordInCurrentCycle,
+          canRun: !(cooldownInfo.hasRecordInCurrentCycle || hasMingyiCoverage),
           canAddMore: cooldownInfo.canAdd,
           recordCount: 0,
           maxRecords,
@@ -429,13 +453,13 @@ export const RaidDetail: React.FC<RaidDetailProps> = ({ raid, accounts, records,
           lastRunScrapsValue: undefined,
           lastRunIsScrapsBoss: undefined,
           cooldownDays,
-          bossCooldowns: calculateBossCooldowns(raid, [], role.id)
+          bossCooldowns,
         });
       });
     });
 
     return roles;
-  }, [accounts, records, raid, weekInfo]);
+  }, [accounts, records, raid, weekInfo, mingyiProgressCoverage]);
 
   const sortedRoles = useMemo(() => {
     const sorted = [...rolesWithStatus];
