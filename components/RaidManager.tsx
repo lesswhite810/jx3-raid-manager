@@ -31,6 +31,14 @@ import { getCurrentVersionLevelCap, shouldShowRoleByLevel } from '../utils/roleL
 import { DIFFICULTY_COLORS, DIFFICULTY_LABELS, MergedRaid, isStaticRaid } from '../utils/raidDisplay';
 import { RaidCollectionView } from './RaidCollectionView';
 import { useAppConfig } from '../contexts/AppConfigContext';
+import staticRaidsData from '../src-tauri/src/db/static_raids.json';
+
+// 副本卡片的展示顺序按 static_raids.json 的配置顺序（配置越靠后，展示越靠前）。
+// 不能依赖 db_get_raids 的返回顺序：新增难度会往 raids 表末尾插一行，改名也会换 id，
+// 按插入顺序会把整个副本卡片顶到最前面。这里按静态配置顺序把展示顺序固定住。
+const STATIC_RAID_ORDER = new Map<string, number>(
+  (staticRaidsData as Array<{ name?: string }>).map((raid, index) => [raid.name ?? '', index]),
+);
 
 interface RaidManagerProps {
   raids: Raid[];
@@ -514,6 +522,13 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
 
     Object.keys(groups).forEach(version => {
       groups[version].reverse();
+      groups[version].sort((a, b) => {
+        const orderA = STATIC_RAID_ORDER.get(a.name);
+        const orderB = STATIC_RAID_ORDER.get(b.name);
+        if (orderA !== undefined && orderB !== undefined) return orderB - orderA;
+        if (orderA === undefined && orderB === undefined) return 0;
+        return orderA === undefined ? -1 : 1;
+      });
     });
 
     return groups;
@@ -973,6 +988,7 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
                 levelCap={currentLevelCap}
                 hideNonMaxLevelRoles={hideNonMaxLevelRoles}
                 loading={weeklyRaidStatus === 'loading'}
+                emptyLabel="暂无 CD 数据：请先在「账号管理」添加账号与角色，或在右上角切换到具体赛季查看「副本卡片」。"
                 onOpenRaid={setSelectedRaid}
                 onOpenTrial={() => setActiveTab('trial')}
                 onOpenBaizhan={() => setActiveTab('baizhan')}
@@ -1226,7 +1242,7 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
       )}
       </div>
 
-      {/* 修改副本弹窗：仅公告来源副本可改（名称/难度/人数/首领/备注/启用） */}
+      {/* 修改副本弹窗：仅公告来源副本可改（名称/首领/备注为整组通用；难度只能新增或删除） */}
       {editingRaid && (
         <RaidEditModal
           raid={editingRaid}

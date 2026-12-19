@@ -139,6 +139,20 @@ pub fn init_static_raids(conn: &Connection) -> Result<(), String> {
             }
         }
 
+        // 已被公告来源接管的副本（is_static = 0，例如测试版预置的苍生铸世副本）：
+        // 首领由 announcement_update_ingested 维护。启动时若再按静态数据 INSERT OR IGNORE
+        // 补一遍，静态 boss_id 与公告 boss_id 不同、联合主键挡不住，首领会越叠越多。
+        let managed_by_announcement: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM raids WHERE name = ?1 AND COALESCE(is_static, 0) = 0",
+                params![name],
+                |r| r.get(0),
+            )
+            .map_err(error_to_string)?;
+        if managed_by_announcement > 0 {
+            boss_inserted_names.insert(name.to_string());
+        }
+
         if !boss_inserted_names.contains(name) {
             if let Some(bosses) = raid["bosses"].as_array() {
                 for boss in bosses {
@@ -519,6 +533,36 @@ mod tests {
             )
             .expect("新数据库应写入当前赛季试炼品级范围");
         assert_eq!(equip_bounds, (900, Some(1280)));
+    }
+
+    #[test]
+    fn static_sync_does_not_reseed_bosses_for_announcement_managed_raid() {
+        let conn = Connection::open_in_memory().expect("应创建内存数据库");
+        setup_v18_database(&conn);
+        init_static_raids(&conn).expect("空数据库静态同步应成功");
+
+        // 模拟测试版把「洛阳之战」转成公告来源副本：难度不再静态，首领改为公告来源
+        conn.execute("UPDATE raids SET is_static = 0 WHERE name = '洛阳之战'", [])
+            .expect("应标记公告来源副本");
+        conn.execute("DELETE FROM raid_bosses WHERE raid_name = '洛阳之战'", [])
+            .expect("应清空静态首领");
+        conn.execute(
+            "INSERT INTO raid_bosses (raid_name, boss_id, name, boss_order)
+             VALUES ('洛阳之战', 'announce_demo_1', '公告首领', 1)",
+            [],
+        )
+        .expect("应写入公告首领");
+
+        init_static_raids(&conn).expect("再次静态同步应成功");
+
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM raid_bosses WHERE raid_name = '洛阳之战' ORDER BY boss_order")
+            .expect("应准备查询")
+            .query_map([], |row| row.get(0))
+            .expect("应查询公告首领")
+            .collect::<Result<_, _>>()
+            .expect("应收集首领名称");
+        assert_eq!(names, vec!["公告首领"], "公告来源副本的静态首领不应被重新补回");
     }
 
     #[test]

@@ -45,16 +45,21 @@ export interface AnnouncementIngestedRaid {
   bossNames: string[];
 }
 
-/** 修改公告来源副本的入参 */
+/** 修改公告来源副本「通用内容」的入参：对该副本下的全部难度生效 */
 export interface UpdateIngestedRaidInput {
-  articleId: string;
-  raidId: string;
+  /** 该副本下全部难度行的 id */
+  raidIds: string[];
   name: string;
+  notes: string;
+  bossNames: string[];
+}
+
+/** 给公告来源副本新增一个难度的入参 */
+export interface AddIngestedDifficultyInput {
+  /** 该副本下任意一条难度行，用来取副本名与公告来源 */
+  raidId: string;
   difficulty: '普通' | '英雄' | '挑战';
   playerCount: number;
-  notes: string;
-  isActive: boolean;
-  bossNames: string[];
 }
 
 /** 空的扫描结果，用于浏览器预览环境兜底 */
@@ -95,9 +100,14 @@ export const announcementRaidService = {
     return Array.isArray(list) ? list : [];
   },
 
-  /** 修改一个公告来源副本（名称/难度/人数/备注/启用状态/首领） */
+  /** 修改一个公告来源副本的通用内容（副本名/首领/备注），对该副本下的全部难度生效 */
   async update(input: UpdateIngestedRaidInput): Promise<void> {
     await invokeCommand<void>('announcement_update_ingested', { args: input });
+  },
+
+  /** 给公告来源副本新增一个难度，返回新难度行的 id */
+  async addDifficulty(input: AddIngestedDifficultyInput): Promise<string> {
+    return invokeCommand<string>('announcement_add_difficulty', { args: input });
   },
 
   /** 删除一个公告来源副本（不会重新入库） */

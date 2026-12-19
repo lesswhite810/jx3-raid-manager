@@ -16,6 +16,8 @@ mod kungfu_data;
 mod mingyi;
 mod runtime_mode;
 mod system_proxy;
+#[cfg(feature = "test-build")]
+mod test_seed;
 mod trial_capture;
 mod updater;
 
@@ -311,6 +313,7 @@ fn main() {
             announcement::announcement_get_ingested,
             announcement::announcement_delete_ingested,
             announcement::announcement_update_ingested,
+            announcement::announcement_add_difficulty,
             // 赛季相关
             db::db_get_game_versions,
             db::db_save_game_version,

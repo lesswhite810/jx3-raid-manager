@@ -25,6 +25,7 @@ npm run tauri dev
 npm run build
 npm run tauri build
 npm run tauri:bundle
+npm run tauri:test-build
 npm run test
 npm run lint
 npm run coverage
@@ -36,6 +37,7 @@ node scripts/sync-gitee-release.mjs --version 2.2.14 --assets-dir tmp/gitee-rele
 - `npm run tauri build`：本地默认只生成可执行文件，不打安装包。
 - `npm run tauri build`：本地默认只生成可执行文件，不打安装包；同时会启用快速本地 release 配置（incremental、较高 `codegen-units`、`rust-lld`、`lto=false`、`strip=false`）以缩短反复构建时间。生产构建（CI / `JX3_TAURI_FULL_LOCAL_BUILD=1`）会使用 `Cargo.toml` 中 `[profile.release]` 的 `lto="fat"` + `strip="symbols"` + `codegen-units=1` 完整优化。
 - `npm run tauri:bundle`：本地显式生成 NSIS 安装包。
+- `npm run tauri:test-build`：测试版构建（`--features test-build`）。仅测试版把「苍生铸世」赛季的预制副本转成可编辑/可删除的公告来源副本，并使用独立数据目录 `~/.jx3-raid-manager-test`；正式构建不受影响。测试版删过的预置副本记在 `test_seed_removed` 表，重启不会复活。
 - `npm run version:prepare -- --next-patch-from 2.1.19`：将版本号推进到下一个补丁版本，并自动生成新的 Release Notes 模板。
 - GitHub Release 工作流使用 `gh release create` / `gh release upload` 上传资产，避免依赖 Node 20 的第三方 action。
 - GitHub Release 工作流启用 `Swatinem/rust-cache@v2` 缓存 Rust 依赖，加速构建。

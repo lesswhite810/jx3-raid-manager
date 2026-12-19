@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "tauri": "node scripts/run-tauri.mjs",
     "tauri:bundle": "node scripts/run-tauri.mjs build --bundles nsis",
+    "tauri:test-build": "node scripts/run-tauri.mjs build --features test-build",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint . --max-warnings 9999",

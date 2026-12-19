@@ -102,6 +102,49 @@ pub fn ensure_announcement_tables(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// 清理 `raid_bosses` 里同一副本下重复的首领行（历史 bug 遗留：公告来源副本保存后
+/// 又与启动时补回的静态首领行叠加）。同名首领只保留一条，并按原顺序重新连续编号；
+/// 没有重复时直接返回 0。幂等，可在每次启动时调用。
+pub fn dedupe_raid_bosses(conn: &Connection) -> Result<usize, String> {
+    let duplicate_names: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM (
+                 SELECT raid_name, name FROM raid_bosses
+                  GROUP BY raid_name, name HAVING COUNT(*) > 1
+             )",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if duplicate_names == 0 {
+        return Ok(0);
+    }
+    conn.execute_batch(
+        r#"
+        DELETE FROM raid_bosses
+        WHERE rowid IN (
+            SELECT rid FROM (
+                SELECT rowid AS rid,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY raid_name, name ORDER BY boss_order ASC, rowid ASC
+                       ) AS rn
+                  FROM raid_bosses
+            ) WHERE rn > 1
+        );
+        WITH ordered AS (
+            SELECT rowid AS rid,
+                   ROW_NUMBER() OVER (PARTITION BY raid_name ORDER BY boss_order ASC, rowid ASC) AS rn
+              FROM raid_bosses
+        )
+        UPDATE raid_bosses
+           SET boss_order = (SELECT rn FROM ordered WHERE ordered.rid = raid_bosses.rowid)
+         WHERE rowid IN (SELECT rid FROM ordered);
+        "#,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(duplicate_names as usize)
+}
+
 fn heading_regex() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -268,14 +311,20 @@ pub fn ingest_parsed_raids(
             ],
         )
         .map_err(|e| e.to_string())?;
-        for (idx, boss) in raid.bosses.iter().enumerate() {
+        let mut seen_bosses: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut boss_order = 0i64;
+        for boss in &raid.bosses {
+            if boss.is_empty() || !seen_bosses.insert(boss.to_string()) {
+                continue;
+            }
+            boss_order += 1;
             tx.execute(
                 "INSERT OR IGNORE INTO raid_bosses (raid_name, boss_id, name, boss_order) VALUES (?1, ?2, ?3, ?4)",
                 params![
                     raid.name,
-                    format!("announce_{}_{}", article_id, idx + 1),
+                    format!("announce_{}_{}", article_id, boss_order),
                     boss,
-                    (idx + 1) as i64
+                    boss_order
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -510,7 +559,11 @@ pub fn announcement_get_ingested() -> Result<Vec<AnnouncementIngestedRaid>, Stri
         let names = bs
             .query_map(params![item.raid_name], |row| row.get::<_, String>(0))
             .map_err(|e| e.to_string())?;
-        item.boss_names = names.filter_map(|r| r.ok()).collect();
+        let mut seen = std::collections::HashSet::new();
+        item.boss_names = names
+            .filter_map(|r| r.ok())
+            .filter(|name| seen.insert(name.clone()))
+            .collect();
     }
     Ok(out)
 }
@@ -546,29 +599,31 @@ pub fn announcement_delete_ingested(article_id: String, raid_id: String) -> Resu
         params![article_id, raid_id],
     )
     .map_err(|e| e.to_string())?;
+
+    // 测试版：预置副本走公告入口删除时同样写墓碑，避免下次启动被复活
+    #[cfg(feature = "test-build")]
+    crate::test_seed::record_removed(&tx, &raid_id)?;
+
     tx.commit().map_err(|e| e.to_string())?;
     crate::mingyi::drop_scanner::invalidate_raids_cache();
     Ok(())
 }
 
-/// 修改公告来源副本的参数
+/// 修改公告来源副本「通用内容」的参数。
+///
+/// 同一个副本的多个难度共用 副本名 / 首领 / 备注：一次修改作用于该副本下的全部难度。
+/// 难度本身不能改，只能整条新增（`announcement_add_difficulty`）或删除（`announcement_delete_ingested`）。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateIngestedRaidArgs {
-    pub article_id: String,
-    pub raid_id: String,
+    /// 该副本下的全部难度行 id（同属一个副本名）
+    pub raid_ids: Vec<String>,
     pub name: String,
-    pub difficulty: String,
-    pub player_count: i64,
     pub notes: String,
-    pub is_active: bool,
     pub boss_names: Vec<String>,
 }
 
-fn validate_raid_args(name: &str, difficulty: &str, player_count: i64) -> Result<(), String> {
-    if name.trim().is_empty() {
-        return Err("副本名称不能为空".to_string());
-    }
+fn validate_difficulty_args(difficulty: &str, player_count: i64) -> Result<(), String> {
     if !matches!(difficulty, "普通" | "英雄" | "挑战") {
         return Err("难度只能是普通、英雄或挑战".to_string());
     }
@@ -578,67 +633,108 @@ fn validate_raid_args(name: &str, difficulty: &str, player_count: i64) -> Result
     Ok(())
 }
 
-/// 修改公告来源副本（名称/难度/人数/备注/启用状态/首领列表）
+/// 修改公告来源副本的通用内容（副本名 / 首领 / 备注），对该副本下的全部难度生效。
 ///
-/// 名称、难度、人数共同构成 raids 主键，改动等于换 id：
-/// 同一事务内插入新行、删除旧行，并同步 `announcement_ingest` 的指向。
+/// 名称是 raids 主键的一部分（`{人数}人{难度}{名称}`）：改名会在同一事务内
+/// 换掉该副本下每个难度的 id，并同步 announcement_ingest 的指向。
 pub fn update_ingested_with_conn(
     conn: &mut Connection,
     args: &UpdateIngestedRaidArgs,
 ) -> Result<(), String> {
     let name = args.name.trim().to_string();
-    validate_raid_args(&name, &args.difficulty, args.player_count)?;
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-    let (old_name, is_static, version, season_id): (String, i64, Option<String>, Option<i64>) = tx
-        .query_row(
-            "SELECT name, COALESCE(is_static, 0), version, season_id FROM raids WHERE id = ?1",
-            params![args.raid_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "找不到要修改的副本".to_string())?;
-    if is_static != 0 {
-        return Err("预制副本不能通过公告入口修改".to_string());
+    if name.is_empty() {
+        return Err("副本名称不能为空".to_string());
     }
+    if args.raid_ids.is_empty() {
+        return Err("找不到要修改的副本".to_string());
+    }
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
 
-    let new_id = format!("{}人{}{}", args.player_count, args.difficulty, name);
-    if new_id != args.raid_id {
-        let clash: Option<String> = tx
-            .query_row("SELECT id FROM raids WHERE id = ?1", params![new_id], |r| r.get(0))
+    // 该副本下的全部难度行：通用内容的修改对它们整体生效
+    let mut members: Vec<(String, String, i64)> = Vec::with_capacity(args.raid_ids.len());
+    let mut old_name = String::new();
+    for raid_id in &args.raid_ids {
+        let row: Option<(String, String, i64, i64)> = tx
+            .query_row(
+                "SELECT name, difficulty, player_count, COALESCE(is_static, 0) FROM raids WHERE id = ?1",
+                params![raid_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
             .optional()
             .map_err(|e| e.to_string())?;
-        if clash.is_some() {
-            return Err(format!("已存在同名副本：{}", new_id));
+        let Some((raid_name, difficulty, player_count, is_static)) = row else {
+            return Err("找不到要修改的副本".to_string());
+        };
+        if is_static != 0 {
+            return Err("预制副本不能通过公告入口修改".to_string());
+        }
+        if old_name.is_empty() {
+            old_name = raid_name.clone();
+        } else if old_name != raid_name {
+            return Err("只能同时修改同一个副本下的难度".to_string());
+        }
+        members.push((raid_id.clone(), difficulty, player_count));
+    }
+
+    // 改名后的新 id 若已被别的副本占用，先报冲突
+    for (raid_id, difficulty, player_count) in &members {
+        let new_id = format!("{}人{}{}", player_count, difficulty, name);
+        if &new_id != raid_id && !args.raid_ids.iter().any(|id| id == &new_id) {
+            let clash: Option<String> = tx
+                .query_row("SELECT id FROM raids WHERE id = ?1", params![new_id], |r| r.get(0))
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if clash.is_some() {
+                return Err(format!("已存在同名副本：{}", new_id));
+            }
         }
     }
 
-    tx.execute(
-        "INSERT INTO raids (id, name, difficulty, player_count, version, notes, is_active, is_static, season_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)
-         ON CONFLICT(id) DO UPDATE SET
-            name = excluded.name,
-            difficulty = excluded.difficulty,
-            player_count = excluded.player_count,
-            notes = excluded.notes,
-            is_active = excluded.is_active",
-        params![
-            new_id,
-            name,
-            args.difficulty,
-            args.player_count,
-            version,
-            args.notes,
-            if args.is_active { 1 } else { 0 },
-            season_id
-        ],
-    )
-    .map_err(|e| e.to_string())?;
+    let article_id: String = tx
+        .query_row(
+            "SELECT article_id FROM announcement_ingest WHERE raid_id = ?1 LIMIT 1",
+            params![&args.raid_ids[0]],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
 
-    if new_id != args.raid_id {
-        tx.execute("DELETE FROM raids WHERE id = ?1", params![args.raid_id])
+    for (raid_id, difficulty, player_count) in &members {
+        let new_id = format!("{}人{}{}", player_count, difficulty, name);
+        if &new_id == raid_id {
+            tx.execute(
+                "UPDATE raids SET name = ?1, notes = ?2 WHERE id = ?3",
+                params![name, args.notes, raid_id],
+            )
             .map_err(|e| e.to_string())?;
+        } else {
+            // 原地更新主键，保留原 rowid：改名后副本的排列顺序不能变
+            // （旧实现 INSERT 新行 + DELETE 旧行会把整组顶到表末尾）。
+            tx.execute(
+                "UPDATE raids SET id = ?1, name = ?2, notes = ?3 WHERE id = ?4",
+                params![new_id, name, args.notes, raid_id],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE announcement_ingest SET raid_id = ?1, raid_name = ?2 WHERE raid_id = ?3",
+                params![new_id, name, raid_id],
+            )
+            .map_err(|e| e.to_string())?;
+            // 测试版：改名会换 id，旧 id 要立墓碑，否则下次启动会被静态预置补回来
+            #[cfg(feature = "test-build")]
+            crate::test_seed::record_retired_id(&tx, raid_id)?;
+        }
+        // 测试版：改回一个曾经删过的 id 时，清掉墓碑，避免又被启动逻辑删掉
+        #[cfg(feature = "test-build")]
+        crate::test_seed::clear_tombstone(&tx, &new_id)?;
+        tx.execute(
+            "UPDATE announcement_ingest SET raid_name = ?1 WHERE raid_id = ?2",
+            params![name, new_id],
+        )
+        .map_err(|e| e.to_string())?;
     }
+
     // 旧名称不再被任何副本引用时清掉它的首领行，避免留下孤儿数据
     if old_name != name {
         let still_used: i64 = tx
@@ -651,36 +747,27 @@ pub fn update_ingested_with_conn(
     }
     tx.execute("DELETE FROM raid_bosses WHERE raid_name = ?1", params![name])
         .map_err(|e| e.to_string())?;
-    for (idx, boss) in args.boss_names.iter().enumerate() {
+    // 首领名可能从历史重复数据里带回重复项：写入前按名称去重并连续重排，避免
+    // 同一个名字被多条 boss_id 不同的行放大。
+    let mut seen_bosses: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut boss_order = 0i64;
+    for boss in &args.boss_names {
         let boss = boss.trim();
-        if boss.is_empty() {
+        if boss.is_empty() || !seen_bosses.insert(boss.to_string()) {
             continue;
         }
+        boss_order += 1;
         tx.execute(
             "INSERT INTO raid_bosses (raid_name, boss_id, name, boss_order) VALUES (?1, ?2, ?3, ?4)",
             params![
                 name,
-                format!("announce_{}_{}", args.article_id, idx + 1),
+                format!("announce_{}_{}", article_id, boss_order),
                 boss,
-                (idx + 1) as i64
+                boss_order
             ],
         )
         .map_err(|e| e.to_string())?;
     }
-    tx.execute(
-        "UPDATE announcement_ingest
-            SET raid_id = ?1, raid_name = ?2, difficulty = ?3, player_count = ?4
-          WHERE article_id = ?5 AND raid_id = ?6",
-        params![
-            new_id,
-            name,
-            args.difficulty,
-            args.player_count,
-            args.article_id,
-            args.raid_id
-        ],
-    )
-    .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     crate::mingyi::drop_scanner::invalidate_raids_cache();
     Ok(())
@@ -690,6 +777,87 @@ pub fn update_ingested_with_conn(
 pub fn announcement_update_ingested(args: UpdateIngestedRaidArgs) -> Result<(), String> {
     let mut conn = crate::db::init_db().map_err(|e| e.to_string())?;
     update_ingested_with_conn(&mut conn, &args)
+}
+
+/// 给公告来源副本新增一个难度
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddIngestedDifficultyArgs {
+    /// 该副本下任意一条难度行（用来取副本名、版本、赛季与公告来源）
+    pub raid_id: String,
+    pub difficulty: String,
+    pub player_count: i64,
+}
+
+/// 新增一个难度行：复制该副本的副本名 / 版本 / 赛季 / 备注 / 启用状态，
+/// 并沿用同组已有的公告来源记录。成功返回新难度行的 id。
+pub fn add_difficulty_with_conn(
+    conn: &mut Connection,
+    args: &AddIngestedDifficultyArgs,
+) -> Result<String, String> {
+    validate_difficulty_args(&args.difficulty, args.player_count)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let row: Option<(String, Option<String>, Option<i64>, i64, String, i64)> = tx
+        .query_row(
+            "SELECT name, version, season_id, COALESCE(is_static, 0), COALESCE(notes, ''), COALESCE(is_active, 1)
+               FROM raids WHERE id = ?1",
+            params![args.raid_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((name, version, season_id, is_static, notes, is_active)) = row else {
+        return Err("找不到要添加难度的副本".to_string());
+    };
+    if is_static != 0 {
+        return Err("预制副本不能通过公告入口修改".to_string());
+    }
+    let new_id = format!("{}人{}{}", args.player_count, args.difficulty, name);
+    let exists: i64 = tx
+        .query_row("SELECT COUNT(*) FROM raids WHERE id = ?1", params![new_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if exists > 0 {
+        return Err(format!("该难度已存在：{}人{}", args.player_count, args.difficulty));
+    }
+    let source: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT article_id, article_title, article_time FROM announcement_ingest WHERE raid_id = ?1 LIMIT 1",
+            params![args.raid_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((article_id, article_title, article_time)) = source else {
+        return Err("这个副本不是公告来源副本，不能新增难度".to_string());
+    };
+
+    tx.execute(
+        "INSERT INTO raids (id, name, difficulty, player_count, version, notes, is_active, is_static, season_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)",
+        params![new_id, name, args.difficulty, args.player_count, version, notes, is_active, season_id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT OR REPLACE INTO announcement_ingest
+            (article_id, raid_id, raid_name, difficulty, player_count, article_title, article_time, ingested_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![article_id, new_id, name, args.difficulty, args.player_count, article_title, article_time, now_text()],
+    )
+    .map_err(|e| e.to_string())?;
+
+    // 测试版：新增的 id 若曾被打过墓碑，先清掉，避免下次启动又被删除
+    #[cfg(feature = "test-build")]
+    crate::test_seed::clear_tombstone(&tx, &new_id)?;
+
+    tx.commit().map_err(|e| e.to_string())?;
+    crate::mingyi::drop_scanner::invalidate_raids_cache();
+    Ok(new_id)
+}
+
+#[tauri::command]
+pub fn announcement_add_difficulty(args: AddIngestedDifficultyArgs) -> Result<String, String> {
+    let mut conn = crate::db::init_db().map_err(|e| e.to_string())?;
+    add_difficulty_with_conn(&mut conn, &args)
 }
 
 /// 每周自动扫描：启动后先等 60 秒，之后每 6 小时检查一次是否已过 7 天。
@@ -821,6 +989,34 @@ mod tests {
     }
 
     #[test]
+    fn ingest_dedupes_repeated_boss_names() {
+        let mut conn = setup_conn();
+        let parsed = vec![ParsedRaid {
+            name: "洛阳之战".to_string(),
+            player_count: 10,
+            difficulty: "普通".to_string(),
+            bosses: vec![
+                "突利和顺".to_string(),
+                "突利和顺".to_string(),
+                "田承嗣".to_string(),
+            ],
+            entrance: "洛阳城".to_string(),
+        }];
+        assert_eq!(
+            ingest_parsed_raids(&mut conn, "1335993", "测试公告", "2026-12-12 10:00:00", &parsed).unwrap(),
+            1
+        );
+        let rows: Vec<(String, i64)> = conn
+            .prepare("SELECT name, boss_order FROM raid_bosses WHERE raid_name = '洛阳之战' ORDER BY boss_order")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(rows, vec![("突利和顺".to_string(), 1), ("田承嗣".to_string(), 2)]);
+    }
+
+    #[test]
     fn article_scanned_prevents_repeat() {
         let conn = setup_conn();
         mark_article_scanned(&conn, "1335992", "测试公告", "2026-12-12 10:00:00", 0).unwrap();
@@ -838,16 +1034,15 @@ mod tests {
     fn update_renames_raid_and_keeps_season() {
         let mut conn = setup_conn();
         let raid_id = ingest_futu(&mut conn);
+        let rowid_before: i64 = conn
+            .query_row("SELECT rowid FROM raids WHERE id = ?1", [&raid_id], |r| r.get(0))
+            .unwrap();
         update_ingested_with_conn(
             &mut conn,
             &UpdateIngestedRaidArgs {
-                article_id: "1335992".to_string(),
-                raid_id,
+                raid_ids: vec![raid_id],
                 name: "浮屠寂庐·改".to_string(),
-                difficulty: "挑战".to_string(),
-                player_count: 25,
                 notes: "秘境入口：陕州".to_string(),
-                is_active: false,
                 boss_names: vec!["东方未暝".to_string(), "安婉儿".to_string(), "三号首领".to_string()],
             },
         )
@@ -863,7 +1058,7 @@ mod tests {
         assert_eq!(name, "浮屠寂庐·改");
         assert_eq!(season_id, Some(1));
         assert_eq!(version, "苍生铸世");
-        assert_eq!(is_active, 0);
+        assert_eq!(is_active, 1);
         let old: i64 = conn
             .query_row("SELECT COUNT(*) FROM raids WHERE id = '25人挑战浮屠寂庐'", [], |r| r.get(0))
             .unwrap();
@@ -885,6 +1080,109 @@ mod tests {
             .unwrap();
         assert_eq!(ingest_raid_id, "25人挑战浮屠寂庐·改");
         assert_eq!(ingest_name, "浮屠寂庐·改");
+        let rowid_after: i64 = conn
+            .query_row("SELECT rowid FROM raids WHERE id = '25人挑战浮屠寂庐·改'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rowid_after, rowid_before, "改名应原地更新主键，rowid 不变，副本排序不会跳");
+    }
+
+    #[test]
+    fn update_applies_to_all_difficulties_of_raid() {
+        let mut conn = setup_conn();
+        let raid_id = ingest_futu(&mut conn);
+        let new_id = add_difficulty_with_conn(
+            &mut conn,
+            &AddIngestedDifficultyArgs {
+                raid_id: raid_id.clone(),
+                difficulty: "普通".to_string(),
+                player_count: 25,
+            },
+        )
+        .unwrap();
+        assert_eq!(new_id, "25人普通浮屠寂庐");
+
+        update_ingested_with_conn(
+            &mut conn,
+            &UpdateIngestedRaidArgs {
+                raid_ids: vec![raid_id, new_id],
+                name: "浮屠寂庐·改".to_string(),
+                notes: String::new(),
+                boss_names: vec!["东方未暝".to_string()],
+            },
+        )
+        .unwrap();
+
+        let ids: Vec<String> = conn
+            .prepare("SELECT id FROM raids ORDER BY player_count, difficulty")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&"25人普通浮屠寂庐·改".to_string()));
+        assert!(ids.contains(&"25人挑战浮屠寂庐·改".to_string()));
+        let ingest_n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM announcement_ingest WHERE raid_name = '浮屠寂庐·改'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ingest_n, 2, "两个难度行的公告来源记录都要跟着改名");
+    }
+
+    #[test]
+    fn update_dedupes_repeated_boss_names() {
+        let mut conn = setup_conn();
+        let raid_id = ingest_futu(&mut conn);
+        update_ingested_with_conn(
+            &mut conn,
+            &UpdateIngestedRaidArgs {
+                raid_ids: vec![raid_id],
+                name: "浮屠寂庐".to_string(),
+                notes: String::new(),
+                boss_names: vec![
+                    "东方未暝".to_string(),
+                    "东方未暝".to_string(),
+                    "安婉儿".to_string(),
+                ],
+            },
+        )
+        .unwrap();
+
+        let rows: Vec<(String, i64)> = conn
+            .prepare("SELECT name, boss_order FROM raid_bosses WHERE raid_name = '浮屠寂庐' ORDER BY boss_order")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![("东方未暝".to_string(), 1), ("安婉儿".to_string(), 2)]);
+    }
+
+    #[test]
+    fn dedupe_raid_bosses_collapses_duplicates_and_renumbers() {
+        let conn = setup_conn();
+        conn.execute_batch(
+            "INSERT INTO raid_bosses (raid_name, boss_id, name, boss_order) VALUES
+                ('洛阳之战', 'announce_x_1', '突利和顺', 1),
+                ('洛阳之战', 'luoyangzhizhan_1', '突利和顺', 1),
+                ('洛阳之战', 'announce_x_2', '田承嗣', 2),
+                ('洛阳之战', 'announce_x_3', '突利和顺', 3);",
+        )
+        .unwrap();
+
+        assert_eq!(dedupe_raid_bosses(&conn).unwrap(), 1);
+        let rows: Vec<(String, i64)> = conn
+            .prepare("SELECT name, boss_order FROM raid_bosses WHERE raid_name = '洛阳之战' ORDER BY boss_order")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![("突利和顺".to_string(), 1), ("田承嗣".to_string(), 2)]);
+        assert_eq!(dedupe_raid_bosses(&conn).unwrap(), 0, "再次调用应为空操作");
     }
 
     #[test]
@@ -898,13 +1196,9 @@ mod tests {
         let static_err = update_ingested_with_conn(
             &mut conn,
             &UpdateIngestedRaidArgs {
-                article_id: "1335992".to_string(),
-                raid_id: "25人英雄洛阳之战".to_string(),
+                raid_ids: vec!["25人英雄洛阳之战".to_string()],
                 name: "洛阳之战".to_string(),
-                difficulty: "英雄".to_string(),
-                player_count: 25,
                 notes: String::new(),
-                is_active: true,
                 boss_names: vec![],
             },
         )
@@ -912,33 +1206,117 @@ mod tests {
         assert!(static_err.contains("预制副本"));
 
         let raid_id = ingest_futu(&mut conn);
-        let bad_difficulty = update_ingested_with_conn(
+        let empty_name = update_ingested_with_conn(
             &mut conn,
             &UpdateIngestedRaidArgs {
-                article_id: "1335992".to_string(),
-                raid_id: raid_id.clone(),
-                name: "浮屠寂庐".to_string(),
-                difficulty: "炼狱".to_string(),
-                player_count: 25,
+                raid_ids: vec![raid_id.clone()],
+                name: "  ".to_string(),
                 notes: String::new(),
-                is_active: true,
                 boss_names: vec![],
             },
         )
         .unwrap_err();
+        assert!(empty_name.contains("副本名称不能为空"));
+
+        let mut conn2 = setup_conn();
+        ingest_futu(&mut conn2);
+        conn2
+            .execute(
+                "INSERT INTO raids (id, name, difficulty, player_count, is_static) VALUES ('25人英雄洛阳之战', '洛阳之战', '英雄', 25, 0)",
+                [],
+            )
+            .unwrap();
+        let mixed = update_ingested_with_conn(
+            &mut conn2,
+            &UpdateIngestedRaidArgs {
+                raid_ids: vec!["25人挑战浮屠寂庐".to_string(), "25人英雄洛阳之战".to_string()],
+                name: "混搭".to_string(),
+                notes: String::new(),
+                boss_names: vec![],
+            },
+        )
+        .unwrap_err();
+        assert!(mixed.contains("同一个副本"));
+    }
+
+    #[test]
+    fn add_difficulty_creates_ingested_row() {
+        let mut conn = setup_conn();
+        let raid_id = ingest_futu(&mut conn);
+        let new_id = add_difficulty_with_conn(
+            &mut conn,
+            &AddIngestedDifficultyArgs {
+                raid_id: raid_id.clone(),
+                difficulty: "普通".to_string(),
+                player_count: 25,
+            },
+        )
+        .unwrap();
+        assert_eq!(new_id, "25人普通浮屠寂庐");
+
+        let (is_static, version, season_id): (i64, String, Option<i64>) = conn
+            .query_row(
+                "SELECT is_static, version, season_id FROM raids WHERE id = ?1",
+                params![new_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(is_static, 0);
+        assert_eq!(version, "苍生铸世");
+        assert_eq!(season_id, Some(1));
+        let (article_id, raid_name, difficulty, player_count): (String, String, String, i64) = conn
+            .query_row(
+                "SELECT article_id, raid_name, difficulty, player_count FROM announcement_ingest WHERE raid_id = ?1",
+                params![new_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(article_id, "1335992");
+        assert_eq!(raid_name, "浮屠寂庐");
+        assert_eq!(difficulty, "普通");
+        assert_eq!(player_count, 25);
+
+        let dup = add_difficulty_with_conn(
+            &mut conn,
+            &AddIngestedDifficultyArgs { raid_id, difficulty: "普通".to_string(), player_count: 25 },
+        )
+        .unwrap_err();
+        assert!(dup.contains("已存在"));
+    }
+
+    #[test]
+    fn add_difficulty_rejects_static_and_invalid_args() {
+        let mut conn = setup_conn();
+        conn.execute(
+            "INSERT INTO raids (id, name, difficulty, player_count, is_static) VALUES ('25人英雄洛阳之战', '洛阳之战', '英雄', 25, 1)",
+            [],
+        )
+        .unwrap();
+        let static_err = add_difficulty_with_conn(
+            &mut conn,
+            &AddIngestedDifficultyArgs {
+                raid_id: "25人英雄洛阳之战".to_string(),
+                difficulty: "普通".to_string(),
+                player_count: 25,
+            },
+        )
+        .unwrap_err();
+        assert!(static_err.contains("预制副本"));
+
+        let raid_id = ingest_futu(&mut conn);
+        let bad_difficulty = add_difficulty_with_conn(
+            &mut conn,
+            &AddIngestedDifficultyArgs { raid_id: raid_id.clone(), difficulty: "炼狱".to_string(), player_count: 25 },
+        )
+        .unwrap_err();
         assert!(bad_difficulty.contains("难度"));
 
-        let bad_count = update_ingested_with_conn(
+        let bad_count = add_difficulty_with_conn(
             &mut conn,
-            &UpdateIngestedRaidArgs {
-                article_id: "1335992".to_string(),
+            &AddIngestedDifficultyArgs {
                 raid_id,
-                name: "浮屠寂庐".to_string(),
-                difficulty: "挑战".to_string(),
+                difficulty: "普通".to_string(),
                 player_count: 20,
-                notes: String::new(),
-                is_active: true,
-                boss_names: vec![],
             },
         )
         .unwrap_err();

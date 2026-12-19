@@ -20,6 +20,7 @@ const DATABASE_NAME: &str = "jx3-raid-manager.db";
 const LOG_FILE_NAME: &str = "jx3-raid-manager.log";
 // 旧版 bootstrap 文件名（安装版与便携版共享同一份配置，切换版本时会互相串数据）
 // 升级后按 runtime mode 隔离配置，此常量仅用于一次性历史迁移
+#[cfg_attr(feature = "test-build", allow(dead_code))]
 const LEGACY_DATA_DIR_BOOTSTRAP_FILE: &str = "data-dir.json";
 
 /// 当前数据库 schema 版本
@@ -55,10 +56,18 @@ fn is_install_mode() -> bool {
 /// 返回当前 runtime mode 的文件名后缀，用于 bootstrap 配置按 mode 隔离
 /// 安装版与便携版各自维护独立的 bootstrap 文件，避免切换版本时互相串数据
 fn runtime_mode_suffix() -> &'static str {
-    if is_install_mode() {
-        "installer"
-    } else {
-        "portable"
+    // 测试版：固定使用独立的 bootstrap 文件，既不读正式版的数据目录配置，也不会迁移旧配置
+    #[cfg(feature = "test-build")]
+    {
+        "testbuild"
+    }
+    #[cfg(not(feature = "test-build"))]
+    {
+        if is_install_mode() {
+            "installer"
+        } else {
+            "portable"
+        }
     }
 }
 
@@ -80,7 +89,15 @@ fn ensure_directory_exists(path: &Path) -> Result<(), String> {
 
 fn get_home_app_dir() -> Result<PathBuf, String> {
     let home_dir = dirs::home_dir().ok_or_else(|| "无法获取用户主目录".to_string())?;
-    Ok(home_dir.join(".jx3-raid-manager"))
+    // 测试版单独用一份数据目录，避免与正式便携版共用同一个库（正式版仍是 ~/.jx3-raid-manager）
+    #[cfg(feature = "test-build")]
+    {
+        return Ok(home_dir.join(".jx3-raid-manager-test"));
+    }
+    #[cfg(not(feature = "test-build"))]
+    {
+        Ok(home_dir.join(".jx3-raid-manager"))
+    }
 }
 
 /// 一次性从旧版共享 bootstrap 文件迁移到 mode-specific 文件
@@ -90,6 +107,7 @@ fn get_home_app_dir() -> Result<PathBuf, String> {
 /// 只保留 custom_data_dir（用户显式设置的自定义目录，与 mode 无关），
 /// 清空 pending_migration_from（旧 mode 的迁移源不应跨 mode 触发数据迁移）。
 /// 不复制 .ini 状态文件（effectiveDataDir 是 mode-specific 的，跨 mode 复制会串数据）。
+#[cfg_attr(feature = "test-build", allow(dead_code))]
 fn migrate_legacy_bootstrap_if_needed(mode_specific_path: &Path) -> Result<(), String> {
     if mode_specific_path.exists() {
         return Ok(());
@@ -150,6 +168,8 @@ fn get_data_dir_bootstrap_path() -> Result<PathBuf, String> {
 
     let mode_specific_name = format!("data-dir-{}.json", runtime_mode_suffix());
     let mode_specific_path = bootstrap_dir.join(&mode_specific_name);
+    // 测试版不继承旧版/正式版的 data-dir 配置，直接用独立数据目录
+    #[cfg(not(feature = "test-build"))]
     migrate_legacy_bootstrap_if_needed(&mode_specific_path)?;
     Ok(mode_specific_path)
 }
@@ -1114,6 +1134,11 @@ fn run_post_init_repairs(conn: &Connection) -> Result<(), String> {
     ensure_char_sync_rollback_marks_table(conn)?;
     // 官网公告 → 新团队副本：公告解析相关表（全新安装路径不跑增量迁移，必须显式建表）
     crate::announcement::ensure_announcement_tables(conn)?;
+    // 清理历史遗留的重复首领行（公告来源副本保存后与启动静态补齐叠加产生的脏数据）
+    crate::announcement::dedupe_raid_bosses(conn)?;
+    // 测试版：把「苍生铸世」赛季预制副本转成可编辑的公告来源副本（正式构建不参与）
+    #[cfg(feature = "test-build")]
+    crate::test_seed::apply_test_seed(conn)?;
     // V14 新增引导功能：历史用户已配置游戏目录且有账号数据时，自动标记引导完成
     auto_complete_setup_for_legacy_users(conn)?;
     Ok(())
@@ -6641,6 +6666,10 @@ pub fn db_delete_raid_structured(raid_id: String) -> Result<(), String> {
     tx.execute("DELETE FROM raids WHERE id = ?", params![&raid_id])
         .map_err(|e| e.to_string())?;
 
+    // 测试版：预置副本被删后写墓碑，避免下次启动被 init_static_raids 复活
+    #[cfg(feature = "test-build")]
+    crate::test_seed::record_removed(&tx, &raid_id)?;
+
     tx.commit().map_err(|e| e.to_string())?;
     log::info!("已删除副本: {}", raid_id);
     Ok(())
@@ -6719,6 +6748,26 @@ pub fn db_save_records(records: String) -> Result<(), String> {
 
     tx.commit().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// 把 boss 表按副本名挂到每一条同名副本上。
+///
+/// 同名副本（不同难度/人数）共享同一组 BOSS；不能用 remove 消费掉映射，否则
+/// 只有第一个同名副本拿到 bosses，后面会被前端 injectDefaultBossesForRaids
+/// 补上默认首领并在自动保存时写回，造成首领重复。
+fn attach_raid_bosses(
+    raids: &mut [serde_json::Value],
+    boss_map: &std::collections::HashMap<String, Vec<serde_json::Value>>,
+) {
+    for raid in raids {
+        if let Some(name) = raid["name"].as_str() {
+            if let Some(bosses) = boss_map.get(name) {
+                if !bosses.is_empty() {
+                    raid["bosses"] = serde_json::json!(bosses);
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -6802,15 +6851,7 @@ pub fn db_get_raids() -> Result<Vec<String>, String> {
 
     // raid_bosses 表 raid_name 列存的是 raids.name（副本基础名），
     // 同名副本天然共享同一组 BOSS 记录。
-    for raid in &mut raids {
-        if let Some(name) = raid["name"].as_str() {
-            if let Some(bosses) = boss_map.remove(name) {
-                if !bosses.is_empty() {
-                    raid["bosses"] = serde_json::json!(bosses);
-                }
-            }
-        }
-    }
+    attach_raid_bosses(&mut raids, &boss_map);
 
     let result: Vec<String> = raids.iter().map(|r| r.to_string()).collect();
     Ok(result)
@@ -7838,6 +7879,24 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.path).ok();
         }
+    }
+
+    #[test]
+    fn attach_raid_bosses_attaches_same_bosses_to_all_same_name_raids() {
+        let mut raids = vec![
+            serde_json::json!({"name": "洛阳之战", "difficulty": "普通"}),
+            serde_json::json!({"name": "洛阳之战", "difficulty": "英雄"}),
+        ];
+        let mut boss_map = std::collections::HashMap::new();
+        boss_map.insert(
+            "洛阳之战".to_string(),
+            vec![serde_json::json!({"id": "a1", "name": "突利和顺", "order": 1})],
+        );
+
+        attach_raid_bosses(&mut raids, &boss_map);
+
+        assert_eq!(raids[0]["bosses"], raids[1]["bosses"]);
+        assert_eq!(raids[1]["bosses"].as_array().unwrap().len(), 1);
     }
 
     #[test]

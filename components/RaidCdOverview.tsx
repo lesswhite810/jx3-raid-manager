@@ -528,7 +528,7 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
     // 列也有、只是没有可展示角色时，方向不同：别把「没角色」说成「没副本」
     const fallbackText = columns.length === 0
       ? emptyLabel
-      : '没有可展示的角色，请检查账号与角色可见性设置。';
+      : '没有可展示的角色，请先在「账号管理」添加账号与角色，并检查账号与角色可见性设置。';
     return (
       <section className="rounded-card border border-base bg-surface">
         <div className="flex items-center gap-3 px-4 py-3">

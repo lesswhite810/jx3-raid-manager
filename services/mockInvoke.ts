@@ -484,6 +484,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           result = [];
           break;
         case 'announcement_update_ingested':
+        case 'announcement_add_difficulty':
         case 'announcement_delete_ingested':
           result = null;
           break;

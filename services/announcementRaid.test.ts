@@ -58,18 +58,23 @@ describe('announcementRaidService', () => {
     invokeMock.mockResolvedValueOnce(undefined);
 
     const input = {
-      articleId: '1335992',
-      raidId: '25人挑战浮屠寂庐',
+      raidIds: ['10人普通浮屠寂庐', '25人挑战浮屠寂庐'],
       name: '浮屠寂庐',
-      difficulty: '挑战' as const,
-      playerCount: 25,
       notes: '秘境入口：陕州',
-      isActive: true,
       bossNames: ['东方未暝', '安婉儿'],
     };
     await announcementRaidService.update(input);
 
     expect(invokeMock).toHaveBeenCalledWith('announcement_update_ingested', { args: input });
+  });
+
+  it('新增难度时把参数包进 args 并返回新难度 id', async () => {
+    invokeMock.mockResolvedValueOnce('25人普通浮屠寂庐');
+
+    const input = { raidId: '25人挑战浮屠寂庐', difficulty: '普通' as const, playerCount: 25 };
+    await expect(announcementRaidService.addDifficulty(input)).resolves.toBe('25人普通浮屠寂庐');
+
+    expect(invokeMock).toHaveBeenCalledWith('announcement_add_difficulty', { args: input });
   });
 
   it('删除副本时透传公告与副本 id', async () => {
