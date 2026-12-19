@@ -94,5 +94,152 @@
     "expectedBossCount": 5,
     "enabled": true,
     "catalogVersion": 1
+  },
+  "299": {
+    "canonicalRaidKey": "狼牙堡·狼神殿",
+    "raidName": "狼牙堡·狼神殿",
+    "playerCount": 10,
+    "difficulty": "普通",
+    "bosses": [
+      { "bossId": "langyabao_langshendian_1", "name": "靳空明", "order": 1 },
+      { "bossId": "langyabao_langshendian_2", "name": "乌索", "order": 2 },
+      { "bossId": "langyabao_langshendian_3", "name": "史思明", "order": 3 }
+    ],
+    "expectedBossCount": 3,
+    "enabled": true,
+    "catalogVersion": 1
+  },
+  "341": {
+    "canonicalRaidKey": "冰火岛·荒血路",
+    "raidName": "冰火岛·荒血路",
+    "playerCount": 10,
+    "difficulty": "普通",
+    "bosses": [
+      { "bossId": "binghuodao_huangxuelu_1", "name": "康疑", "order": 1 },
+      { "bossId": "binghuodao_huangxuelu_2", "name": "铂尔", "order": 2 },
+      { "bossId": "binghuodao_huangxuelu_3", "name": "罗纳真", "order": 3 },
+      { "bossId": "binghuodao_huangxuelu_4", "name": "没藏呼月", "order": 4 },
+      { "bossId": "binghuodao_huangxuelu_5", "name": "拿云", "order": 5 }
+    ],
+    "expectedBossCount": 5,
+    "enabled": true,
+    "catalogVersion": 1
+  },
+  "364": {
+    "canonicalRaidKey": "尘归海·巨冥湾",
+    "raidName": "尘归海·巨冥湾",
+    "playerCount": 10,
+    "difficulty": "普通",
+    "bosses": [
+      { "bossId": "chenguihai_jumingwan_1", "name": "钱宗龙", "order": 1 },
+      { "bossId": "chenguihai_jumingwan_2", "name": "伍藏野", "order": 2 },
+      { "bossId": "chenguihai_jumingwan_3", "name": "邢不僵", "order": 3 },
+      { "bossId": "chenguihai_jumingwan_4", "name": "鬼首", "order": 4 },
+      { "bossId": "chenguihai_jumingwan_5", "name": "无面鬼", "order": 5 },
+      { "bossId": "chenguihai_jumingwan_6", "name": "晏厄", "order": 6 }
+    ],
+    "expectedBossCount": 6,
+    "enabled": true,
+    "catalogVersion": 1
+  },
+  "426": {
+    "canonicalRaidKey": "敖龙岛",
+    "raidName": "敖龙岛",
+    "playerCount": 10,
+    "difficulty": "普通",
+    "bosses": [
+      { "bossId": "aolongdao_1", "name": "铁黎", "order": 1 },
+      { "bossId": "aolongdao_2", "name": "陈徽", "order": 2 },
+      { "bossId": "aolongdao_3", "name": "藤原武裔", "order": 3 },
+      { "bossId": "aolongdao_4", "name": "源思弦", "order": 4 },
+      { "bossId": "aolongdao_5", "name": "驺吾", "order": 5 },
+      { "bossId": "aolongdao_6", "name": "方有崖", "order": 6 }
+    ],
+    "expectedBossCount": 6,
+    "enabled": true,
+    "catalogVersion": 1
+  },
+  "452": {
+    "canonicalRaidKey": "范阳夜变",
+    "raidName": "范阳夜变",
+    "playerCount": 10,
+    "difficulty": "普通",
+    "bosses": [
+      { "bossId": "fanyangyebian_1", "name": "周贽", "order": 1 },
+      { "bossId": "fanyangyebian_2", "name": "厌夜", "order": 2 },
+      { "bossId": "fanyangyebian_3", "name": "迟驻", "order": 3 },
+      { "bossId": "fanyangyebian_4", "name": "白某", "order": 4 },
+      { "bossId": "fanyangyebian_5", "name": "安小逢", "order": 5 }
+    ],
+    "expectedBossCount": 5,
+    "enabled": true,
+    "catalogVersion": 1
+  },
+  "482": {
+    "canonicalRaidKey": "达摩洞",
+    "raidName": "达摩洞",
+    "playerCount": 10,
+    "difficulty": "普通",
+    "bosses": [
+      { "bossId": "damodong_1", "name": "余晖", "order": 1 },
+      { "bossId": "damodong_2", "name": "宓桃", "order": 2 },
+      { "bossId": "damodong_3", "name": "武雪散", "order": 3 },
+      { "bossId": "damodong_4", "name": "猿飞", "order": 4 },
+      { "bossId": "damodong_5", "name": "毗流驮迦", "order": 5 },
+      { "bossId": "damodong_6", "name": "岳琳", "order": 6 }
+    ],
+    "expectedBossCount": 6,
+    "enabled": true,
+    "catalogVersion": 1
+  },
+  "518": {
+    "canonicalRaidKey": "白帝江关",
+    "raidName": "白帝江关",
+    "playerCount": 10,
+    "difficulty": "普通",
+    "bosses": [
+      { "bossId": "baidijiangguan_1", "name": "罗芬", "order": 1 },
+      { "bossId": "baidijiangguan_2", "name": "赵八嫂", "order": 2 },
+      { "bossId": "baidijiangguan_3", "name": "海荼", "order": 3 },
+      { "bossId": "baidijiangguan_4", "name": "姜集苦", "order": 4 },
+      { "bossId": "baidijiangguan_5", "name": "宇文灭", "order": 5 },
+      { "bossId": "baidijiangguan_6", "name": "宫威", "order": 6 },
+      { "bossId": "baidijiangguan_7", "name": "宫傲", "order": 7 }
+    ],
+    "expectedBossCount": 7,
+    "enabled": true,
+    "catalogVersion": 1
+  },
+  "573": {
+    "canonicalRaidKey": "河阳之战",
+    "raidName": "河阳之战",
+    "playerCount": 10,
+    "difficulty": "普通",
+    "bosses": [
+      { "bossId": "heyangzhizhan_1", "name": "勒齐那", "order": 1 },
+      { "bossId": "heyangzhizhan_2", "name": "阿阁诺", "order": 2 },
+      { "bossId": "heyangzhizhan_3", "name": "周通忌", "order": 3 },
+      { "bossId": "heyangzhizhan_4", "name": "李秦授", "order": 4 },
+      { "bossId": "heyangzhizhan_5", "name": "常宿", "order": 5 }
+    ],
+    "expectedBossCount": 5,
+    "enabled": true,
+    "catalogVersion": 1
+  },
+  "668": {
+    "canonicalRaidKey": "冷龙峰",
+    "raidName": "冷龙峰",
+    "playerCount": 10,
+    "difficulty": "普通",
+    "bosses": [
+      { "bossId": "lenglongfeng_1", "name": "葛木寒", "order": 1 },
+      { "bossId": "lenglongfeng_2", "name": "雨轻红", "order": 2 },
+      { "bossId": "lenglongfeng_3", "name": "喜雅", "order": 3 },
+      { "bossId": "lenglongfeng_4", "name": "鹰眼客", "order": 4 },
+      { "bossId": "lenglongfeng_5", "name": "赤幽明", "order": 5 }
+    ],
+    "expectedBossCount": 5,
+    "enabled": true,
+    "catalogVersion": 1
   }
 }
