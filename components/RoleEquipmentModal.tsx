@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Package, Star, X } from 'lucide-react';
 import { LoadingSpinner } from './LoadingSpinner';
+import { EquipmentIcon } from './EquipmentIcon';
 import {
   EquipmentAttribute,
   EquipmentItem,
@@ -11,6 +12,20 @@ import {
   getRoleEquipmentIconUrls,
 } from '../services/equipmentLibrary';
 import { getBaseServerName } from '../utils/serverUtils';
+import {
+  CHANGJIAN_FORCE_ID,
+  LIGHT_SWORD_SLOT,
+  SLOT_ORDER,
+  SUIT_LABELS,
+  formatEquipmentNumber,
+  frameIconUrl,
+  getBigEnchantRawText,
+  getSpecialNoteRawText,
+  getUseEffectRawText,
+  getUseIntervalRawText,
+  splitEffectSentences,
+} from '../utils/equipmentSlots';
+import { qualityHexColor } from '../utils/equipmentQuality';
 
 /**
  * 游戏内富文本图标 frame（FEPanel.UITex / fromiconid），可直接拼 jx3box 图标 URL：
@@ -20,62 +35,9 @@ const ICON_SMALL_ENCHANT = 41;
 const ICON_NOT_STRENGTHENED = 42;
 const ICON_PERMANENT_ENCHANT = 44;
 
-const frameIconUrl = (frame: number): string => `https://icon.jx3box.com/icon/${frame}.png`;
-
-const SUIT_LABELS: Record<number, string> = {
-  1: '第 1 套',
-  2: '第 2 套',
-  3: '第 3 套',
-  4: '第 4 套',
-};
-
-/**
- * 装备栏槽位顺序与配装器一致：帽子 → 上衣 → 腰带 → 护腕 → 下装 → 鞋子
- * → 项链 → 腰坠 → 戒指1 → 戒指2 → 暗器 → 武器。
- * 轻剑（boxindex 1）是藏剑的第二把武器，放在武器之后，其它门派不占位。
- */
-const SLOT_ORDER: Array<{ index: number; label: string }> = [
-  { index: 4, label: '帽子' },
-  { index: 3, label: '上衣' },
-  { index: 8, label: '腰带' },
-  { index: 12, label: '护腕' },
-  { index: 10, label: '下装' },
-  { index: 11, label: '鞋子' },
-  { index: 5, label: '项链' },
-  { index: 9, label: '腰坠' },
-  { index: 6, label: '戒指1' },
-  { index: 7, label: '戒指2' },
-  { index: 2, label: '暗器' },
-  { index: 0, label: '武器' },
-  // boxindex 1 是藏剑的第二把武器「轻剑」，其它门派该槽为空，不在装备栏占位
-  { index: 1, label: '轻剑' },
-];
-
 const formatNumber = (value: number): string => value.toLocaleString('zh-CN');
 
 const formatScore = (value: number): string => (value > 0 ? formatNumber(value) : '—');
-
-/**
- * 游戏品质配色：按 jx3box 的 Quality 档位给装备名上色，贴近配装器显示。
- * 只在装备展示区使用内联样式，不影响应用其它模块的语义色体系。
- * Quality 缺失时按本地品级（qualityLevel）回退分档。
- */
-const QUALITY_COLORS: Record<number, string> = {
-  1: '#c8c8c8', // 白
-  2: '#2f9e44', // 绿
-  3: '#1971c2', // 蓝
-  4: '#ae3ec9', // 紫
-  5: '#f08c00', // 橙
-};
-
-const qualityColor = (quality: number | null, qualityLevel: number | null): string => {
-  if (quality !== null && QUALITY_COLORS[quality]) return QUALITY_COLORS[quality];
-  if (!qualityLevel || qualityLevel <= 0) return '#c8c8c8';
-  if (qualityLevel >= 1500) return '#f08c00';
-  if (qualityLevel >= 1200) return '#ae3ec9';
-  if (qualityLevel >= 600) return '#1971c2';
-  return '#2f9e44';
-};
 
 /** 选中装备的名称用配装器同款红色高亮（采样自参考图，约 #980000） */
 const SELECTED_NAME_COLOR = '#c92a2a';
@@ -89,36 +51,6 @@ const getQualityStar = (star: number): string => '★'.repeat(Math.max(0, Math.m
 const SectionLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <p className="mb-1 text-ds-xs font-medium tracking-wide text-ds-fg-mute">{children}</p>
 );
-
-const EquipmentIcon: React.FC<{ name: string; iconUrl?: string; size?: 'sm' | 'md' }> = ({
-  name,
-  iconUrl,
-  size = 'md',
-}) => {
-  const [failed, setFailed] = useState(false);
-  const boxClass = size === 'sm' ? 'h-7 w-7' : 'h-9 w-9';
-
-  if (!iconUrl || failed) {
-    return (
-      <span
-        className={`${boxClass} flex shrink-0 items-center justify-center rounded-tag border border-base bg-base/50`}
-        aria-hidden="true"
-      >
-        <Package size={size === 'sm' ? 13 : 15} className="text-muted" />
-      </span>
-    );
-  }
-
-  return (
-    <img
-      src={iconUrl}
-      alt={name}
-      className={`${boxClass} shrink-0 rounded-tag border border-base bg-base/50 object-cover`}
-      onError={() => setFailed(true)}
-      loading="lazy"
-    />
-  );
-};
 
 /** 装备栏单个槽位（配装器左栏样式：图标 + 灰色部位小字 + 装备名(精炼/上限)，选中名红色） */
 export const SlotCell: React.FC<{
@@ -162,12 +94,30 @@ export const SlotCell: React.FC<{
         <p className="truncate text-ds-xs text-muted">{slotLabel}</p>
         <p
           className="truncate text-xs font-medium"
-          style={{ color: selected ? SELECTED_NAME_COLOR : qualityColor(item.star, item.qualityLevel) }}
+          style={{ color: selected ? SELECTED_NAME_COLOR : qualityHexColor(item.star, item.qualityLevel) }}
         >
           {item.name || slotLabel}
         </p>
       </div>
     </button>
+  );
+};
+
+/** 特效 / 特殊说明原文：逐句展示，含「无法生效」的限制句使用警示色，其它句子保持正文色。 */
+export const EffectSentences: React.FC<{ text?: string | null }> = ({ text }) => {
+  const raw = (text ?? '').trim();
+  if (raw.length === 0) return <span className="text-ds-fg-mute">无</span>;
+  return (
+    <>
+      {splitEffectSentences(raw).map((sentence, index) => (
+        <span
+          key={`${index}-${sentence.text}`}
+          className={sentence.warning ? 'text-ds-warning-strong' : 'text-ds-fg'}
+        >
+          {sentence.text}
+        </span>
+      ))}
+    </>
   );
 };
 
@@ -178,13 +128,147 @@ export const ItemDetailCard: React.FC<{
   iconUrl?: string;
   /** 当前套装已穿戴的装备名集合：套装部件命中即高亮绿色 */
   wornNames?: Set<string>;
-}> = ({ item, slotLabel, iconUrl, wornNames }) => {
+  /**
+   * full：角色装备弹窗中的完整物品卡（默认，保持原有展示不变）；
+   * detail：页内装备行的展开详情，只展示套装 / 推荐心法 / 外观 / 耐久 / 需要等级 / 获取途径 /
+   *         特效与附魔原文等完整说明，不截断、不省略。
+   */
+  variant?: 'full' | 'detail';
+}> = ({ item, slotLabel, iconUrl, wornNames, variant = 'full' }) => {
   /** 套装部件行形如「苍黎·化影衣/元素·幻真衣」（两套套装名共用槽位的候选），
    *  任一候选名与已穿戴装备名一致即视为该部件已穿戴 */
   const isPieceWorn = (piece: string): boolean => {
     if (!wornNames || wornNames.size === 0) return false;
     return piece.split('/').some((alt) => wornNames.has(alt.trim()));
   };
+
+  if (variant === 'detail') {
+    const smallEnchantRaw = (item.temporaryEnchantText ?? '').trim() || null;
+    const bigEnchantRaw = getBigEnchantRawText(item);
+    const useEffectRaw = getUseEffectRawText(item);
+    const useIntervalRaw = getUseIntervalRawText(item);
+    const specialNoteRaw = getSpecialNoteRawText(item);
+    const recommendKungfu = (item.recommendKungfu ?? '').trim();
+    const appearanceName = (item.appearanceName ?? '').trim();
+    const setName = (item.setName ?? '').trim();
+    const sourceEntries = Array.isArray(item.sourceEntries) ? item.sourceEntries : [];
+    const setPieces = Array.isArray(item.setPieces) ? item.setPieces : [];
+    const setEffects = Array.isArray(item.setEffects) ? item.setEffects : [];
+    const setCountText = (item.setCount ?? '').trim();
+    const missing = <span className="text-ds-fg-mute">无</span>;
+
+    return (
+      <div className="flex flex-col gap-y-1 text-xs leading-relaxed text-ds-fg">
+        {setName.length > 0 ? (
+          <div>
+            <p className="font-medium text-ds-fg">
+              套装：{setName}
+              {setCountText.length > 0 && (
+                <span className="ml-1 font-mono tabular-nums text-ds-fg-mute">（{setCountText}）</span>
+              )}
+            </p>
+            {setPieces.length > 0 && (
+              <div className="mt-0.5 flex flex-col gap-y-0.5">
+                <p className="text-ds-fg-mute">套装件</p>
+                {setPieces.map((piece) => {
+                  const worn = isPieceWorn(piece);
+                  return (
+                    <p
+                      key={piece}
+                      className={worn ? 'font-medium text-ds-success-strong' : 'text-ds-fg-mute'}
+                    >
+                      {piece}
+                    </p>
+                  );
+                })}
+              </div>
+            )}
+            {setEffects.length > 0 && (
+              <div className="mt-0.5 flex flex-col gap-y-0.5">
+                <p className="text-ds-fg-mute">档位效果</p>
+                {setEffects.map((effect) => {
+                  const active = item.setActive !== null && item.setActive >= effect.tier;
+                  return (
+                    <p
+                      key={effect.tier}
+                      className={active ? 'text-ds-success-strong' : 'text-ds-fg-mute'}
+                    >
+                      <span className="font-mono font-semibold">[{effect.tier}]</span> {effect.text}
+                    </p>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          <p>
+            <span className="text-ds-fg-mute">套装：</span>
+            {missing}
+          </p>
+        )}
+
+        <p>
+          <span className="text-ds-fg-mute">推荐心法：</span>
+          {recommendKungfu.length > 0 ? recommendKungfu : missing}
+        </p>
+        <p>
+          <span className="text-ds-fg-mute">外观名称：</span>
+          {appearanceName.length > 0 ? appearanceName : missing}
+        </p>
+        <p>
+          <span className="text-ds-fg-mute">耐久度：</span>
+          {item.durability > 0
+            ? `${formatEquipmentNumber(item.durability)}/${formatEquipmentNumber(item.durability)}`
+            : missing}
+        </p>
+        <p>
+          <span className="text-ds-fg-mute">需要等级：</span>
+          {item.requireLevel !== null && item.requireLevel !== undefined ? item.requireLevel : missing}
+        </p>
+        {sourceEntries.length > 0 ? (
+          <div>
+            <p className="text-ds-fg-mute">获取途径：</p>
+            <div className="flex flex-col gap-y-0.5">
+              {sourceEntries.map((entry) => (
+                <p key={entry} className="break-words text-ds-fg">
+                  {entry}
+                </p>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <p>
+            <span className="text-ds-fg-mute">获取途径：</span>
+            {missing}
+          </p>
+        )}
+        <p className="break-words">
+          <span className="text-ds-fg-mute">特效效果：</span>
+          <EffectSentences text={useEffectRaw} />
+        </p>
+        <p>
+          <span className="text-ds-fg-mute">使用间隔：</span>
+          {useIntervalRaw ?? missing}
+        </p>
+        <p className="break-words">
+          <span className="text-ds-fg-mute">小附魔原文：</span>
+          {smallEnchantRaw ?? missing}
+        </p>
+        <p className="break-words">
+          <span className="text-ds-fg-mute">大附魔原文：</span>
+          {bigEnchantRaw ?? missing}
+        </p>
+        <p className="break-words">
+          <span className="text-ds-fg-mute">特殊说明：</span>
+          {specialNoteRaw !== null ? (
+            <EffectSentences text={specialNoteRaw} />
+          ) : (
+            missing
+          )}
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="rounded-card border border-base bg-surface px-3 py-2.5">
@@ -193,7 +277,7 @@ export const ItemDetailCard: React.FC<{
       <div className="min-w-0 flex-1">
         <p
           className="truncate text-sm font-semibold"
-          style={{ color: qualityColor(item.star, item.qualityLevel) }}
+          style={{ color: qualityHexColor(item.star, item.qualityLevel) }}
         >
           {item.name || slotLabel}
           {item.star > 0 && (
@@ -435,10 +519,6 @@ export const AttributeSummary: React.FC<{ attributes: EquipmentAttribute[] }> = 
     )}
   </div>
 );
-
-/** 藏剑的门派 ID，只有藏剑才有轻剑槽位（boxindex 1） */
-const CHANGJIAN_FORCE_ID = 8;
-const LIGHT_SWORD_SLOT = 1;
 
 /** 一套装备：左侧装备栏 + 右侧物品详情 + 属性合计 */
 export const SuitPanel: React.FC<{

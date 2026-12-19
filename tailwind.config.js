@@ -91,6 +91,16 @@ export default {
           DEFAULT: dsColor('--neutral'),
           soft: dsColor('--neutral-soft'),
         },
+        // 装备品质色（游戏定义，仅限装备名 / 品质星 / 装备图标边框，见 design-tokens §1.6）
+        ds: {
+          quality: {
+            1: 'var(--equip-quality-1)',
+            2: 'var(--equip-quality-2)',
+            3: 'var(--equip-quality-3)',
+            4: 'var(--equip-quality-4)',
+            5: 'var(--equip-quality-5)',
+          },
+        },
       },
       textColor: {
         main: "rgb(var(--text-main) / <alpha-value>)",

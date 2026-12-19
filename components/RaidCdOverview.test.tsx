@@ -137,6 +137,8 @@ interface RenderOptions {
   raids?: Raid[];
   /** 茗伊角色统计快照（侠行周列数据源） */
   roleSnapshots?: RoleSnapshot[];
+  /** 点击角色名称进入角色详情页 */
+  onOpenRoleDetail?: (row: { roleId: string; accountId: string }) => void;
 }
 
 const renderOverview = ({
@@ -153,6 +155,7 @@ const renderOverview = ({
   loading,
   raids = [RAID],
   roleSnapshots,
+  onOpenRoleDetail,
 }: RenderOptions = {}): string => {
   // 注意：解构默认值会把显式传入的 undefined 也替换掉，所以「加载中」用哨兵值区分
   const resolvedPeriod = trialProgressPeriod === 'loading' ? undefined : trialProgressPeriod;
@@ -181,6 +184,7 @@ const renderOverview = ({
       onOpenRaidCell={noop}
       onOpenTrialCell={noop}
       onOpenBaizhanCell={noop}
+      onOpenRoleDetail={onOpenRoleDetail}
     />,
   );
 };
@@ -606,6 +610,23 @@ describe('RaidCdOverview', () => {
       expect(markup.split('aria-pressed="false"').length - 1).toBe(2);
       expect(markup).toContain('张三');
       expect(markup).toContain('李四');
+    });
+  });
+
+  describe('角色详情入口', () => {
+    it('传入 onOpenRoleDetail 时角色名称渲染为可点击按钮', () => {
+      const markup = renderOverview({ onOpenRoleDetail: noop });
+
+      expect(markup).toContain('查看 张三 的角色详情');
+      expect(markup).toContain('hover:text-ds-success-strong');
+      expect(markup).toContain('张三·天鹅坪');
+    });
+
+    it('未传入 onOpenRoleDetail 时保留纯文本角色名，避免不可用的按钮', () => {
+      const markup = renderOverview();
+
+      expect(markup).not.toContain('查看 张三 的角色详情');
+      expect(markup).toContain('张三·天鹅坪');
     });
   });
 });
