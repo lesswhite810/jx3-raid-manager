@@ -366,8 +366,9 @@ describe('RaidCdOverview', () => {
 
     expect(markup).toContain('试炼之地');
     expect(markup).toContain('百战');
-    // 试炼本周目标 3 次，已完成 2 次 → 部分清
-    expect(markup).toContain('2/3');
+    // 本周首次通关第 1 层，额外获得 1 次首通翻牌：周额度 1/3，另显示首通额外 1 次
+    expect(markup).toContain('1/3 +1');
+    expect(markup).not.toContain('试炼之地本周翻牌 2/4');
     // 百战每周 1 次，已完成 1 次 → 已清
     expect(markup).toContain('1/1');
   });

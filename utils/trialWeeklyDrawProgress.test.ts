@@ -83,6 +83,13 @@ describe('试炼本周翻牌进度', () => {
 
     expect(calculate(records)).toEqual({
       drawCount: 1,
+      firstClearDrawCount: 0,
+      firstClearLayers: [],
+      firstClearUsedDrawCount: 0,
+      weeklyUsedDrawCount: 1,
+      weeklyRemainingDrawCount: 2,
+      availableDrawCount: 3,
+      remainingDrawCount: 2,
       pendingRunCount: 0,
       manualDateFallbackDrawCount: 0,
     });
@@ -115,6 +122,13 @@ describe('试炼本周翻牌进度', () => {
 
     expect(calculate(records)).toEqual({
       drawCount: 3,
+      firstClearDrawCount: 1,
+      firstClearLayers: [6],
+      firstClearUsedDrawCount: 0,
+      weeklyUsedDrawCount: 3,
+      weeklyRemainingDrawCount: 0,
+      availableDrawCount: 4,
+      remainingDrawCount: 1,
       pendingRunCount: 0,
       manualDateFallbackDrawCount: 1,
     });
@@ -134,6 +148,13 @@ describe('试炼本周翻牌进度', () => {
 
     expect(calculate(records)).toEqual({
       drawCount: 2,
+      firstClearDrawCount: 1,
+      firstClearLayers: [6],
+      firstClearUsedDrawCount: 1,
+      weeklyUsedDrawCount: 1,
+      weeklyRemainingDrawCount: 2,
+      availableDrawCount: 4,
+      remainingDrawCount: 2,
       pendingRunCount: 1,
       manualDateFallbackDrawCount: 0,
     });
@@ -149,6 +170,13 @@ describe('试炼本周翻牌进度', () => {
 
     expect(calculate(records)).toEqual({
       drawCount: 1,
+      firstClearDrawCount: 1,
+      firstClearLayers: [6],
+      firstClearUsedDrawCount: 1,
+      weeklyUsedDrawCount: 0,
+      weeklyRemainingDrawCount: 3,
+      availableDrawCount: 4,
+      remainingDrawCount: 3,
       pendingRunCount: 1,
       manualDateFallbackDrawCount: 0,
     });
@@ -164,6 +192,13 @@ describe('试炼本周翻牌进度', () => {
 
     expect(calculate(records)).toEqual({
       drawCount: 1,
+      firstClearDrawCount: 1,
+      firstClearLayers: [6],
+      firstClearUsedDrawCount: 1,
+      weeklyUsedDrawCount: 0,
+      weeklyRemainingDrawCount: 3,
+      availableDrawCount: 4,
+      remainingDrawCount: 3,
       pendingRunCount: 2,
       manualDateFallbackDrawCount: 0,
     });
@@ -179,6 +214,104 @@ describe('试炼本周翻牌进度', () => {
     ];
 
     expect(calculate(records).drawCount).toBe(1);
+  });
+
+  it('每周 3 次翻牌不占层首通额度，本周首通两层时共可翻 5 次', () => {
+    const records = [
+      createRecord({ id: 'first-10', layer: 10, date: WEEK_START + 60_000, draws: [createDraw({ id: 'draw-10' })] }),
+      createRecord({ id: 'first-11', layer: 11, date: WEEK_START + 120_000, draws: [createDraw({ id: 'draw-11', sequence: 2 })] }),
+    ];
+
+    expect(calculate(records)).toEqual({
+      drawCount: 2,
+      firstClearDrawCount: 2,
+      firstClearLayers: [10, 11],
+      firstClearUsedDrawCount: 2,
+      weeklyUsedDrawCount: 0,
+      weeklyRemainingDrawCount: 3,
+      availableDrawCount: 5,
+      remainingDrawCount: 3,
+      pendingRunCount: 0,
+      manualDateFallbackDrawCount: 0,
+    });
+  });
+
+  it('同层本周重复通关只计一次首通，版本内更早通关过的层不再计入', () => {
+    const records = [
+      createRecord({ id: 'old-6', layer: 6, date: PERIOD.start + 60_000 }),
+      createRecord({ id: 'replay-6', layer: 6, date: WEEK_START + 60_000, draws: [createDraw({ id: 'replay-draw' })] }),
+      createRecord({ id: 'first-7-a', layer: 7, date: WEEK_START + 120_000, draws: [createDraw({ id: 'first-7-a-draw' })] }),
+      createRecord({ id: 'first-7-b', layer: 7, date: WEEK_START + 180_000, draws: [createDraw({ id: 'first-7-b-draw' })] }),
+    ];
+
+    expect(calculate(records)).toEqual({
+      drawCount: 3,
+      firstClearDrawCount: 1,
+      firstClearLayers: [7],
+      firstClearUsedDrawCount: 1,
+      weeklyUsedDrawCount: 2,
+      weeklyRemainingDrawCount: 1,
+      availableDrawCount: 4,
+      remainingDrawCount: 1,
+      pendingRunCount: 0,
+      manualDateFallbackDrawCount: 0,
+    });
+  });
+
+  it('首通资格按大版本重置，上个版本通关过的层在新版本本周首通仍给额外翻牌', () => {
+    const records = [
+      createRecord({
+        id: 'previous-version-6',
+        layer: 6,
+        date: PERIOD.start - 60_000,
+        draws: [createDraw({ id: 'previous-version-draw', receiptTime: PERIOD.start - 60_000 })],
+      }),
+      createRecord({
+        id: 'new-version-6',
+        layer: 6,
+        date: WEEK_START + 60_000,
+        draws: [createDraw({ id: 'new-version-draw' })],
+      }),
+    ];
+
+    expect(calculate(records)).toEqual({
+      drawCount: 1,
+      firstClearDrawCount: 1,
+      firstClearLayers: [6],
+      firstClearUsedDrawCount: 1,
+      weeklyUsedDrawCount: 0,
+      weeklyRemainingDrawCount: 3,
+      availableDrawCount: 4,
+      remainingDrawCount: 3,
+      pendingRunCount: 0,
+      manualDateFallbackDrawCount: 0,
+    });
+  });
+
+  it('首通额外当场使用：本周首通两层并翻 5 次时，周额度仍只按 3 次计算', () => {
+    const records = [
+      createRecord({ id: 'first-10', layer: 10, date: WEEK_START + 60_000, draws: [createDraw({ id: 'draw-10' })] }),
+      createRecord({ id: 'first-11', layer: 11, date: WEEK_START + 120_000, draws: [createDraw({ id: 'draw-11', sequence: 2 })] }),
+      createRecord({
+        id: 'weekly-10-replay',
+        layer: 10,
+        date: WEEK_START + 180_000,
+        draws: [1, 2, 3].map(sequence => createDraw({ id: `weekly-${sequence}`, sequence: sequence + 2 })),
+      }),
+    ];
+
+    expect(calculate(records)).toEqual({
+      drawCount: 5,
+      firstClearDrawCount: 2,
+      firstClearLayers: [10, 11],
+      firstClearUsedDrawCount: 2,
+      weeklyUsedDrawCount: 3,
+      weeklyRemainingDrawCount: 0,
+      availableDrawCount: 5,
+      remainingDrawCount: 0,
+      pendingRunCount: 0,
+      manualDateFallbackDrawCount: 0,
+    });
   });
 
   it('详情本周范围兼容父通关日期或可信子笔时间，不把自动未知收据当作父日期', () => {

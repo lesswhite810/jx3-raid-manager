@@ -30,6 +30,10 @@
         --font-display: "Source Han Serif SC", "Noto Serif SC", "宋体", "Songti SC", serif;
         --font-body: "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", system-ui, sans-serif;
         --font-mono: "SF Mono", "JetBrains Mono", "Menlo", Consolas, monospace;
+        /* 低强度阴影 3 档：:root 提供默认（original 主题继承），暗色在 [data-theme="dark"] 覆盖 */
+        --shadow-flat: 0 1px 2px rgba(31, 26, 20, 0.04);
+        --shadow-stack: 0 2px 6px rgba(31, 26, 20, 0.06);
+        --shadow-modal: 0 6px 16px rgba(31, 26, 20, 0.08);
         --dur-fast: 120ms;
         --dur-base: 180ms;
         --dur-slow: 280ms;
@@ -144,9 +148,6 @@
         --info-strong: #3e546a;
         --neutral: #6a6258;
         --neutral-soft: #ebe6db;
-        --shadow-flat: 0 1px 2px rgba(31, 26, 20, 0.04);
-        --shadow-stack: 0 2px 6px rgba(31, 26, 20, 0.06);
-        --shadow-modal: 0 6px 16px rgba(31, 26, 20, 0.08);
 
     }
 
@@ -164,8 +165,10 @@
         --primary-base: 87 90 232;
         --primary-hover: 95 98 238;
         --text-on-primary: 255 255 255;
-        --chart-income: 89 165 125;
-        --chart-expense: 217 169 94;
+        /* 图表色与语义 token 等值（--success #5eb085 / --warning #e3b872），
+           避免图表绿/棕与 Tag/文字绿/棕并排时出现色差 */
+        --chart-income: 94 176 133;
+        --chart-expense: 227 184 114;
         --radius: 0.5rem;
         --bg: #17171a;
         --surface-ds: #1f1f23;
@@ -253,15 +256,15 @@
 
 @layer components {
     .btn {
-        @apply inline-flex items-center justify-center rounded-lg px-4 py-2 text-sm font-medium transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-base;
+        @apply inline-flex items-center justify-center rounded-tag px-4 py-2 text-sm font-medium transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-base;
     }
 
     .btn-primary {
-        @apply bg-primary hover:bg-primary-hover text-white shadow-sm hover:shadow-md;
+        @apply bg-primary hover:bg-primary-hover text-white shadow-ds-flat hover:shadow-ds-stack;
     }
 
     .btn-secondary {
-        @apply bg-surface text-main border border-base hover:bg-base hover:text-primary shadow-sm;
+        @apply bg-surface text-main border border-base hover:bg-base hover:text-primary shadow-ds-flat;
     }
 
     .btn-ghost {
@@ -269,19 +272,47 @@
     }
 
     .btn-danger {
-        @apply bg-red-50 text-red-600 hover:bg-red-100 dark:bg-red-900/20 dark:text-red-400 dark:hover:bg-red-900/30;
+        @apply bg-ds-danger-soft text-ds-danger hover:bg-ds-danger/20;
     }
 
     .input {
-        @apply w-full px-3 py-2 bg-surface border border-base rounded-lg text-main transition-all duration-200 placeholder:text-muted/50 focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50 disabled:bg-base;
+        @apply w-full px-3 py-2 bg-surface border border-base rounded-card text-main transition-all duration-200 placeholder:text-muted/50 focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50 disabled:bg-base;
     }
 
     .card {
-        @apply bg-surface border border-base rounded-xl shadow-sm p-6;
+        @apply bg-surface border border-base rounded-card shadow-ds-flat p-6;
     }
 }
 
 :focus-visible {
+    outline: none;
+}
+
+/*
+ * 焦点可见性兜底（可访问性）：上面的全局规则移除了默认 outline，而 .btn / .input
+ * 只覆盖了用这些组件类的元素；NavButton、各处手写 button 等没有焦点指示器，
+ * 键盘导航时焦点位置不可见（WCAG 2.4.7）。这里为未自带 ring 样式的交互元素补回
+ * outline 指示，使用实色主色保证与背景 ≥3:1 对比度；原生 input/textarea 若未写
+ * outline-none 也会得到该兜底。.btn / .input 自带 box-shadow ring，用下方规则
+ * 显式关闭 outline，避免 ring 与 outline 叠加出现双层焦点框。
+ */
+button:focus-visible,
+a:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[role="button"]:focus-visible,
+[role="checkbox"]:focus-visible,
+[role="radio"]:focus-visible,
+[role="tab"]:focus-visible,
+[role="switch"]:focus-visible {
+    outline: 2px solid rgb(var(--primary-base));
+    outline-offset: 2px;
+}
+
+.btn:focus-visible,
+.input:focus-visible {
     outline: none;
 }
 
@@ -299,11 +330,11 @@ input::-ms-clear {
 }
 
 .react-datepicker {
-    @apply bg-surface border-base text-main font-sans shadow-lg rounded-xl !important;
+    @apply bg-surface border-base text-main font-sans shadow-ds-modal rounded-card !important;
 }
 
 .react-datepicker__header {
-    @apply bg-surface border-b border-base rounded-t-xl pt-3 !important;
+    @apply bg-surface border-b border-base rounded-t-card pt-3 !important;
 }
 
 .react-datepicker__current-month,
@@ -315,7 +346,7 @@ input::-ms-clear {
 .react-datepicker__day-name,
 .react-datepicker__day,
 .react-datepicker__time-name {
-    @apply text-muted hover:bg-base hover:text-main rounded-lg transition-colors !important;
+    @apply text-muted hover:bg-base hover:text-main rounded-tag transition-colors !important;
 }
 
 .react-datepicker__day--selected,
@@ -344,7 +375,7 @@ input::-ms-clear {
 }
 
 .react-datepicker__time-list-item {
-    @apply text-muted hover:bg-base transition-colors rounded-lg mx-1 !important;
+    @apply text-muted hover:bg-base transition-colors rounded-tag mx-1 !important;
 }
 
 .react-datepicker__triangle {

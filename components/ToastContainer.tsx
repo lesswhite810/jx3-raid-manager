@@ -25,8 +25,8 @@ const TOAST_CONFIG = {
     icon: AlertCircle
   },
   info: {
-    bgColor: 'bg-blue-600 dark:bg-blue-700',
-    textColor: 'text-white',
+    bgColor: 'bg-ds-info-strong',
+    textColor: 'text-ds-fg-inverse',
     icon: Info
   }
 };
@@ -97,7 +97,7 @@ export const ToastContainer: React.FC = () => {
         return (
           <div
             key={toastItem.id}
-            className={`${config.bgColor} ${config.textColor} px-6 py-3 rounded-xl shadow-ds-stack flex items-center gap-2 text-sm font-medium animate-in pointer-events-auto`}
+            className={`${config.bgColor} ${config.textColor} px-6 py-3 rounded-card shadow-ds-stack flex items-center gap-2 text-sm font-medium animate-in pointer-events-auto`}
             style={{
               animation: 'fadeInUp 0.3s ease-out'
             }}

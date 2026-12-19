@@ -52,7 +52,7 @@ export const CloseConfirmDialog: React.FC<CloseConfirmDialogProps> = ({
       <div className="fixed inset-0 bg-ds-scrim backdrop-blur-sm z-[130]" onClick={submitting ? undefined : onCancel} />
       <div className="fixed inset-0 z-[131] flex items-center justify-center p-4 pointer-events-none">
         <div
-          className="bg-surface rounded-xl border border-base shadow-ds-stack p-6 max-w-sm w-full pointer-events-auto"
+          className="bg-surface rounded-card border border-base shadow-ds-stack p-6 max-w-sm w-full pointer-events-auto"
           role="dialog"
           aria-modal="true"
           aria-labelledby="close-confirm-title"

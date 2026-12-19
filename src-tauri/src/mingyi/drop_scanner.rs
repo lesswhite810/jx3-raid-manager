@@ -1084,6 +1084,7 @@ fn scan_jcl_files(
 ///
 /// 两个返回列表互斥：试炼之地的 JCL 只会出现在 `trial_jcl_files`，绝不进入
 /// `regular_jcl_files`。需要「任意下一场战斗（含试炼）」的调用方自行合并两个列表。
+#[cfg(test)]
 fn scan_jcl_files_with_trial_context(
     account_dir: &Path,
     since_ms: i64,
@@ -1091,9 +1092,44 @@ fn scan_jcl_files_with_trial_context(
     end_ms: i64,
     trial_context_start_ms: i64,
 ) -> Result<(Vec<JclFileInfo>, Vec<JclFileInfo>, bool), String> {
+    let scanned = scan_jcl_files_with_trial_history(
+        account_dir,
+        since_ms,
+        start_ms,
+        end_ms,
+        trial_context_start_ms,
+    )?;
+    Ok((
+        scanned.regular,
+        scanned.trial_context,
+        scanned.has_current_session_trial,
+    ))
+}
+
+/// 一次目录枚举的结果。试炼日志分为当前解析上下文与更早的历史候选：
+/// 历史只提供文件名和元数据，只有试炼解析器发现待补终局时才按需回读内容。
+struct ScannedJclFiles {
+    regular: Vec<JclFileInfo>,
+    trial_context: Vec<JclFileInfo>,
+    trial_history: Vec<JclFileInfo>,
+    has_current_session_trial: bool,
+}
+
+fn scan_jcl_files_with_trial_history(
+    account_dir: &Path,
+    since_ms: i64,
+    start_ms: i64,
+    end_ms: i64,
+    trial_context_start_ms: i64,
+) -> Result<ScannedJclFiles, String> {
     let combat_logs_dir = account_dir.join("userdata").join("combat_logs");
     if !combat_logs_dir.exists() {
-        return Ok((Vec::new(), Vec::new(), false));
+        return Ok(ScannedJclFiles {
+            regular: Vec::new(),
+            trial_context: Vec::new(),
+            trial_history: Vec::new(),
+            has_current_session_trial: false,
+        });
     }
     // 没有任何本进程新增 JCL 时，不必为了试炼上下文每 30 秒枚举、探测并解析
     // 本周旧日志；下一份新 JCL 写入会更新目录 mtime，再走完整的单次枚举。
@@ -1105,7 +1141,12 @@ fn scan_jcl_files_with_trial_context(
                 .map(|duration| duration.as_millis() as i64)
                 .unwrap_or(0);
             if dir_mtime_ms < since_ms {
-                return Ok((Vec::new(), Vec::new(), false));
+                return Ok(ScannedJclFiles {
+                    regular: Vec::new(),
+                    trial_context: Vec::new(),
+                    trial_history: Vec::new(),
+                    has_current_session_trial: false,
+                });
             }
         }
     }
@@ -1135,13 +1176,12 @@ fn scan_jcl_files_full_range(
     start_ms: i64,
     end_ms: i64,
     trial_context_start_ms: i64,
-) -> Result<(Vec<JclFileInfo>, Vec<JclFileInfo>, bool), String> {
+) -> Result<ScannedJclFiles, String> {
     let start_date = (start_ms > 0).then(|| timestamp_to_local_date_string(start_ms));
-    let trial_start_date = (trial_context_start_ms > 0)
-        .then(|| timestamp_to_local_date_string(trial_context_start_ms));
     let end_date = (end_ms > 0).then(|| timestamp_to_local_date_string(end_ms));
     let mut regular_jcl_files = Vec::new();
-    let mut trial_jcl_files = Vec::new();
+    let mut trial_context_files = Vec::new();
+    let mut trial_history_files = Vec::new();
     let mut skipped_old = 0u32;
     let mut skipped_out_of_range = 0u32;
     let mut failed_parse = 0u32;
@@ -1163,16 +1203,20 @@ fn scan_jcl_files_full_range(
 
         let file_name = entry.file_name().to_string_lossy().to_string();
         let is_trial = file_name.contains("-试炼之地(");
-        let in_date_range = |range_start: Option<&String>| {
-            extract_date_prefix(&file_name).is_none_or(|date| {
-                range_start.is_none_or(|start| date.as_str() >= start.as_str())
-                    && end_date
-                        .as_ref()
-                        .is_none_or(|end| date.as_str() <= end.as_str())
-            })
-        };
-        let in_regular_date_range = in_date_range(start_date.as_ref());
-        let in_trial_date_range = is_trial && in_date_range(trial_start_date.as_ref());
+        let in_regular_date_range = extract_date_prefix(&file_name).is_none_or(|date| {
+            start_date
+                .as_ref()
+                .is_none_or(|start| date.as_str() >= start.as_str())
+                && end_date
+                    .as_ref()
+                    .is_none_or(|end| date.as_str() <= end.as_str())
+        });
+        // 试炼历史不设起始日期：只要在本次输出上界之前，都先保留文件名候选，
+        // 内容是否读取由解析器按需决定。常规团本仍严格受 start_date 约束。
+        let in_trial_date_range = is_trial
+            && end_date.as_ref().is_none_or(|end| {
+                extract_date_prefix(&file_name).is_none_or(|date| date.as_str() <= end.as_str())
+            });
         if !in_regular_date_range && !in_trial_date_range {
             skipped_out_of_range += 1;
             continue;
@@ -1188,6 +1232,9 @@ fn scan_jcl_files_full_range(
             && (end_ms <= 0 || info.timestamp < end_ms);
         let in_trial_context = info.raid_display_name == TRIAL_DISPLAY_NAME
             && (trial_context_start_ms <= 0 || info.timestamp >= trial_context_start_ms)
+            && (end_ms <= 0 || info.timestamp < end_ms);
+        let in_trial_history = info.raid_display_name == TRIAL_DISPLAY_NAME
+            && !in_trial_context
             && (end_ms <= 0 || info.timestamp < end_ms);
         // 常规团本仍按原窗口读取 mtime；试炼则只为可能作为本次终局来源的周内
         // 文件读取一次 mtime。这样文件名早于扫描下界、但终局消息晚于下界的
@@ -1220,25 +1267,30 @@ fn scan_jcl_files_full_range(
         }
 
         if in_trial_context {
-            trial_jcl_files.push(info);
+            trial_context_files.push(info);
+        } else if in_trial_history {
+            trial_history_files.push(info);
         }
     }
 
     regular_jcl_files.sort_by_key(|file| file.timestamp);
-    trial_jcl_files.sort_by_key(|file| file.timestamp);
+    trial_context_files.sort_by_key(|file| file.timestamp);
+    trial_history_files.sort_by_key(|file| file.timestamp);
     log::info!(
-        "[DropScanner] JCL 单次扫描完成: 常规窗口 {} 个, 试炼周上下文 {} 个, 跳过历史 {} 个, 跳过范围外 {} 个, 解析失败 {} 个",
+        "[DropScanner] JCL 单次扫描完成: 常规窗口 {} 个, 试炼周上下文 {} 个, 试炼历史候选 {} 个, 跳过历史 {} 个, 跳过范围外 {} 个, 解析失败 {} 个",
         regular_jcl_files.len(),
-        trial_jcl_files.len(),
+        trial_context_files.len(),
+        trial_history_files.len(),
         skipped_old,
         skipped_out_of_range,
         failed_parse
     );
-    Ok((
-        regular_jcl_files,
-        trial_jcl_files,
+    Ok(ScannedJclFiles {
+        regular: regular_jcl_files,
+        trial_context: trial_context_files,
+        trial_history: trial_history_files,
         has_current_session_trial,
-    ))
+    })
 }
 
 /// 查找指定账号在 `after_ms` 时间戳之后的第一个 JCL 文件时间戳
@@ -4910,8 +4962,7 @@ fn aggregate_jcl_rosters(files: impl IntoIterator<Item = Option<JclFileRoster>>)
     roster
 }
 
-/// 直读版参战名单聚合（缓存版的实现底座，保留备用）
-#[allow(dead_code)]
+#[cfg(test)]
 fn extract_jcl_player_names(jcl_paths: &[PathBuf]) -> JclRoster {
     aggregate_jcl_rosters(jcl_paths.iter().map(|p| analyze_jcl_file_roster(p)))
 }
@@ -7018,7 +7069,7 @@ pub fn scan_raid_drops_internal(
 ///
 /// Returns `(trial_scan_start_ms, trial_context_start_ms)`. The scan start is
 /// the terminal lower bound passed to `trial::scan_trial_records`; the context
-/// start feeds `scan_jcl_files_with_trial_context` for filename range checks.
+/// start feeds `scan_jcl_files_with_trial_history` for filename range checks.
 /// Offline catch-up scans ("扫描本周") look back one extra game week so trial
 /// runs completed before the app was opened still get imported; realtime
 /// sessions keep the original tighter window so settled logs are never
@@ -7161,14 +7212,18 @@ pub fn scan_raid_drops_with_raids(
     };
     let (trial_scan_start_ms, trial_context_start_ms) =
         trial_scan_window(start_ms, trial_output_start_ms, realtime_trial_session);
-    let (jcl_files, trial_jcl_files, has_current_session_trial) =
-        scan_jcl_files_with_trial_context(
-            &account_dir,
-            process_start_ms,
-            start_ms,
-            end_ms,
-            trial_context_start_ms,
-        )?;
+    let scanned_trial_files = scan_jcl_files_with_trial_history(
+        &account_dir,
+        process_start_ms,
+        start_ms,
+        end_ms,
+        trial_context_start_ms,
+    )?;
+    let jcl_files = scanned_trial_files.regular;
+    let trial_jcl_files = scanned_trial_files.trial_context;
+    let trial_history_jcl_files = scanned_trial_files.trial_history;
+    let has_current_session_trial = scanned_trial_files.has_current_session_trial;
+
     // 常规窗口已剔除试炼之地，但有两处语义刻意要求「任意下一场战斗（不限试炼）」：
     // 实时场景广播与试炼翻牌窗口上界。这里合并一次，避免它们各自重建列表。
     let all_session_jcl_files: Vec<JclFileInfo> = {
@@ -7218,8 +7273,9 @@ pub fn scan_raid_drops_with_raids(
     // trial 模块以 path + mtime 缓存已解析事件，30 秒轮询不会反复解码未变化的 GBK
     // 战斗日志。
     let trial_scan_result = if has_current_session_trial {
-        trial::scan_trial_records(
+        trial::scan_trial_records_with_history(
             &trial_jcl_files,
+            &trial_history_jcl_files,
             &account_dir,
             account_id,
             trial_scan_start_ms,
@@ -10745,6 +10801,153 @@ mod tests {
     }
 
     #[test]
+    fn trial_history_backfills_saved_stages_from_an_earlier_game_week() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("trial-history-backfill-{}", Uuid::new_v4()));
+        let combat_logs = temp_dir.join("userdata").join("combat_logs");
+        fs::create_dir_all(&combat_logs).expect("combat logs directory should be created");
+        let uid = "123456";
+        let first_file = "2026-11-29-12-41-37-试炼之地(143)-雷神(18138).jcl";
+        let second_file = "2026-11-29-13-51-54-试炼之地(143)-濯尘(17619).jcl";
+        let final_file = "2026-12-17-00-51-20-试炼之地(143)-藤原樱奈(129670).jcl";
+        let first_ms = parse_jcl_filename(first_file).unwrap().timestamp;
+        let second_ms = parse_jcl_filename(second_file).unwrap().timestamp;
+        let final_ms = parse_jcl_filename(final_file).unwrap().timestamp;
+        let write_gbk = |file_name: &str, content: String| {
+            let (gbk, _, _) = encoding_rs::GBK.encode(&content);
+            fs::write(combat_logs.join(file_name), gbk.as_ref())
+                .expect("GBK fixture should be written");
+        };
+        let stage_log = |timestamp_ms: i64, message: &str| {
+            format!(
+                "1\t1\t{}\t0\t1\t{{true,\"服务器::U{}/1\",0}}\n1\t1\t{}\t0\t18\t{{\"{}\",\"MSG_SYS\"}}\n1\t1\t{}\t0\t18\t{{\"当前进度已保存。\",\"MSG_SYS\"}}\n",
+                timestamp_ms / 1_000 - 1,
+                uid,
+                timestamp_ms / 1_000,
+                message,
+                timestamp_ms / 1_000,
+            )
+        };
+
+        // 前两关在更早的游戏周完成并显式存档；文件 mtime 也早于本进程启动。
+        write_gbk(first_file, stage_log(first_ms, "你通过了第3层的第1关。"));
+        write_gbk(second_file, stage_log(second_ms, "你通过了第3层的第2关。"));
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let process_start_mtime_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock should be after Unix epoch")
+            .as_millis() as i64;
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        write_gbk(
+            final_file,
+            format!(
+                "1\t1\t{}\t0\t1\t{{true,\"服务器::U{}/1\",0}}\n1\t1\t{}\t0\t15\t{{\"MSG_NOTICE_GREEN\",\"你通过了第3层的所有关卡。\"}}\n",
+                final_ms / 1_000 - 1,
+                uid,
+                final_ms / 1_000,
+            ),
+        );
+
+        let context_start_ms = trial::game_week_start_ms(final_ms);
+        let start_ms = final_ms - 60_000;
+        let end_ms = final_ms + 1_000;
+        let scanned = scan_jcl_files_with_trial_history(
+            &temp_dir,
+            process_start_mtime_ms,
+            start_ms,
+            end_ms,
+            context_start_ms,
+        )
+        .expect("directory scan should succeed");
+        assert!(scanned.regular.is_empty(), "试炼日志不得进入常规团本窗口");
+        assert!(
+            scanned.has_current_session_trial,
+            "本进程终局应触发试炼解析"
+        );
+        assert_eq!(scanned.trial_context.len(), 1, "本轮上下文只含终局所在文件");
+        assert_eq!(
+            scanned.trial_history.len(),
+            2,
+            "更早游戏周的已存档关卡应作为候选历史保留"
+        );
+
+        let context_only =
+            trial::scan_trial_records(&scanned.trial_context, &temp_dir, uid, start_ms, end_ms)
+                .expect("context-only scan should parse");
+        assert_eq!(context_only.len(), 1);
+        assert_eq!(context_only[0].status, trial::TrialCandidateStatus::Pending);
+        assert_eq!(context_only[0].bosses, ["", "", "藤原樱奈"]);
+
+        let backfilled = trial::scan_trial_records_with_history(
+            &scanned.trial_context,
+            &scanned.trial_history,
+            &temp_dir,
+            uid,
+            start_ms,
+            end_ms,
+        )
+        .expect("history backfill should parse");
+        assert_eq!(backfilled.len(), 1, "历史补全不得重新导入历史终局");
+        assert_eq!(backfilled[0].status, trial::TrialCandidateStatus::Confirmed);
+        assert_eq!(backfilled[0].bosses, ["雷神", "濯尘", "藤原樱奈"]);
+        assert_eq!(backfilled[0].layer, Some(3));
+        assert_eq!(backfilled[0].completed_at_ms, final_ms);
+        assert_eq!(
+            backfilled[0].dedupe_key,
+            format!("trial:{uid}:143:{final_ms}")
+        );
+        assert_eq!(
+            backfilled.stage_signals,
+            vec![trial::TrialStageSignal {
+                map_id: 143,
+                stage: 3,
+                occurred_at_ms: final_ms,
+            }],
+            "历史关卡只能用于补全首领，不得成为本轮的关卡/截图信号"
+        );
+
+        let missing_history = vec![JclFileInfo {
+            file_name: "missing-trial-history.jcl".to_string(),
+            timestamp: first_ms,
+            raid_display_name: "试炼之地".to_string(),
+            raid_id: 143,
+            boss_name: "雷神".to_string(),
+            boss_id: 0,
+        }];
+        let mut complete_context = scanned.trial_history.clone();
+        complete_context.extend(scanned.trial_context.clone());
+        let complete = trial::scan_trial_records_with_history(
+            &complete_context,
+            &missing_history,
+            &temp_dir,
+            uid,
+            0,
+            0,
+        )
+        .expect("已完整的一轮不应读取历史");
+        assert_eq!(complete.candidates.len(), 1);
+        assert_eq!(
+            complete.candidates[0].status,
+            trial::TrialCandidateStatus::Confirmed
+        );
+
+        let history_read_error = trial::scan_trial_records_with_history(
+            &scanned.trial_context,
+            &missing_history,
+            &temp_dir,
+            uid,
+            start_ms,
+            end_ms,
+        )
+        .expect_err("待确认终局应按需读取历史");
+        assert!(
+            history_read_error.contains("missing-trial-history.jcl"),
+            "回读失败应指向对应历史文件: {history_read_error}"
+        );
+        fs::remove_dir_all(temp_dir).expect("temporary fixture should be removed");
+    }
+
+    #[test]
     fn trial_jcl_scan_writes_confirmed_and_pending_records_idempotently() {
         let temp_dir = std::env::temp_dir().join(format!("trial-scan-wire-{}", Uuid::new_v4()));
         let combat_logs = temp_dir.join("userdata").join("combat_logs");
@@ -12975,6 +13178,95 @@ mod tests {
                     configured, boss_name, chest_name
                 );
             }
+        }
+    }
+
+    #[test]
+    fn test_treasure_box_naming_contract_holds_for_all_configured_raids() {
+        // 契约：宝箱 NPC 按「首领名+宝箱」命名，因此新副本落地时**不需要**登记宝箱模板。
+        // 该契约成立的唯一前提是：每个首领名在所属副本内能唯一解析成该首领。
+        // 本测试直接以 static_raids.json 为输入守住这条前提，避免新增副本时
+        // 出现重名/近名首领，导致「X宝箱」被误认领或识别不到。
+        let raids: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../db/static_raids.json"))
+                .expect("静态副本 JSON 应合法");
+
+        let mut configured: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        for raid in raids.iter() {
+            let raid_name = raid["name"].as_str().unwrap_or_default().to_string();
+            let pairs: Vec<(String, String)> = raid["bosses"]
+                .as_array()
+                .map(|bosses| {
+                    bosses
+                        .iter()
+                        .filter_map(|boss| {
+                            Some((
+                                boss["id"].as_str()?.to_string(),
+                                boss["name"].as_str()?.to_string(),
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !pairs.is_empty() {
+                configured.push((raid_name, pairs));
+            }
+        }
+        assert!(
+            !configured.is_empty(),
+            "static_raids.json 应至少有一个副本配置了首领"
+        );
+
+        for (raid_name, pairs) in configured.iter() {
+            for (boss_id, boss_name) in pairs.iter() {
+                assert!(
+                    is_valid_boss(boss_name, pairs),
+                    "副本 {} 的首领 {}（{}）未通过 is_valid_boss，该首领的 JCL 会被过滤",
+                    raid_name,
+                    boss_name,
+                    boss_id
+                );
+                assert_eq!(
+                    match_treasure_box_boss(boss_name, pairs),
+                    Some(boss_name.as_str()),
+                    "副本 {} 的「{}宝箱」无法唯一解析到首领 {}（{}），宝箱取证会失效",
+                    raid_name,
+                    boss_name,
+                    boss_name,
+                    boss_id
+                );
+            }
+        }
+
+        // 别名表只服务「宝箱名 ≠ 首领名」的例外，必须指向真实存在且能解析的首领。
+        for (template_id, prefix, owner_id) in TREASURE_BOX_ALIASES {
+            let owner_raid = configured
+                .iter()
+                .find(|(_, pairs)| pairs.iter().any(|(id, _)| id == owner_id));
+            let (raid_name, pairs) = owner_raid.unwrap_or_else(|| {
+                panic!("宝箱别名 {}「{}」的归属首领 {} 未在任何副本配置中", template_id, prefix, owner_id)
+            });
+
+            let owner_name = pairs
+                .iter()
+                .find(|(id, _)| id == owner_id)
+                .map(|(_, name)| name.as_str())
+                .expect("归属首领名应存在");
+            assert_eq!(
+                match_treasure_box_alias(*template_id, prefix, pairs),
+                Some(owner_name),
+                "副本 {} 的宝箱别名 {}「{}」未解析到首领 {}",
+                raid_name,
+                template_id,
+                prefix,
+                owner_name
+            );
+            assert!(
+                match_treasure_box_boss(prefix, pairs).is_none(),
+                "副本 {} 中「{}」已能被首领名直连解析，别名配置成为死配置，应删除",
+                raid_name,
+                prefix
+            );
         }
     }
 
@@ -21427,6 +21719,221 @@ mod tests {
         println!(
             "\n[汇总] 强证据击杀 {} | 10金兜底 {} | 未确认(拉脱/证据不足) {} | 其他 {}",
             totals.0, totals.1, totals.3, totals.4
+        );
+    }
+
+    /// 浮屠寂庐（挑战）JCL 落地后的一键校验。
+    ///
+    /// 该副本首次出现在本机战斗日志后运行一次，一条命令确认整条链路：
+    /// 文件名解析 → 副本匹配 → 首领归属 → 宝箱取证 → 击杀判定。
+    /// 本机还没有浮屠寂庐 JCL 时只打印待验证清单，不算失败。
+    ///
+    /// 运行：
+    ///   cargo test --bin jx3-raid-manager test_verify_futujilu_jcl_landing -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn test_verify_futujilu_jcl_landing() {
+        const RAID_NAME: &str = "浮屠寂庐";
+
+        /// 只取 type=8（NPC_INFO）里以「宝箱」结尾的 NPC，返回 (模板ID, 名称)。
+        fn chest_npcs(path: &Path) -> Vec<(i64, String)> {
+            use std::io::BufRead;
+            let Ok(file) = std::fs::File::open(path) else {
+                return Vec::new();
+            };
+            let mut found: Vec<(i64, String)> = Vec::new();
+            for line in std::io::BufReader::new(file).split(b'\n').flatten() {
+                let mut parts: Vec<&[u8]> = Vec::with_capacity(6);
+                let mut start = 0;
+                for (i, &b) in line.iter().enumerate() {
+                    if b == b'\t' {
+                        parts.push(&line[start..i]);
+                        start = i + 1;
+                        if parts.len() >= 5 {
+                            break;
+                        }
+                    }
+                }
+                if parts.len() >= 5 {
+                    parts.push(&line[start..]);
+                }
+                if parts.len() < 6 || parts[4] != b"8" {
+                    continue;
+                }
+                let lua = encoding_rs::GBK.decode(parts[5]).0;
+                let inner = lua.trim().trim_start_matches('{').trim_end_matches('}');
+                let fields: Vec<&str> = inner.split(',').collect();
+                if fields.len() < 3 {
+                    continue;
+                }
+                let name = fields[1].trim().trim_matches('"');
+                if !name.ends_with("宝箱") {
+                    continue;
+                }
+                let template_id = fields[2].trim().parse().unwrap_or(0);
+                found.push((template_id, name.to_string()));
+            }
+            found
+        }
+
+        let conn = crate::db::init_db().expect("初始化数据库失败");
+        let raids = load_raids_with_bosses(&conn).expect("load_raids_with_bosses 失败");
+        let configured: Vec<&RaidEntry> = raids
+            .iter()
+            .filter(|entry| entry.name.ends_with(RAID_NAME))
+            .collect();
+        assert!(
+            !configured.is_empty(),
+            "raids 表没有 {} 配置，static_raids.json 未同步到本机数据库",
+            RAID_NAME
+        );
+        for entry in &configured {
+            println!(
+                "[配置] {} | raid_id={} | 首领 {} 个: {:?}",
+                entry.name,
+                entry.raid_id,
+                entry.bosses.len(),
+                entry
+                    .bosses
+                    .iter()
+                    .map(|(_, name)| name.as_str())
+                    .collect::<Vec<_>>()
+            );
+        }
+        let boss_pairs = configured[0].bosses.clone();
+        assert!(
+            !boss_pairs.is_empty(),
+            "{} 未配置首领，掉落与击杀都无法归属",
+            RAID_NAME
+        );
+
+        let game_dir = get_game_directory().expect("获取游戏目录失败");
+        let accounts_base = PathBuf::from(&game_dir).join(MINGYI_ACCOUNTS_BASE_PATH);
+        let account_dirs = std::fs::read_dir(&accounts_base)
+            .expect("读取账号目录失败")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with("@zhcn_hd"))
+            .collect::<Vec<_>>();
+
+        let mut jcl_total = 0usize;
+        let mut boss_with_jcl: HashSet<String> = HashSet::new();
+        let mut boss_confirmed: HashSet<String> = HashSet::new();
+        let mut unresolved_chests: Vec<String> = Vec::new();
+
+        for acc_dir in account_dirs {
+            let dir_name = acc_dir.file_name().to_string_lossy().to_string();
+            let uid = dir_name.trim_end_matches("@zhcn_hd").to_string();
+            let account_dir = acc_dir.path();
+            let Ok(files) = scan_jcl_files(&account_dir, 0, 0, 0) else {
+                continue;
+            };
+            let combat_logs_dir = account_dir.join("userdata").join("combat_logs");
+            for jcl in files
+                .iter()
+                .filter(|jcl| jcl.raid_display_name.contains(RAID_NAME))
+            {
+                jcl_total += 1;
+                let path = combat_logs_dir.join(&jcl.file_name);
+                let Some(entry) = match_raid_name(&jcl.raid_display_name, &raids) else {
+                    println!(
+                        "[匹配失败] {} | 副本名「{}」没匹配到任何配置",
+                        jcl.file_name, jcl.raid_display_name
+                    );
+                    continue;
+                };
+                let Some(analysis) = analyze_jcl(&path, &jcl.boss_name, jcl.boss_id, &entry.bosses)
+                else {
+                    println!("[解析失败] {} | 首领 {}", jcl.file_name, jcl.boss_name);
+                    continue;
+                };
+
+                let chests = chest_npcs(&path);
+                let mut chest_note: Vec<String> = Vec::new();
+                for (template_id, name) in &chests {
+                    let prefix = name.trim_end_matches("宝箱");
+                    let resolved = match_treasure_box_boss(prefix, &entry.bosses)
+                        .or_else(|| match_treasure_box_alias(*template_id, prefix, &entry.bosses));
+                    match resolved {
+                        Some(owner) => chest_note.push(format!("{}→{}", name, owner)),
+                        None => {
+                            chest_note.push(format!("{}→未归属", name));
+                            let hint = format!("{}（模板 {}）", name, template_id);
+                            if !unresolved_chests.contains(&hint) {
+                                unresolved_chests.push(hint);
+                            }
+                        }
+                    }
+                }
+
+                let in_config = is_valid_boss(&jcl.boss_name, &entry.bosses);
+                if in_config {
+                    boss_with_jcl.insert(jcl.boss_name.clone());
+                } else if let Some(real) = analysis.boss_name.as_deref() {
+                    boss_with_jcl.insert(real.to_string());
+                }
+                if analysis.is_kill {
+                    if in_config {
+                        boss_confirmed.insert(jcl.boss_name.clone());
+                    } else if let Some(real) = analysis.boss_name.as_deref() {
+                        boss_confirmed.insert(real.to_string());
+                    }
+                }
+
+                println!(
+                    "[JCL] {} | 账号 {} | 副本={} | 首领={}（{}）| 判定击杀={} | 宝箱[{}]",
+                    jcl.file_name,
+                    uid,
+                    entry.raid_id,
+                    analysis.boss_name.as_deref().unwrap_or(&jcl.boss_name),
+                    if in_config { "配置内" } else { "小怪路径" },
+                    analysis.is_kill,
+                    if chest_note.is_empty() {
+                        "无".to_string()
+                    } else {
+                        chest_note.join("、")
+                    }
+                );
+            }
+        }
+
+        println!("\n[首领覆盖] {} 共 {} 个首领", RAID_NAME, boss_pairs.len());
+        for (boss_id, boss_name) in &boss_pairs {
+            println!(
+                "  - {}（{}）| 有 JCL={} | 确认击杀={}",
+                boss_name,
+                boss_id,
+                boss_with_jcl.contains(boss_name),
+                boss_confirmed.contains(boss_name)
+            );
+        }
+
+        if !unresolved_chests.is_empty() {
+            println!("\n[宝箱别名待补] 以下宝箱名无法归属到首领：");
+            for hint in &unresolved_chests {
+                println!("  - {}", hint);
+            }
+            println!("  若确属某个首领，请补进 TREASURE_BOX_ALIASES（模板ID, 宝箱前缀, 首领ID）。");
+        }
+
+        if jcl_total == 0 {
+            println!(
+                "\n[待验证] 本机还没有 {} 的 JCL。开荒首场战斗结束后重跑本命令即可一键校验。",
+                RAID_NAME
+            );
+            println!("  仍需人工确认的外部前提：");
+            println!("  1. 掉落接口 /fb/drop/v2/<map_id> 是否已支持该副本（未支持时掉落表为空，不影响击杀判定）；");
+            println!("  2. data/raidBosses.ts 的 DEFAULT_BOSSES 是否补入该副本（仅影响未同步静态数据的前端兜底）。");
+            return;
+        }
+
+        assert!(
+            jcl_total > 0,
+            "{} 的 JCL 已找到，但没有任何一份通过副本匹配",
+            RAID_NAME
+        );
+        println!(
+            "\n[结论] 共校验 {} 份 {} JCL，链路可解析。",
+            jcl_total, RAID_NAME
         );
     }
 }

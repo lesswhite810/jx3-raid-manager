@@ -10,7 +10,7 @@
 
 /** 分组标题 */
 export const SECTION_HEADING_CLASS =
-    'flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-muted mb-2';
+    'flex items-center gap-2 text-ds-xs font-bold uppercase tracking-wider text-muted mb-2';
 
 /** 分组标题前的竖条 */
 export const SECTION_HEADING_BAR_CLASS = 'w-0.5 h-3 rounded-full bg-primary/50';
@@ -50,7 +50,7 @@ export const SWITCH_TRACK_CLASS =
 export const SWITCH_TRACK_ON_CLASS = 'bg-ds-success';
 
 /** 开关轨道未选中底色 */
-export const SWITCH_TRACK_OFF_CLASS = 'bg-slate-300 dark:bg-slate-600';
+export const SWITCH_TRACK_OFF_CLASS = 'bg-ds-neutral';
 
 /** 开关滑块 */
 export const SWITCH_KNOB_CLASS =

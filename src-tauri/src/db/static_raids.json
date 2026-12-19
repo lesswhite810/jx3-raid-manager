@@ -1083,6 +1083,7 @@
       }
     ],
     "version": "横刀断浪",
+    "season": "雾海寻龙",
     "bosses": [
       {
         "id": "lenglongfeng_1",
@@ -1114,7 +1115,7 @@
   {
     "name": "一之窟",
     "level": 130,
-    "version": "丝路风雨",
+    "version": "丝路风语",
     "season": "丝路风语",
     "configurations": [
       {
@@ -1137,7 +1138,7 @@
   {
     "name": "太极宫",
     "level": 130,
-    "version": "丝路风雨",
+    "version": "丝路风语",
     "season": "太极秘录",
     "configurations": [
       {
@@ -1160,7 +1161,7 @@
   {
     "name": "空城殿·上",
     "level": 130,
-    "version": "丝路风雨",
+    "version": "丝路风语",
     "season": "太极秘录",
     "configurations": [
       {
@@ -1173,7 +1174,7 @@
   {
     "name": "空城殿·下",
     "level": 130,
-    "version": "丝路风雨",
+    "version": "丝路风语",
     "season": "太极秘录",
     "configurations": [
       {
@@ -1186,7 +1187,7 @@
   {
     "name": "会战弓月城",
     "level": 130,
-    "version": "丝路风雨",
+    "version": "丝路风语",
     "season": "山海源流",
     "configurations": [
       {
@@ -1236,7 +1237,7 @@
   {
     "name": "缚罪之渊",
     "level": 130,
-    "version": "丝路风雨",
+    "version": "丝路风语",
     "season": "山海源流",
     "configurations": [
       {
@@ -1261,7 +1262,7 @@
   {
     "name": "阆风悬城",
     "level": 130,
-    "version": "丝路风雨",
+    "version": "丝路风语",
     "season": "暗影千机",
     "configurations": [
       {
@@ -1311,7 +1312,7 @@
   {
     "name": "阆风悬城·元心殿",
     "level": 130,
-    "version": "丝路风雨",
+    "version": "丝路风语",
     "season": "暗影千机",
     "configurations": [
       {
@@ -1380,6 +1381,31 @@
         "id": "luoyangzhizhan_5",
         "name": "史朝义",
         "order": 5
+      }
+    ]
+  },
+  {
+    "name": "浮屠寂庐",
+    "level": 50,
+    "version": "苍生铸世",
+    "season": "苍生铸世",
+    "configurations": [
+      {
+        "playerCount": 25,
+        "difficulty": "挑战",
+        "isActive": true
+      }
+    ],
+    "bosses": [
+      {
+        "id": "futujilu_1",
+        "name": "东方未暝",
+        "order": 1
+      },
+      {
+        "id": "futujilu_2",
+        "name": "安婉儿",
+        "order": 2
       }
     ]
   }

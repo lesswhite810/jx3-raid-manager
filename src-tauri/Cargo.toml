@@ -31,12 +31,13 @@ tauri-plugin-mcp-bridge = "0.13.2"
 tauri-plugin-updater = "2"
 winreg = "0.52"
 regex = "1"
-reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+reqwest = { version = "0.12", features = ["json", "rustls-tls", "blocking"], default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 thiserror = "1"
 futures = "0.3"
 sysinfo = "0.31"
 encoding_rs = "0.8"
+scraper = "0.20"
 
 [dev-dependencies]
 tempfile = "3"
@@ -48,6 +49,11 @@ windows = { version = "0.59", features = ["Foundation", "Foundation_Collections"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+# tauri-plugin-mcp-bridge 仅在 debug 构建中通过 #[cfg(debug_assertions)] 启用，
+# release 检查会因此报 unused_dependencies；这是有意为之，显式关闭该检查。
+[lints.cargo]
+unused_dependencies = "allow"
 
 # 生产构建优化（仅影响 CI 构建 + JX3_TAURI_FULL_LOCAL_BUILD=1 的本地完整构建）
 # 本地快速构建（npm run tauri build）通过 tauriCliUtils.mjs 注入环境变量覆盖 LTO/strip/codegen-units，

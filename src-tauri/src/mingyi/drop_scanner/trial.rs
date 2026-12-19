@@ -305,11 +305,12 @@ impl Run {
     }
 
     fn can_resume(&self, event: &Event, boss: Option<&str>) -> bool {
-        // 跨游戏周绝不续接；本周内的跨时段续打（如周一打老一、周五继续老二）
-        // 允许接回链条，无论是否写过「当前进度已保存。」存档——存档只是加分
-        // 项，同层逐关递进本身就足以证明是同一条进度链。
+        // 本周内的跨时段续打（如周一打老一、周五继续老二）只要同层逐关递进就能
+        // 接回链条，不要求写过存档；跨游戏周则必须有「当前进度已保存。」的显式
+        // 存档作为依据。游戏实际会让已保存的试炼进度跨周保留，随后从下一关继续，
+        // 直到通关或本轮被失败重试/周任务结算打断，不能把周界当成硬边界。
         if event.timestamp_ms < self.last_ms
-            || !self.runs_in_same_game_week(event.timestamp_ms)
+            || (!self.runs_in_same_game_week(event.timestamp_ms) && self.saved_at.is_none())
             || self
                 .retry_boss
                 .as_deref()
@@ -330,7 +331,7 @@ impl Run {
     }
 
     /// 存档时间与事件是否属于同一游戏周。无存档时退回用上次事件时间判断，
-    /// 使未写过存档的跨时段续打同样受"仅本周"约束。
+    /// 使未写过存档的跨时段续打仍受“仅本周”约束；有存档时跨周另行放行。
     fn runs_in_same_game_week(&self, event_ms: i64) -> bool {
         let anchor = self.saved_at.unwrap_or(self.last_ms);
         anchor > 0 && game_week_start_ms(anchor) == game_week_start_ms(event_ms)
@@ -343,8 +344,27 @@ impl Run {
 /// 遍历或文件名正则解析，`start_ms/end_ms` 只按终局系统事件的实际时间过滤。
 /// 每个文件还必须有 type=1 FIGHT_TIME 中精确匹配的 `U<uid>/<instance>`，防止
 /// 同目录残留的其他角色日志被采纳。
+#[cfg(test)]
 pub fn scan_trial_records(
     jcl_files: &[super::JclFileInfo],
+    account_dir: &Path,
+    expected_uid: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<TrialScanResult, String> {
+    scan_trial_records_with_history(jcl_files, &[], account_dir, expected_uid, start_ms, end_ms)
+}
+
+/// 与 `scan_trial_records` 相同，但在本轮上下文出现缺前置关卡的待确认终局时，
+/// 按需回读 `history_jcl_files`（早于本轮上下文的试炼 JCL，升序）补齐。
+///
+/// 回读从最近的历史开始分批进行，补出完整链条后就停止；没有待补终局时完全不读，
+/// 且最多回看最近 64 份历史试炼日志，因而实时轮询不会每 30 秒解码整个赛季的旧日志。
+/// 补强只针对自带层号的终局：历史关卡必须与终局是同层才能接回，无法证明同层的
+/// 通用终局不会借用历史关卡。
+pub fn scan_trial_records_with_history(
+    jcl_files: &[super::JclFileInfo],
+    history_jcl_files: &[super::JclFileInfo],
     account_dir: &Path,
     expected_uid: &str,
     start_ms: i64,
@@ -353,7 +373,6 @@ pub fn scan_trial_records(
     if expected_uid.is_empty() || !expected_uid.bytes().all(|b| b.is_ascii_digit()) {
         return Ok(TrialScanResult::default());
     }
-    let mut parsed = Vec::new();
     let combat_logs = account_dir.join("userdata").join("combat_logs");
     // 输入按 JCL 时间升序。缓存只收纳本轮最后的近期工作集；更早的上下文日志仍会
     // 参与分组，但不会在容量不足时把近期文件逐个换出，导致每 30 秒全量重读。
@@ -364,33 +383,93 @@ pub fn scan_trial_records(
         .take(FILE_CACHE_MAX_ENTRIES)
         .map(|jcl| jcl.file_name.as_str())
         .collect();
+    let mut parsed = Vec::new();
     for jcl in jcl_files
         .iter()
         .filter(|jcl| jcl.raid_display_name == "试炼之地")
     {
-        let path = combat_logs.join(&jcl.file_name);
-        let cache_admitted = cache_admissions.contains(jcl.file_name.as_str());
-        let metadata =
-            fs::metadata(&path).map_err(|e| format!("读取试炼日志 {} 失败: {e}", jcl.file_name))?;
-        let fingerprint = FileFingerprint {
-            modified: metadata
-                .modified()
-                .map_err(|e| format!("读取试炼日志修改时间失败: {e}"))?,
-            size: metadata.len(),
-        };
-        let meta = Meta {
-            map_id: jcl.raid_id,
-            battle_activity_ms: 0,
-            has_terminal: false,
-            boss_name: (!jcl.boss_name.trim().is_empty()).then(|| jcl.boss_name.clone()),
-        };
-        if let Some(file) = cached_parse(&path, meta, fingerprint, expected_uid, cache_admitted)
-            .map_err(|e| format!("解析试炼日志 {} 失败: {e}", jcl.file_name))?
-        {
+        if let Some(file) = parse_trial_file(
+            jcl,
+            &combat_logs,
+            expected_uid,
+            cache_admissions.contains(jcl.file_name.as_str()),
+        )? {
             parsed.push(file);
         }
     }
-    let mut result = group(expected_uid, parsed, start_ms, end_ms);
+    let mut result = group(expected_uid, parsed.clone(), start_ms, end_ms);
+    if !needs_history_backfill(&result.candidates) || history_jcl_files.is_empty() {
+        prune_stale_in_progress(&mut result);
+        return Ok(result);
+    }
+
+    // 从最近的历史往回按批读取。只解析文件名属于试炼之地的日志，且缓存准入沿用
+    // 按修改时间的新旧优先级，旧文件不会把近期工作集挤出缓存。
+    const HISTORY_BATCH_FILES: usize = 8;
+    const HISTORY_BACKFILL_MAX_FILES: usize = 64;
+    let mut combined = parsed;
+    let mut cursor = history_jcl_files.len();
+    let mut remaining = HISTORY_BACKFILL_MAX_FILES;
+    while cursor > 0 && remaining > 0 && needs_history_backfill(&result.candidates) {
+        let batch_size = HISTORY_BATCH_FILES.min(remaining);
+        let batch_start = cursor.saturating_sub(batch_size);
+        remaining -= cursor - batch_start;
+        let mut batch = Vec::new();
+        for jcl in history_jcl_files[batch_start..cursor]
+            .iter()
+            .filter(|jcl| jcl.raid_display_name == "试炼之地")
+        {
+            if let Some(file) = parse_trial_file(jcl, &combat_logs, expected_uid, true)? {
+                batch.push(file);
+            }
+        }
+        cursor = batch_start;
+        if batch.is_empty() {
+            continue;
+        }
+        batch.append(&mut combined);
+        combined = batch;
+        result = group(expected_uid, combined.clone(), start_ms, end_ms);
+    }
+    prune_stale_in_progress(&mut result);
+    Ok(result)
+}
+
+fn parse_trial_file(
+    jcl: &super::JclFileInfo,
+    combat_logs: &Path,
+    expected_uid: &str,
+    cache_admitted: bool,
+) -> Result<Option<TrialFile>, String> {
+    let path = combat_logs.join(&jcl.file_name);
+    let metadata =
+        fs::metadata(&path).map_err(|e| format!("读取试炼日志 {} 失败: {e}", jcl.file_name))?;
+    let fingerprint = FileFingerprint {
+        modified: metadata
+            .modified()
+            .map_err(|e| format!("读取试炼日志修改时间失败: {e}"))?,
+        size: metadata.len(),
+    };
+    let meta = Meta {
+        map_id: jcl.raid_id,
+        battle_activity_ms: 0,
+        has_terminal: false,
+        boss_name: (!jcl.boss_name.trim().is_empty()).then(|| jcl.boss_name.clone()),
+    };
+    cached_parse(&path, meta, fingerprint, expected_uid, cache_admitted)
+        .map_err(|e| format!("解析试炼日志 {} 失败: {e}", jcl.file_name))
+}
+
+/// 只要本轮还有自带层号、未补全的待确认终局（例如只看到终局、从第二关才开始
+/// 看到记录，或跨周续打后本层信息缺失），才可能由更早的历史日志补出；已确认的
+/// 终局和没有层号、无法证明同层的通用终局都不触发回读。
+fn needs_history_backfill(candidates: &[TrialScanCandidate]) -> bool {
+    candidates.iter().any(|candidate| {
+        candidate.status == TrialCandidateStatus::Pending && candidate.layer.is_some()
+    })
+}
+
+fn prune_stale_in_progress(result: &mut TrialScanResult) {
     // 进行中提示只对"当前确实还在打"的进度有意义：最后一次试炼事件距今超过
     // 一个战斗间隔（45 分钟）就视为已中断（周一打完老一后弃坑的情况），不再
     // 显示徽标。历史补扫（JCL 是几天前的）天然落在阈值之外。
@@ -400,7 +479,6 @@ pub fn scan_trial_records(
             result.in_progress = None;
         }
     }
-    Ok(result)
 }
 
 fn cached_parse(
@@ -692,6 +770,8 @@ fn group(uid: &str, files: Vec<TrialFile>, start_ms: i64, end_ms: i64) -> TrialS
                     run.last_stage = stage;
                     run.bosses[stage - 1] = file.meta.boss_name.clone();
                     run.last_ms = event.timestamp_ms;
+                    // 以最后一关是否出现保存提示为准：后面有未存档的关卡时，
+                    // 游戏内可跨周恢复的进度仍停留在更早的存档点，不能整轮带过去。
                     run.saved_at = event.saved_progress.then_some(event.timestamp_ms);
                     run.retry_boss = None;
                 }
@@ -1112,7 +1192,85 @@ mod tests {
     }
 
     #[test]
-    fn long_break_requires_a_compatible_unconsumed_save_from_the_same_game_week() {
+    fn history_backfill_requires_history_and_finish_to_share_a_layer() {
+        let week_start = 1_793_574_000_000; // 2026-11-02 07:00 UTC+8
+        let next_reset = week_start + 7 * 24 * 3_600_000;
+        let history = |layer: i32| {
+            vec![
+                file(
+                    146,
+                    "雷神",
+                    vec![Event {
+                        saved_progress: true,
+                        ..event(next_reset - 7_200_000, Kind::Stage { layer, stage: 1 })
+                    }],
+                ),
+                file(
+                    146,
+                    "濯尘",
+                    vec![Event {
+                        saved_progress: true,
+                        ..event(next_reset - 3_600_000, Kind::Stage { layer, stage: 2 })
+                    }],
+                ),
+            ]
+        };
+        let finish_ms = next_reset + 3_600_000;
+
+        let same_layer = group(
+            "123456",
+            [
+                history(6),
+                vec![file(
+                    143,
+                    "藤原樱奈",
+                    vec![event(finish_ms, Kind::Finish { layer: Some(6) })],
+                )],
+            ]
+            .concat(),
+            0,
+            0,
+        );
+        assert_eq!(same_layer[0].status, TrialCandidateStatus::Confirmed);
+        assert_eq!(same_layer[0].layer, Some(6));
+        assert_eq!(same_layer[0].bosses, ["雷神", "濯尘", "藤原樱奈"]);
+
+        let different_layer = group(
+            "123456",
+            [
+                history(5),
+                vec![file(
+                    143,
+                    "藤原樱奈",
+                    vec![event(finish_ms, Kind::Finish { layer: Some(6) })],
+                )],
+            ]
+            .concat(),
+            0,
+            0,
+        );
+        assert_eq!(different_layer[0].status, TrialCandidateStatus::Pending);
+        assert_eq!(different_layer[0].layer, Some(6));
+        assert_eq!(different_layer[0].bosses, ["", "", "藤原樱奈"]);
+
+        let layerless_finish = group(
+            "123456",
+            vec![file(
+                143,
+                "藤原樱奈",
+                vec![event(finish_ms, Kind::Finish { layer: None })],
+            )],
+            0,
+            0,
+        );
+        assert_eq!(layerless_finish[0].status, TrialCandidateStatus::Pending);
+        assert_eq!(layerless_finish[0].layer, None);
+        assert_eq!(layerless_finish[0].bosses, ["", "", "藤原樱奈"]);
+        assert!(!needs_history_backfill(&layerless_finish));
+    }
+
+    #[test]
+    fn long_break_without_an_eligible_saved_chain_stays_pending() {
         let t = 1_793_638_576_000;
         let later = t + 22 * 3_600_000;
         let week_start = 1_793_574_000_000; // 2026-11-02 07:00 UTC+8
@@ -1122,7 +1280,6 @@ mod tests {
         assert_eq!(game_week_start_ms(next_reset), next_reset);
         for (reason, interruption, time, layer) in [
             ("不同层数", None, later, 7),
-            ("跨周", None, next_reset, 6),
             (
                 "重试了另一位首领",
                 Some(file(146, "方鹤影", vec![event(t + 1000, Kind::Failed)])),
@@ -1172,6 +1329,76 @@ mod tests {
             );
             assert_eq!(candidates[0].bosses, ["", "濯尘", "叶冬辰"], "{reason}");
         }
+    }
+
+    #[test]
+    fn cross_week_resume_requires_an_explicit_saved_progress() {
+        let week_start = 1_793_574_000_000; // 2026-11-02 07:00 UTC+8
+        let next_reset = week_start + 7 * 24 * 3_600_000;
+        let first_ms = next_reset - 600_000;
+        let second_ms = next_reset + 3_600_000;
+        let finish_ms = second_ms + 300_000;
+
+        for saved in [true, false] {
+            let mut first = event(first_ms, Kind::Stage { layer: 6, stage: 1 });
+            first.saved_progress = saved;
+            let records = group(
+                "123456",
+                vec![
+                    file(146, "寅", vec![first]),
+                    file(
+                        143,
+                        "濯尘",
+                        vec![event(second_ms, Kind::Stage { layer: 6, stage: 2 })],
+                    ),
+                    file(
+                        143,
+                        "藤原樱奈",
+                        vec![event(finish_ms, Kind::Finish { layer: Some(6) })],
+                    ),
+                ],
+                0,
+                0,
+            );
+            assert_eq!(records.len(), 1);
+            if saved {
+                assert_eq!(records[0].status, TrialCandidateStatus::Confirmed);
+                assert_eq!(records[0].bosses, ["寅", "濯尘", "藤原樱奈"]);
+            } else {
+                assert_eq!(records[0].status, TrialCandidateStatus::Pending);
+                assert_eq!(records[0].bosses, ["", "濯尘", "藤原樱奈"]);
+            }
+        }
+    }
+
+    #[test]
+    fn later_unsaved_stage_replaces_the_runs_saved_checkpoint() {
+        let week_start = 1_793_574_000_000; // 2026-11-02 07:00 UTC+8
+        let next_reset = week_start + 7 * 24 * 3_600_000;
+        let first_ms = next_reset - 7_200_000;
+        let second_ms = next_reset - 3_600_000;
+        let finish_ms = next_reset + 3_600_000;
+        let records = group(
+            "123456",
+            vec![
+                file(146, "寅", vec![saved_stage(first_ms, 1)]),
+                file(
+                    146,
+                    "濯尘",
+                    vec![event(second_ms, Kind::Stage { layer: 6, stage: 2 })],
+                ),
+                file(
+                    143,
+                    "藤原樱奈",
+                    vec![event(finish_ms, Kind::Finish { layer: Some(6) })],
+                ),
+            ],
+            0,
+            0,
+        );
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].status, TrialCandidateStatus::Pending);
+        assert_eq!(records[0].bosses, ["", "", "藤原樱奈"]);
     }
 
     #[test]
@@ -1411,9 +1638,9 @@ mod tests {
         );
     }
 
-    /// 实例号变化不能把上一轮的进度续到跨周的新一轮里，周界仍是硬边界。
+    /// 游戏会跨周保留已保存的进度；实例号变化和跨周本身都不能打断这条进度链。
     #[test]
-    fn cross_instance_never_resumes_across_game_week() {
+    fn cross_instance_resumes_across_game_week_with_saved_progress() {
         let week_start = 1_793_574_000_000; // 2026-11-02 07:00 UTC+8
         let next_reset = week_start + 7 * 24 * 3_600_000;
         let records = group(
@@ -1441,8 +1668,53 @@ mod tests {
             0,
         );
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].status, TrialCandidateStatus::Pending);
-        assert_eq!(records[0].bosses, ["", "濯尘", "藤原樱奈"]);
+        assert_eq!(records[0].status, TrialCandidateStatus::Confirmed);
+        assert_eq!(records[0].bosses, ["寅", "濯尘", "藤原樱奈"]);
+    }
+
+    #[test]
+    fn history_backfill_is_only_needed_for_pending_candidates() {
+        let candidate = |bosses: [&str; 3], layer: Option<i32>| TrialScanCandidate {
+            dedupe_key: String::new(),
+            map_id: 144,
+            completed_at_ms: 1,
+            layer,
+            bosses: bosses.map(String::from),
+            status: if layer.is_some() && bosses.iter().all(|boss| !boss.is_empty()) {
+                TrialCandidateStatus::Confirmed
+            } else {
+                TrialCandidateStatus::Pending
+            },
+        };
+        assert!(needs_history_backfill(&[candidate(
+            ["", "", "藤原樱奈"],
+            Some(3)
+        )]));
+        assert!(needs_history_backfill(&[candidate(
+            ["", "濯尘", "藤原樱奈"],
+            Some(3)
+        )]));
+        assert!(needs_history_backfill(&[candidate(
+            ["雷神", "", "藤原樱奈"],
+            Some(3)
+        )]));
+        assert!(!needs_history_backfill(&[candidate(
+            ["", "", "藤原樱奈"],
+            None
+        )]));
+        assert!(!needs_history_backfill(&[
+            candidate(["雷神", "濯尘", "藤原樱奈"], Some(3)),
+            candidate(["", "", "藤原樱奈"], None),
+        ]));
+        assert!(needs_history_backfill(&[
+            candidate(["雷神", "濯尘", "藤原樱奈"], Some(3)),
+            candidate(["", "", "藤原樱奈"], Some(3)),
+        ]));
+        assert!(!needs_history_backfill(&[candidate(
+            ["雷神", "濯尘", "藤原樱奈"],
+            Some(3)
+        )]));
+        assert!(!needs_history_backfill(&[]));
     }
 
     #[test]

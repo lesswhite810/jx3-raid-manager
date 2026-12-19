@@ -343,7 +343,7 @@ export const CharSyncModal: React.FC<CharSyncModalProps> = ({
             <History className="w-3.5 h-3.5" />
             备份历史
             {backups.length > 0 && (
-              <span className="ml-1 px-1.5 py-0.5 text-[10px] rounded-full bg-base text-muted">{backups.length}</span>
+              <span className="ml-1 px-1.5 py-0.5 text-ds-xs rounded-tag bg-base text-muted">{backups.length}</span>
             )}
           </button>
         </div>
@@ -646,7 +646,7 @@ const BatchResultRow: React.FC<BatchResultRowProps> = ({ target, result, error, 
               <ul className="space-y-0.5">{result.skippedFiles.map((f) => <li key={f}>· {f}</li>)}</ul>
             </div>
           )}
-          {result.backupDir && <div className="break-all text-[11px]">备份: {result.backupDir}</div>}
+          {result.backupDir && <div className="break-all text-ds-xs">备份: {result.backupDir}</div>}
           {result.error && <div className="text-red-600">错误: {result.error}</div>}
         </div>
       )}
@@ -736,7 +736,7 @@ const HistoryTabContent: React.FC<HistoryTabContentProps> = ({
               <span className="font-medium text-main truncate">{b.targetRole}</span>
               <span className="text-xs text-muted">· {formatTimestamp(b.timestamp)} · {b.fileCount} 文件</span>
               {rollbackAt && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium text-ds-fg-inverse bg-ds-success">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-tag text-ds-xs font-medium text-ds-fg-inverse bg-ds-success">
                   <CheckCircle className="w-3 h-3" />
                   已回滚到此版本 · {new Date(rollbackAt).toLocaleString('zh-CN', { hour12: false })}
                 </span>

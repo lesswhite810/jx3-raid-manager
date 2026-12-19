@@ -182,12 +182,12 @@ export const EquipDisplay: React.FC<{ item: JX3Equip, simple?: boolean }> = ({ i
                 {/* Top: Icon */}
                 <div className="flex-shrink-0 mb-1">
                     {iconUrl ? (
-                        <div className="w-11 h-11 rounded border border-gray-600 bg-[#1a1a2e] overflow-hidden shadow-sm">
+                        <div className="w-11 h-11 rounded border border-ds-border-strong bg-[#1a1a2e] overflow-hidden shadow-sm">
                             <img src={iconUrl} alt={item.Name} className="w-full h-full object-cover" />
                         </div>
                     ) : (
-                        <div className="w-11 h-11 rounded border border-gray-600 bg-[#1a1a2e] flex items-center justify-center">
-                            <span className="text-[10px] text-gray-500">?</span>
+                        <div className="w-11 h-11 rounded border border-ds-border-strong bg-[#1a1a2e] flex items-center justify-center">
+                            <span className="text-ds-xs text-ds-fg-mute">?</span>
                         </div>
                     )}
                 </div>
@@ -202,12 +202,12 @@ export const EquipDisplay: React.FC<{ item: JX3Equip, simple?: boolean }> = ({ i
                     {/* Row 2: Bind Type + Level (Flex Between) */}
                     <div className="w-full flex justify-between items-center mt-0.5">
                         {/* Left: Bind Type */}
-                        <div className="text-[9px] text-gray-500 opacity-90 leading-none transform scale-95 origin-left whitespace-nowrap">
+                        <div className="text-ds-xs text-ds-fg-mute opacity-90 leading-none transform scale-95 origin-left whitespace-nowrap">
                             {bindLabel || ''}
                         </div>
 
                         {/* Right: Level */}
-                        <div className="text-[10px] font-medium text-main opacity-90 leading-none whitespace-nowrap">
+                        <div className="text-ds-xs font-medium text-main opacity-90 leading-none whitespace-nowrap">
                             {item.Level}品
                         </div>
                     </div>
@@ -217,12 +217,12 @@ export const EquipDisplay: React.FC<{ item: JX3Equip, simple?: boolean }> = ({ i
                     <div className="flex flex-wrap gap-x-1.5 gap-y-0.5 w-full px-0.5">
                         {attributes.length > 0 ? (
                             attributes.map((attr, idx) => (
-                                <span key={idx} className="text-[10px] leading-tight whitespace-nowrap" style={attr.color ? { color: attr.color } : {}}>
+                                <span key={idx} className="text-ds-xs leading-tight whitespace-nowrap" style={attr.color ? { color: attr.color } : {}}>
                                     {attr.label}
                                 </span>
                             ))
                         ) : (
-                            <span className="text-[10px] text-muted">无属性</span>
+                            <span className="text-ds-xs text-muted">无属性</span>
                         )}
                     </div>
                 </div>
@@ -235,7 +235,7 @@ export const EquipDisplay: React.FC<{ item: JX3Equip, simple?: boolean }> = ({ i
         <div className="flex items-start gap-2 w-full">
             {/* Icon */}
             {iconUrl && (
-                <div className="w-10 h-10 rounded border border-gray-600 bg-[#1a1a2e] flex-shrink-0 overflow-hidden">
+                <div className="w-10 h-10 rounded border border-ds-border-strong bg-[#1a1a2e] flex-shrink-0 overflow-hidden">
                     <img src={iconUrl} alt={item.Name} className="w-full h-full object-cover" loading="lazy" />
                 </div>
             )}
@@ -247,7 +247,7 @@ export const EquipDisplay: React.FC<{ item: JX3Equip, simple?: boolean }> = ({ i
                     </span>
                     <div className="flex items-center gap-2 flex-shrink-0 ml-2">
                         {bindLabel && (
-                            <span className="text-xs text-gray-500">{bindLabel}</span>
+                            <span className="text-ds-xs text-ds-fg-mute">{bindLabel}</span>
                         )}
                         <span className="text-sm font-medium text-main">
                             {item.Level}品
@@ -795,12 +795,12 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
 
     return createPortal(
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-ds-scrim backdrop-blur-sm overflow-hidden">
-            <div className="bg-surface w-full max-w-3xl rounded-xl shadow-ds-modal border border-base overflow-hidden animate-in fade-in zoom-in duration-200 max-h-[95vh] flex flex-col">
+            <div className="bg-surface w-full max-w-3xl rounded-card shadow-ds-modal border border-base overflow-hidden animate-in fade-in zoom-in duration-200 max-h-[95vh] flex flex-col">
                 {/* Header */}
                 <div className="flex items-center justify-between px-6 py-4 border-b border-base bg-base/50">
                     <div className="flex items-center gap-6">
                         <div className="flex items-center gap-2">
-                            <div className="p-2 bg-slate-100 dark:bg-slate-800/50 rounded-xl border border-slate-200/50 dark:border-slate-700/50">
+                            <div className="p-2 bg-ds-surface-2 rounded-card border border-ds-border">
                                 <Trophy className="w-5 h-5 text-ds-warning-strong/80" />
                             </div>
                             <div>
@@ -856,7 +856,7 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
 
                     {/* Date Picker */}
                     <div className="relative z-50">
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-muted mb-1.5">记录日期</label>
+                        <label className="block text-ds-xs font-bold uppercase tracking-wider text-muted mb-1.5">记录日期</label>
                         <div className="relative w-full">
                             <DateTimePicker
                                 value={recordDate}
@@ -866,10 +866,10 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                     </div>
 
                     {/* Challenge Info Bar */}
-                    <div className="bg-base/30 rounded-xl p-4 border border-base/50 flex flex-wrap gap-6 items-end">
+                    <div className="bg-base/30 rounded-card p-4 border border-base/50 flex flex-wrap gap-6 items-end">
                         {/* Layer Input */}
                         <div className="w-24">
-                            <label className="block text-[10px] font-bold uppercase tracking-wider text-muted mb-1.5">挑战层数</label>
+                            <label className="block text-ds-xs font-bold uppercase tracking-wider text-muted mb-1.5">挑战层数</label>
                             <div className="relative group">
                                 <Layers className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted group-focus-within:text-primary transition-colors" />
                                 <input
@@ -883,7 +883,7 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
 
                         {/* Boss Selectors */}
                         <div className="flex-1 min-w-[300px]">
-                            <label className="block text-[10px] font-bold uppercase tracking-wider text-muted mb-1.5">关卡 BOSS</label>
+                            <label className="block text-ds-xs font-bold uppercase tracking-wider text-muted mb-1.5">关卡 BOSS</label>
                             <div className="grid grid-cols-3 gap-2">
                                 <select
                                     value={boss1}
@@ -1006,14 +1006,14 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                                                             : undefined
                                             }
                                             className={`
-                                                relative w-full aspect-[3/4] rounded-xl border-2 p-0 flex flex-col items-center justify-start overflow-hidden
+                                                relative w-full aspect-[3/4] rounded-card border-2 p-0 flex flex-col items-center justify-start overflow-hidden
                                                 transition-colors duration-200
                                                 ${isSuggestedEquipmentPosition
                                                     ? 'bg-ds-success-soft/80 dark:bg-ds-success-soft/20 border-ds-success dark:border-ds-success border-solid'
                                                     : isSuggestedEquipmentPositionForRole
-                                                        ? 'bg-sky-50/80 dark:bg-sky-900/20 border-sky-400 dark:border-sky-600 border-solid'
+                                                        ? 'bg-ds-info-soft/80 border-ds-info border-solid'
                                                         : hasItem
-                                                            ? 'bg-surface border-slate-200 dark:border-slate-700'
+                                                            ? 'bg-surface border-ds-border'
                                                             : 'bg-surface border-dashed border-base/60 hover:border-ds-success dark:hover:border-ds-success hover:bg-base/30'
                                                 }
                                                 ${isFlipped
@@ -1028,12 +1028,12 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                                             </div>
 
                                             {isSuggestedEquipmentPosition && (
-                                                <div className="absolute left-1.5 top-1.5 z-30 rounded border border-ds-success-soft bg-ds-success-soft px-1.5 py-0.5 text-[10px] font-bold text-ds-success-strong dark:border-ds-success dark:bg-ds-success-soft/70 dark:text-ds-success-strong">
+                                                <div className="absolute left-1.5 top-1.5 z-30 rounded border border-ds-success/40 bg-ds-success-soft px-1.5 py-0.5 text-ds-xs font-bold text-ds-success-strong dark:border-ds-success dark:bg-ds-success-soft/70 dark:text-ds-success-strong">
                                                     高发
                                                 </div>
                                             )}
                                             {isSuggestedEquipmentPositionForRole && (
-                                                <div className={`absolute z-30 rounded border border-sky-200 bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-700 dark:border-sky-700 dark:bg-sky-900/70 dark:text-sky-300 ${isSuggestedEquipmentPosition ? 'left-1.5 top-6' : 'left-1.5 top-1.5'}`}>
+                                                <div className={`absolute z-30 rounded border border-ds-info bg-ds-info-soft px-1.5 py-0.5 text-ds-xs font-bold text-ds-info-strong ${isSuggestedEquipmentPosition ? 'left-1.5 top-6' : 'left-1.5 top-1.5'}`}>
                                                     角色
                                                 </div>
                                             )}
@@ -1051,14 +1051,14 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                                                 ) : (
                                                     <div className="w-full h-full flex flex-col items-center justify-center gap-2 opacity-40 group-hover/card:opacity-60 transition-opacity">
                                                         <Package className="w-8 h-8" />
-                                                        <span className="text-[10px] font-medium uppercase tracking-widest">Card {idx}</span>
+                                                        <span className="text-ds-xs font-medium uppercase tracking-widest">Card {idx}</span>
                                                     </div>
                                                 )}
                                             </div>
 
                                             {/* Hover Overlay */}
                                             <div className="absolute inset-0 bg-ds-success/10 opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-[1px] z-20">
-                                                <div className="bg-surface/90 text-ds-success-strong dark:text-ds-success-strong text-xs font-medium px-3 py-1.5 rounded-full border border-ds-success-soft dark:border-ds-success-soft">
+                                                <div className="bg-surface/90 text-ds-success-strong dark:text-ds-success-strong text-xs font-medium px-3 py-1.5 rounded-tag border border-ds-success-soft dark:border-ds-success-soft">
                                                     {hasItem ? '更换装备' : '选择装备'}
                                                 </div>
                                             </div>
@@ -1074,7 +1074,7 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                                                 setHasExplicitFlipIndexChange(true);
                                             }}
                                             className={`
-                                                flex items-center justify-center gap-1.5 w-full py-1.5 rounded-lg text-[10px] font-medium tracking-wide transition-colors border
+                                                flex items-center justify-center gap-1.5 w-full py-1.5 rounded-tag text-ds-xs font-medium tracking-wide transition-colors border
                                                 ${isFlipped
                                                     ? 'bg-ds-success-soft dark:bg-ds-success-soft/20 text-ds-success-strong dark:text-ds-success-strong border-ds-success-soft dark:border-ds-success-soft'
                                                     : 'bg-base/50 text-muted border-transparent hover:bg-base hover:text-main'
@@ -1094,7 +1094,7 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                     <div className="grid grid-cols-1 gap-6">
                         <div>
                             <label className="block text-xs font-medium text-muted mb-1.5 flex items-center gap-1.5">
-                                <Trophy className={`w-3.5 h-3.5 ${isTradable ? 'text-ds-success-strong/80' : 'text-slate-400'}`} />
+                                <Trophy className={`w-3.5 h-3.5 ${isTradable ? 'text-ds-success-strong/80' : 'text-ds-fg-mute'}`} />
                                 {hasProtectedDraws
                                     ? '通关备注（不影响已保存的翻牌明细）'
                                     : flipIndex === 0

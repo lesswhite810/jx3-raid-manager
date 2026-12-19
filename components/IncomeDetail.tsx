@@ -310,7 +310,7 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
             <ArrowLeft className="w-5 h-5 text-muted" />
           </button>
           <div>
-            <h2 className="text-2xl font-bold text-main">收益概览</h2>
+            <h2 className="text-ds-2xl font-bold font-display text-main">收益概览</h2>
             <p className="text-sm text-muted mt-1">
               {period === 'week' ? '本周' : period === 'season' ? '本赛季' : '全部'}共记录 {filteredRecords.length} 条收益与支出数据
             </p>
@@ -352,50 +352,50 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
 
       <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-5">
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-surface rounded-xl p-5 shadow-sm border border-base">
+        <div className="bg-surface rounded-card p-5 shadow-sm border border-base">
           <div className="flex items-center gap-3 mb-3">
             <div className="p-2 bg-base rounded-lg">
               <TrendingUp className="w-6 h-6 text-muted" />
             </div>
             <span className="text-muted font-medium">总收入</span>
           </div>
-          <p className="text-3xl font-bold text-main"><MoneyBar amount={stats.totalIncome} iconSize={26} /></p>
-          <p className="text-muted text-sm mt-2">代清收入: <MoneyBar amount={stats.clientIncome} iconSize={13} /></p>
+          <p className="text-ds-3xl font-bold text-main"><MoneyBar amount={stats.totalIncome} /></p>
+          <p className="text-muted text-sm mt-2">代清收入: <MoneyBar amount={stats.clientIncome} /></p>
           {stats.scrapsRecordCount > 0 && (
-            <p className="text-muted text-sm mt-1">散件预估收益: <MoneyBar amount={stats.scrapsEstimatedIncome} iconSize={13} /></p>
+            <p className="text-muted text-sm mt-1">散件预估收益: <MoneyBar amount={stats.scrapsEstimatedIncome} /></p>
           )}
         </div>
 
-        <div className="bg-surface rounded-xl p-5 shadow-sm border border-base">
+        <div className="bg-surface rounded-card p-5 shadow-sm border border-base">
           <div className="flex items-center gap-3 mb-3">
             <div className="p-2 bg-base rounded-lg">
               <TrendingDown className="w-6 h-6 text-muted" />
             </div>
             <span className="text-muted font-medium">总支出</span>
           </div>
-          <p className="text-3xl font-bold text-main"><MoneyBar amount={stats.totalExpense} iconSize={26} /></p>
-          <p className="text-muted text-sm mt-2">代清支出: <MoneyBar amount={stats.clientExpense} iconSize={13} /></p>
+          <p className="text-ds-3xl font-bold text-main"><MoneyBar amount={stats.totalExpense} /></p>
+          <p className="text-muted text-sm mt-2">代清支出: <MoneyBar amount={stats.clientExpense} /></p>
           {stats.scrapsRecordCount > 0 && (
             <p className="text-muted text-sm mt-1" title="白名单材料的实际购买花费合计；装备/小铁等其他购买不属于散件支出">
-              散件支出: <MoneyBar amount={stats.scrapsExpense} iconSize={13} />
+              散件支出: <MoneyBar amount={stats.scrapsExpense} />
             </p>
           )}
         </div>
 
-        <div className="bg-surface rounded-xl p-5 shadow-sm border border-base">
+        <div className="bg-surface rounded-card p-5 shadow-sm border border-base">
           <div className="flex items-center gap-3 mb-3">
             <div className="p-2 bg-base rounded-lg">
               <TrendingUp className="w-6 h-6 text-muted" />
             </div>
             <span className="text-muted font-medium">净收入</span>
           </div>
-          <p className={`text-3xl font-bold ${stats.netIncome >= 0 ? 'text-ds-success' : 'text-ds-warning'}`}>
-            <MoneyBar amount={stats.netIncome} iconSize={26} />
+          <p className={`text-ds-3xl font-bold ${stats.netIncome >= 0 ? 'text-ds-success' : 'text-ds-warning'}`}>
+            <MoneyBar amount={stats.netIncome} />
           </p>
-          <p className="text-muted text-sm mt-2">代清净入: <MoneyBar amount={stats.clientNetIncome} iconSize={13} /></p>
+          <p className="text-muted text-sm mt-2">代清净入: <MoneyBar amount={stats.clientNetIncome} /></p>
           {stats.scrapsRecordCount > 0 && (
             <p className={`text-sm mt-1 ${stats.scrapsNetIncome >= 0 ? 'text-ds-success' : 'text-ds-warning'}`}>
-              散件净收入: <MoneyBar amount={stats.scrapsNetIncome} iconSize={13} />
+              散件净收入: <MoneyBar amount={stats.scrapsNetIncome} />
             </p>
           )}
         </div>
@@ -423,7 +423,7 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
 
       {/* 收益分布图表 */}
       {contentTab === 'summary' && (
-      <div className="bg-surface rounded-xl shadow-sm border border-base p-5">
+      <div className="bg-surface rounded-card shadow-sm border border-base p-5">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-3">
             <h3 className="text-lg font-semibold text-main">收益分布</h3>
@@ -562,7 +562,7 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
 
       {/* 散件白名单汇总（按物品统计） */}
       {contentTab === 'scraps' && (
-      <div className="bg-surface rounded-xl shadow-sm border border-base p-5">
+      <div className="bg-surface rounded-card shadow-sm border border-base p-5">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-base rounded-lg">
@@ -584,7 +584,7 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="text-[10px] text-muted border-b border-base">
+                <tr className="text-ds-xs text-muted border-b border-base">
                   <th className="text-left font-medium py-2 pr-3">物品</th>
                   <th className="text-left font-medium py-2 pr-3 w-16">分类</th>
                   <th className="text-right font-medium py-2 pr-3 w-20">获取总数</th>
@@ -619,7 +619,7 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
       )}
 
       {contentTab === 'records' && (
-      <div className="bg-surface rounded-xl shadow-sm border border-base overflow-hidden">
+      <div className="bg-surface rounded-card shadow-sm border border-base overflow-hidden">
         <div className="p-4 border-b border-base">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-3">
@@ -739,7 +739,7 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
                           <div className="font-semibold text-main truncate text-[1rem] leading-tight mb-0.5 flex items-center gap-1.5">
                             <span className="truncate">{record.raidName}</span>
                             {isRejected && (
-                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-[10px] font-medium rounded border border-red-200 dark:border-red-800 flex-shrink-0">
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-ds-xs font-medium rounded border border-red-200 dark:border-red-800 flex-shrink-0">
                                 已拒绝
                               </span>
                             )}
@@ -767,16 +767,19 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
                               </span>
                             )}
                             {record.hasMaJu && (
+                              // design-scan-ignore: R10 掉落品分类色
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400 text-xs font-medium rounded border border-blue-100 dark:border-blue-800 flex-shrink-0">
                                 <Anchor className="w-3 h-3" /> 马具
                               </span>
                             )}
                             {record.hasPet && (
+                              // design-scan-ignore: R10 掉落品分类色
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-purple-50 dark:bg-purple-900/20 text-purple-700 dark:text-purple-400 text-xs font-medium rounded border border-purple-100 dark:border-purple-800 flex-shrink-0">
                                 <Ghost className="w-3 h-3" /> 宠物
                               </span>
                             )}
                             {record.hasPendant && (
+                              // design-scan-ignore: R10 掉落品分类色
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-orange-50 dark:bg-orange-900/20 text-orange-700 dark:text-orange-400 text-xs font-medium rounded border border-orange-100 dark:border-orange-800 flex-shrink-0">
                                 <Package className="w-3 h-3" /> 挂件
                               </span>
@@ -787,16 +790,19 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
                               </span>
                             )}
                             {record.hasAppearance && (
+                              // design-scan-ignore: R10 掉落品分类色
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-pink-50 dark:bg-pink-900/20 text-pink-700 dark:text-pink-400 text-xs font-medium rounded border border-pink-100 dark:border-pink-800 flex-shrink-0">
                                 <Shirt className="w-3 h-3" /> 外观
                               </span>
                             )}
                             {record.hasTitle && (
+                              // design-scan-ignore: R10 掉落品分类色
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-yellow-50 dark:bg-yellow-900/20 text-yellow-700 dark:text-yellow-400 text-xs font-medium rounded border border-yellow-100 dark:border-yellow-800 flex-shrink-0">
                                 <Crown className="w-3 h-3" /> 称号
                               </span>
                             )}
                             {record.hasSecretBook && (
+                              // design-scan-ignore: R10 掉落品分类色
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-cyan-50 dark:bg-cyan-900/20 text-cyan-700 dark:text-cyan-400 text-xs font-medium rounded border border-cyan-100 dark:border-cyan-800 flex-shrink-0">
                                 <BookOpen className="w-3 h-3" /> 秘籍
                               </span>
@@ -873,12 +879,12 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
                           <div className="flex gap-6 text-sm flex-wrap">
                             <div className="flex items-center gap-2 text-ds-success-strong dark:text-ds-success-strong bg-ds-success-soft dark:bg-ds-success-soft/10 px-2 py-1 rounded">
                               <TrendingUp className="w-3.5 h-3.5" />
-                              <span className="font-medium">收入: <MoneyBar amount={record.goldIncome} iconSize={14} /></span>
+                              <span className="font-medium">收入: <MoneyBar amount={record.goldIncome} /></span>
                             </div>
                             {(record.goldExpense || 0) > 0 && (
                               <div className="flex items-center gap-2 text-ds-warning-strong dark:text-ds-warning-strong bg-ds-warning-soft dark:bg-ds-warning-soft/10 px-2 py-1 rounded">
                                 <TrendingDown className="w-3.5 h-3.5" />
-                                <span className="font-medium">支出: <MoneyBar amount={record.goldExpense || 0} iconSize={14} /></span>
+                                <span className="font-medium">支出: <MoneyBar amount={record.goldExpense || 0} /></span>
                               </div>
                             )}
                             {((record.scrapsItems && record.scrapsItems.length > 0) || (record.scrapsValue ?? 0) > 0) && (
@@ -888,7 +894,7 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
                               >
                                 <Boxes className="w-3.5 h-3.5" />
                                 <span className="font-medium">
-                                  散件估价: <MoneyBar amount={getRecordScrapsValue(record)} iconSize={14} />
+                                  散件估价: <MoneyBar amount={getRecordScrapsValue(record)} />
                                   {record.isScrapsBoss && <span className="text-ds-success ml-1">*</span>}
                                 </span>
                               </div>
@@ -900,7 +906,7 @@ export const IncomeDetail: React.FC<IncomeDetailProps> = ({ records, baizhanReco
                               >
                                 <Coins className="w-3.5 h-3.5" />
                                 <span className="font-medium">
-                                  散件支出: <MoneyBar amount={getRecordScrapsExpense(record)} iconSize={14} />
+                                  散件支出: <MoneyBar amount={getRecordScrapsExpense(record)} />
                                 </span>
                               </div>
                             )}

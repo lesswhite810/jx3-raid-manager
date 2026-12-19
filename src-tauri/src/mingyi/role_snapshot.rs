@@ -390,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn 解析嵌套表与GBK中文字符串() {
+    fn 解析嵌套表与gbk中文字符串() {
         let blob = build_snapshot_blob(sample_data_pairs());
         let snapshot = parse_role_snapshot_blob(&blob).expect("解析应成功");
 

@@ -41,13 +41,13 @@ const SPECIAL_DROP_ITEMS: Array<{
   iconColor: string;
 }> = [
   { id: 'xuanjing',    key: 'hasXuanjing',   label: '玄晶', icon: Sparkles,  iconColor: 'text-ds-warning-strong' },
-  { id: 'maju',        key: 'hasMaJu',       label: '马具', icon: Anchor,    iconColor: 'text-blue-500' },
-  { id: 'pet',         key: 'hasPet',        label: '宠物', icon: Ghost,     iconColor: 'text-purple-500' },
-  { id: 'pendant',     key: 'hasPendant',    label: '挂件', icon: Package,   iconColor: 'text-orange-500' },
-  { id: 'mount',       key: 'hasMount',      label: '坐骑', icon: Flag,      iconColor: 'text-green-500' },
+  { id: 'maju',        key: 'hasMaJu',       label: '马具', icon: Anchor,    iconColor: 'text-blue-500' }, // design-scan-ignore: R10 掉落品分类色
+  { id: 'pet',         key: 'hasPet',        label: '宠物', icon: Ghost,     iconColor: 'text-purple-500' }, // design-scan-ignore: R10 掉落品分类色
+  { id: 'pendant',     key: 'hasPendant',    label: '挂件', icon: Package,   iconColor: 'text-orange-500' }, // design-scan-ignore: R10 掉落品分类色
+  { id: 'mount',       key: 'hasMount',      label: '坐骑', icon: Flag,      iconColor: 'text-green-500' }, // design-scan-ignore: R10 掉落品分类色
   { id: 'appearance',  key: 'hasAppearance', label: '外观', icon: Shirt,     iconColor: 'text-pink-500' },
-  { id: 'title',       key: 'hasTitle',      label: '称号', icon: Crown,     iconColor: 'text-yellow-600' },
-  { id: 'secretbook',  key: 'hasSecretBook', label: '秘籍', icon: BookOpen,  iconColor: 'text-cyan-600' },
+  { id: 'title',       key: 'hasTitle',      label: '称号', icon: Crown,     iconColor: 'text-yellow-600' }, // design-scan-ignore: R10 掉落品分类色
+  { id: 'secretbook',  key: 'hasSecretBook', label: '秘籍', icon: BookOpen,  iconColor: 'text-cyan-600' }, // design-scan-ignore: R10 掉落品分类色
 ];
 
 export const AddRecordModal: React.FC<AddRecordModalProps> = ({
@@ -260,7 +260,7 @@ export const AddRecordModal: React.FC<AddRecordModalProps> = ({
       data-od-id="add-record-modal-backdrop"
     >
       <div
-        className="bg-surface w-full max-w-2xl rounded-xl shadow-ds-modal border border-base overflow-hidden animate-in zoom-in-95 duration-200 max-h-[90vh] flex flex-col"
+        className="bg-surface w-full max-w-2xl rounded-card shadow-ds-modal border border-base overflow-hidden animate-in zoom-in-95 duration-200 max-h-[90vh] flex flex-col"
         onClick={e => e.stopPropagation()}
         data-od-id="add-record-modal"
       >
@@ -321,10 +321,10 @@ export const AddRecordModal: React.FC<AddRecordModalProps> = ({
                     <label className="flex items-center gap-1.5 text-xs font-medium text-muted">
                       <Swords className="w-3.5 h-3.5 text-primary" />
                       击败 BOSS
-                      <span className="text-[10px] font-normal text-muted/70">（可多选）</span>
+                      <span className="text-ds-xs font-normal text-muted/70">（可多选）</span>
                     </label>
                     {selectedBossIds.length > 0 && (
-                      <span className="text-[10px] font-medium text-ds-success-strong dark:text-ds-success-strong bg-ds-success-soft dark:bg-ds-success-soft/30 px-2 py-0.5 rounded-full border border-ds-success-soft/60 dark:border-ds-success-soft/60">
+                      <span className="text-ds-xs font-medium text-ds-success-strong dark:text-ds-success-strong bg-ds-success-soft dark:bg-ds-success-soft/30 px-2 py-0.5 rounded-tag border border-ds-success/40/60 dark:border-ds-success/40/60">
                         已选 {selectedBossIds.length} 个
                       </span>
                     )}
@@ -424,7 +424,7 @@ export const AddRecordModal: React.FC<AddRecordModalProps> = ({
                   <div className="w-1 h-4 bg-primary rounded"></div>
                   <h3 className="text-sm font-semibold text-main">特殊掉落</h3>
                 </div>
-                <span className="text-[10px] text-muted">勾选对应稀有掉落</span>
+                <span className="text-ds-xs text-muted">勾选对应稀有掉落</span>
               </header>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {SPECIAL_DROP_ITEMS.map(item => {
@@ -472,7 +472,7 @@ export const AddRecordModal: React.FC<AddRecordModalProps> = ({
                   <Boxes className={`w-3.5 h-3.5 ${isScrapsBoss ? 'text-ds-success-strong' : 'text-muted'}`} />
                   <h3 className="text-sm font-semibold text-main">散件老板</h3>
                 </label>
-                <span className="text-[10px] text-muted">勾选后估价计入统计</span>
+                <span className="text-ds-xs text-muted">勾选后估价计入统计</span>
               </header>
 
               {isScrapsBoss && (
@@ -494,7 +494,7 @@ export const AddRecordModal: React.FC<AddRecordModalProps> = ({
               <label className="flex items-center gap-1.5 text-xs font-medium text-muted mb-2">
                 <FileText className="w-3.5 h-3.5 text-primary" />
                 备注
-                <span className="text-[10px] font-normal text-muted/70">（可选）</span>
+                <span className="text-ds-xs font-normal text-muted/70">（可选）</span>
               </label>
               <textarea
                 value={notes}

@@ -10,7 +10,7 @@ import { ThemeSelector } from '../ThemeSelector';
  */
 export const ConfigThemePanel: React.FC = () => {
     return (
-        <div className="bg-surface p-6 rounded-xl shadow-sm border border-base">
+        <div className="bg-surface p-6 rounded-card shadow-sm border border-base">
             <div className="flex items-center gap-3 mb-4">
                 <div className="w-10 h-10 bg-primary/10 text-primary rounded-lg flex items-center justify-center">
                     <Palette className="w-5 h-5" />

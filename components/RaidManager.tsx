@@ -814,7 +814,7 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
       ) : (
         <>
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-            <h2 className="text-xl font-bold text-main">副本管理</h2>
+              <h2 className="text-ds-2xl font-bold font-display text-main">副本管理</h2>
             <div className="flex gap-2 items-center flex-wrap justify-end">
               <PendingRecordsPanel
                 records={pendingRecords ?? []}
@@ -880,7 +880,7 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
 
           {/* 历史模式沿用旧版的右键提示条；当前模式用概览表内的说明文字代替 */}
           {isHistoryMode && (
-            <div className="bg-blue-50/50 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/60 rounded-lg p-3 text-center text-sm text-blue-600 dark:text-blue-300">
+            <div className="bg-ds-info-soft border border-ds-info/40 rounded-card p-3 text-center text-ds-md text-ds-info-strong">
               右键难度框可单独禁用/启用
             </div>
           )}
@@ -1010,7 +1010,7 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
                 <div key={version} className="space-y-4">
                   <div className="flex items-center gap-3">
                     <div className="h-px bg-border flex-1"></div>
-                    <h3 className="text-sm font-bold text-muted uppercase tracking-wider bg-base px-3 py-1 rounded-full border border-border">
+                    <h3 className="text-sm font-bold text-muted uppercase tracking-wider bg-base px-3 py-1 rounded-tag border border-border">
                       {version}
                     </h3>
                     <div className="h-px bg-border flex-1"></div>
@@ -1023,7 +1023,7 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
                       return (
                         <div
                           key={getRaidKey(mergedRaid.raids[0])}
-                          className={`p-4 rounded-xl border transition-all duration-200 relative group
+                          className={`p-4 rounded-card border transition-all duration-200 relative group
                         ${isDisabled
                               ? 'border-base bg-base opacity-70'
                               : 'bg-surface border-base hover:border-primary/50 hover:shadow-sm'
@@ -1145,7 +1145,7 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
               );
             })
           ) : (
-            <div className="text-center py-12 text-muted bg-surface rounded-xl border border-base">
+            <div className="text-center py-12 text-muted bg-surface rounded-card border border-base">
               <Shield className="w-12 h-12 mx-auto mb-2 opacity-20" />
               <p>暂无副本数据</p>
             </div>
@@ -1164,7 +1164,7 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
             role="dialog"
             aria-modal="true"
             aria-labelledby="delete-raid-dialog-title"
-            className="bg-surface p-6 border border-base rounded-2xl shadow-ds-modal max-w-sm w-full mx-4"
+            className="bg-surface p-6 border border-base rounded-card shadow-ds-modal max-w-sm w-full mx-4"
           >
             <h3 id="delete-raid-dialog-title" className="text-lg font-bold text-main mb-2">
               删除副本

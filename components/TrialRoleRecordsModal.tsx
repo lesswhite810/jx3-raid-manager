@@ -368,7 +368,7 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
 
     return createPortal(
         <div className="fixed inset-0 bg-ds-scrim backdrop-blur-sm flex items-center justify-center z-[100] p-4 overflow-hidden">
-            <div role="dialog" aria-modal="true" aria-labelledby="trial-records-title" className="bg-surface border border-base rounded-2xl shadow-ds-modal w-full max-w-3xl max-h-[90vh] overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-200">
+            <div role="dialog" aria-modal="true" aria-labelledby="trial-records-title" className="bg-surface border border-base rounded-card shadow-ds-modal w-full max-w-3xl max-h-[90vh] overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-200">
                 {/* Header - 对齐团本风格 */}
                 <div className="px-6 py-4 border-b border-base flex items-center justify-between bg-surface/50 backdrop-blur-sm flex-shrink-0">
                     <div className="min-w-0">
@@ -470,7 +470,7 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                 return (
                                 <div
                                     key={record.id}
-                                    className={`p-4 sm:p-5 rounded-xl border transition-colors ${needsReview
+                                    className={`p-4 sm:p-5 rounded-card border transition-colors ${needsReview
                                         ? 'border-ds-warning bg-ds-warning-soft/40'
                                         : 'border-base bg-surface'
                                         }`}
@@ -655,7 +655,7 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                                                 onClick={() => updateDrawFlippedIndex(record.id, draw, draw.flippedIndex === position ? null : position)}
                                                                                 aria-pressed={draw.flippedIndex === position}
                                                                                 title={draw.flippedIndex === position ? `再次点击取消第 ${position} 张牌位` : `标记为第 ${position} 张牌位`}
-                                                                                className={`rounded border px-2 py-1 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60 ${draw.flippedIndex === position
+                                                                                className={`rounded border px-2 py-1 text-ds-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60 ${draw.flippedIndex === position
                                                                                     ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong'
                                                                                     : 'border-base bg-surface text-main hover:bg-base'}`}
                                                                             >
@@ -734,7 +734,7 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                                             ) : (
                                                                                 <Circle className="w-4 h-4 text-muted" />
                                                                             )}
-                                                                            <span className="text-[10px] text-muted whitespace-nowrap">卡{cardIndex}</span>
+                                                                            <span className="text-ds-xs text-muted whitespace-nowrap">卡{cardIndex}</span>
                                                                         </div>
                                                                         {iconUrl && (
                                                                             <div className="w-8 h-8 rounded border border-base bg-base overflow-hidden flex-shrink-0">
@@ -749,7 +749,7 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                                                     }`}>
                                                                                     {equip.Name}
                                                                                 </span>
-                                                                                <span className={`px-1.5 py-0.5 rounded text-[10px] border ${isFlipped
+                                                                                <span className={`px-1.5 py-0.5 rounded text-ds-xs border ${isFlipped
                                                                                     ? 'bg-ds-success-soft text-ds-success-strong border-ds-success-soft dark:bg-ds-success-soft/20 dark:text-ds-success-strong dark:border-ds-success-soft'
                                                                                     : 'bg-base text-muted border-base'
                                                                                     }`}>
@@ -767,7 +767,7 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                                                     {attrs.map((a, i) => (
                                                                                         <span
                                                                                             key={i}
-                                                                                            className="px-1.5 py-0.5 rounded bg-white/50 dark:bg-black/20 text-[10px] border border-black/5 dark:border-white/5"
+                                                                                            className="px-1.5 py-0.5 rounded bg-white/50 dark:bg-black/20 text-ds-xs border border-black/5 dark:border-white/5"
                                                                                             style={a.color ? { color: a.color } : undefined}
                                                                                         >
                                                                                             {a.label}
@@ -806,7 +806,7 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                 <div className="bg-base px-5 py-3 border-t border-base flex-shrink-0">
                     <button
                         onClick={onClose}
-                        className="w-full py-2.5 border border-base text-main rounded-xl font-medium hover:bg-surface active:bg-base transition-all duration-200 flex items-center justify-center gap-2 text-sm"
+                        className="w-full py-2.5 border border-base text-main rounded-card font-medium hover:bg-surface active:bg-base transition-all duration-200 flex items-center justify-center gap-2 text-sm"
                     >
                         关闭
                     </button>
@@ -823,13 +823,13 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                     }}
                 >
                     <div
-                        className="bg-surface rounded-2xl shadow-ds-modal max-w-sm w-full mx-4 border border-base animate-in zoom-in-95 duration-200"
+                        className="bg-surface rounded-card shadow-ds-modal max-w-sm w-full mx-4 border border-base animate-in zoom-in-95 duration-200"
                         onClick={(e) => e.stopPropagation()}
                     >
                         {/* Header */}
                         <div className="p-5 pb-0">
                             <div className="flex items-start gap-4">
-                                <div className="w-12 h-12 bg-red-100 dark:bg-red-900/30 rounded-xl flex items-center justify-center flex-shrink-0 border border-red-200 dark:border-red-800">
+                                <div className="w-12 h-12 bg-red-100 dark:bg-red-900/30 rounded-card flex items-center justify-center flex-shrink-0 border border-red-200 dark:border-red-800">
                                     <AlertCircle className="w-6 h-6 text-red-600 dark:text-red-400" />
                                 </div>
                                 <div className="flex-1 min-w-0">
@@ -844,7 +844,7 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                         {/* Record Preview */}
                         {recordToDelete && (
                             <div className="px-5 py-3">
-                                <div className="bg-base/50 rounded-xl p-3 border border-base text-sm">
+                                <div className="bg-base/50 rounded-card p-3 border border-base text-sm">
                                     <div className="flex items-center gap-2 text-muted">
                                         <Calendar className="w-3.5 h-3.5" />
                                         <span>{new Date(recordToDelete.date).toLocaleDateString()}</span>
@@ -864,19 +864,19 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                         </div>
 
                         {/* Actions */}
-                        <div className="px-5 py-4 bg-base/50 border-t border-base rounded-b-2xl flex justify-end gap-3">
+                        <div className="px-5 py-4 bg-base/50 border-t border-base rounded-b-card flex justify-end gap-3">
                             <button
                                 onClick={() => {
                                     setShowConfirmDialog(false);
                                     setRecordToDelete(null);
                                 }}
-                                className="px-4 py-2.5 border border-base text-main rounded-xl hover:bg-surface active:bg-base transition-all duration-200 text-sm font-medium cursor-pointer"
+                                className="px-4 py-2.5 border border-base text-main rounded-card hover:bg-surface active:bg-base transition-all duration-200 text-sm font-medium cursor-pointer"
                             >
                                 取消
                             </button>
                             <button
                                 onClick={handleDeleteConfirm}
-                                className="px-4 py-2.5 bg-red-600 hover:bg-red-700 active:bg-red-800 text-white rounded-xl transition-all duration-200 text-sm font-medium flex items-center gap-2 cursor-pointer shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300 dark:focus-visible:ring-red-800"
+                                className="px-4 py-2.5 bg-red-600 hover:bg-red-700 active:bg-red-800 text-white rounded-card transition-all duration-200 text-sm font-medium flex items-center gap-2 cursor-pointer shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300 dark:focus-visible:ring-red-800"
                             >
                                 <Trash2 className="w-4 h-4" />
                                 确认删除

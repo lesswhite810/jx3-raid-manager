@@ -143,7 +143,7 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
     return <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-muted">按条件筛选装备</span>
-            <span className="text-[11px] text-muted">名称相近时可结合部位、绑定方式和属性筛选</span>
+            <span className="text-ds-xs text-muted">名称相近时可结合部位、绑定方式和属性筛选</span>
             <span className="flex-1" />
             <button type="button" onClick={clearFilters} className="rounded-tag border border-base bg-surface px-2 py-1.5 text-xs text-muted transition-colors hover:bg-base hover:text-main">
                 重置筛选
@@ -204,7 +204,7 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
                     const next = new Set(current);
                     if (next.has(filter.key)) next.delete(filter.key); else next.add(filter.key);
                     return next;
-                })} aria-pressed={selected} className={`rounded-tag border px-2 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong ${selected ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong' : 'border-base bg-surface text-muted hover:bg-base'}`}>{filter.label}</button>;
+                })} aria-pressed={selected} className={`rounded-tag border px-2 py-1 text-ds-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong ${selected ? 'border-ds-success/40 bg-ds-success-soft text-ds-success-strong' : 'border-base bg-surface text-muted hover:bg-base'}`}>{filter.label}</button>;
             })}
         </div>
 
@@ -226,7 +226,7 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
                         {selected && <Check className="mt-0.5 h-4 w-4 shrink-0 text-ds-success-strong" aria-label="已选择" />}
                         <span className="min-w-0 flex-1 break-words text-sm font-medium text-main">{item.Name}</span>
                     </div>
-                    <div className="mt-2 space-y-1 pl-10 text-[11px] text-muted">
+                    <div className="mt-2 space-y-1 pl-10 text-ds-xs text-muted">
                         <p>{getTrialDrawEquipmentSlot(item)} · 品级 <span className="font-mono tabular-nums">{item.Level}</span></p>
                         <p>{getTrialDrawEquipmentBindLabel(item.BindType)}</p>
                         <p className="line-clamp-2">{attributes.join('、') || '属性未标注'}</p>
@@ -238,6 +238,6 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
             <span className="text-sm">没有找到匹配的装备</span>
             <span className="text-xs">请调整品级、部位、绑定方式或属性筛选</span>
         </div>}
-        {matchingEquipments.length > filteredEquipments.length && <p className="text-[11px] text-muted">当前条件匹配 {matchingEquipments.length} 条；为保持流畅，最多显示 {maxResults} 条，请继续缩小筛选条件。</p>}
+        {matchingEquipments.length > filteredEquipments.length && <p className="text-ds-xs text-muted">当前条件匹配 {matchingEquipments.length} 条；为保持流畅，最多显示 {maxResults} 条，请继续缩小筛选条件。</p>}
     </div>;
 };

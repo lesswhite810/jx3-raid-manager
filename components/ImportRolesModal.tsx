@@ -267,7 +267,7 @@ export const ImportRolesModal: React.FC<ImportRolesModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="bg-surface border border-base rounded-xl shadow-ds-modal w-full max-w-2xl mx-4 flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+        className="bg-surface border border-base rounded-card shadow-ds-modal w-full max-w-2xl mx-4 flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200"
         style={{ maxHeight: '85vh' }}
         onClick={e => e.stopPropagation()}
       >
@@ -453,12 +453,12 @@ export const ImportRolesModal: React.FC<ImportRolesModalProps> = ({
                                   <SectIcon sectName={role.kungfuName || role.forceName || ''} variant="image" size="sm" />
                                 )}
                                 {role.equipmentScore > 0 && (
-                                  <span className="text-[11px] bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-100 dark:border-blue-900/60 px-1.5 py-0.5 rounded-md font-medium shrink-0">
+                                  <span className="text-ds-xs bg-ds-info-soft text-ds-info-strong border border-ds-info/40 px-1.5 py-0.5 rounded-tag font-medium shrink-0">
                                     装分 {role.equipmentScore.toLocaleString()}
                                   </span>
                                 )}
                                 {role.alreadyImported && (
-                                  <span className="text-[10px] font-medium text-ds-success-strong bg-ds-success-soft px-1.5 py-0.5 rounded-full border border-ds-success-soft shrink-0 flex items-center gap-0.5">
+                                  <span className="text-ds-xs font-medium text-ds-success-strong bg-ds-success-soft px-1.5 py-0.5 rounded-tag border border-ds-success/40 shrink-0 flex items-center gap-0.5">
                                     <Check size={10} />
                                     已导入
                                   </span>

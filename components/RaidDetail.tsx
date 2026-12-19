@@ -639,7 +639,7 @@ export const RaidDetail: React.FC<RaidDetailProps> = ({ raid, accounts, records,
 
         {/* Role Cards */}
         {filteredRoles.length === 0 ? (
-          <div className="text-center py-8 text-muted bg-surface rounded-xl border border-base border-dashed">
+          <div className="text-center py-8 text-muted bg-surface rounded-card border border-base border-dashed">
             {roleSearchTerm
               ? `没有找到与“${roleSearchTerm}”匹配的角色`
               : showDisabled
@@ -742,18 +742,18 @@ export const RaidDetail: React.FC<RaidDetailProps> = ({ raid, accounts, records,
                           <>
                             <div className="flex items-center gap-1.5 text-muted overflow-hidden">
                               <Clock className={`w-3.5 h-3.5 flex-shrink-0 ${bossStatus === 'complete' ? 'text-ds-neutral' : bossStatus === 'pending' ? 'text-ds-warning-strong' : bossStatus === 'partial' ? 'text-ds-info-strong' : 'text-ds-success-strong'}`} />
-                              <span className="text-[11px] whitespace-nowrap">{formatDate(role.lastRunDate)}</span>
+                              <span className="text-ds-xs whitespace-nowrap">{formatDate(role.lastRunDate)}</span>
                             </div>
                             {role.lastRunIncome !== undefined && role.lastRunIncome > 0 && (
                               <div className="flex items-center gap-1 text-ds-success ml-1">
                                 <TrendingUp className="w-3 h-3 flex-shrink-0" />
-                                <span className="text-[11px] font-medium whitespace-nowrap"><MoneyBar amount={role.lastRunIncome} iconSize={11} /></span>
+                                <span className="text-ds-xs font-medium whitespace-nowrap"><MoneyBar amount={role.lastRunIncome} /></span>
                               </div>
                             )}
                             {role.lastRunExpense !== undefined && role.lastRunExpense > 0 && (
                               <div className="flex items-center gap-1 text-ds-warning ml-1">
                                 <TrendingDown className="w-3 h-3 flex-shrink-0" />
-                                <span className="text-[11px] font-medium whitespace-nowrap"><MoneyBar amount={role.lastRunExpense} iconSize={11} /></span>
+                                <span className="text-ds-xs font-medium whitespace-nowrap"><MoneyBar amount={role.lastRunExpense} /></span>
                               </div>
                             )}
                             {role.lastRunScrapsValue !== undefined && role.lastRunScrapsValue > 0 && (
@@ -762,8 +762,8 @@ export const RaidDetail: React.FC<RaidDetailProps> = ({ raid, accounts, records,
                                 title={role.lastRunIsScrapsBoss ? '散件估价（已计入统计）' : '散件估价（仅展示，未计入）'}
                               >
                                 <Boxes className="w-3 h-3 flex-shrink-0" />
-                                <span className="text-[11px] font-medium whitespace-nowrap">
-                                  <MoneyBar amount={role.lastRunScrapsValue} iconSize={11} />{role.lastRunIsScrapsBoss && '*'}
+                                <span className="text-ds-xs font-medium whitespace-nowrap">
+                                  <MoneyBar amount={role.lastRunScrapsValue} />{role.lastRunIsScrapsBoss && '*'}
                                 </span>
                               </div>
                             )}
@@ -771,7 +771,7 @@ export const RaidDetail: React.FC<RaidDetailProps> = ({ raid, accounts, records,
                         ) : (
                           <div className="flex items-center gap-1.5 text-muted">
                             <Calendar className={`w-3.5 h-3.5 flex-shrink-0 ${bossStatus === 'complete' ? 'text-ds-neutral' : bossStatus === 'pending' ? 'text-ds-warning-strong' : bossStatus === 'partial' ? 'text-ds-info-strong' : 'text-ds-success-strong'}`} />
-                            <span className="text-[11px] whitespace-nowrap">暂无记录</span>
+                            <span className="text-ds-xs whitespace-nowrap">暂无记录</span>
                           </div>
                         )}
                       </div>
@@ -854,7 +854,7 @@ export const RaidDetail: React.FC<RaidDetailProps> = ({ raid, accounts, records,
       )}
 
       {successToast.visible && (
-        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 bg-ds-success-strong text-ds-fg-inverse px-6 py-3 rounded-xl shadow-ds-stack flex items-center gap-2 text-sm font-medium animate-in z-[9999]">
+        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 bg-ds-success-strong text-ds-fg-inverse px-6 py-3 rounded-card shadow-ds-stack flex items-center gap-2 text-sm font-medium animate-in z-[9999]">
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
           </svg>

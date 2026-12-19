@@ -87,7 +87,7 @@ const getQualityStar = (star: number): string => '★'.repeat(Math.max(0, Math.m
 
 /** 属性分区小标题（镶嵌孔 / 属性合计等） */
 const SectionLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <p className="mb-1 text-[11px] font-medium tracking-wide text-ds-fg-mute">{children}</p>
+  <p className="mb-1 text-ds-xs font-medium tracking-wide text-ds-fg-mute">{children}</p>
 );
 
 const EquipmentIcon: React.FC<{ name: string; iconUrl?: string; size?: 'sm' | 'md' }> = ({
@@ -133,7 +133,7 @@ export const SlotCell: React.FC<{
       <div className="flex items-center gap-2 rounded-tag border border-dashed border-base px-2 py-1.5">
         <span className="h-9 w-9 shrink-0 rounded-tag border border-dashed border-base bg-base/30" />
         <div className="min-w-0">
-          <p className="truncate text-[11px] text-muted">{slotLabel}</p>
+          <p className="truncate text-ds-xs text-muted">{slotLabel}</p>
           <p className="truncate text-xs text-muted">空</p>
         </div>
       </div>
@@ -154,12 +154,12 @@ export const SlotCell: React.FC<{
     >
       <span className="relative shrink-0">
         <EquipmentIcon name={item.name} iconUrl={iconUrl} />
-        <span className="absolute -bottom-0.5 -right-0.5 rounded bg-base/90 px-0.5 font-mono text-[9px] leading-tight text-main">
+        <span className="absolute -bottom-0.5 -right-0.5 rounded bg-base/90 px-0.5 font-mono text-ds-xs leading-tight text-main">
           {refineLabel(item)}
         </span>
       </span>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[11px] text-muted">{slotLabel}</p>
+        <p className="truncate text-ds-xs text-muted">{slotLabel}</p>
         <p
           className="truncate text-xs font-medium"
           style={{ color: selected ? SELECTED_NAME_COLOR : qualityColor(item.star, item.qualityLevel) }}
@@ -203,7 +203,7 @@ export const ItemDetailCard: React.FC<{
             </span>
           )}
         </p>
-        <p className="mt-0.5 text-[11px] text-muted">
+        <p className="mt-0.5 text-ds-xs text-muted">
           {`装备栏精炼 ${item.strength}/${item.maxStrength || 6}`}
           {item.durability > 0 && (
             <span className="ml-2">
@@ -211,7 +211,7 @@ export const ItemDetailCard: React.FC<{
             </span>
           )}
         </p>
-        <p className="mt-0.5 text-[11px] text-muted">{slotLabel}</p>
+        <p className="mt-0.5 text-ds-xs text-muted">{slotLabel}</p>
       </div>
     </div>
 
@@ -222,8 +222,8 @@ export const ItemDetailCard: React.FC<{
             key={`${attribute.name}-${attribute.base}`}
             className={
               attribute.color === 'green'
-                ? 'text-[11px] leading-relaxed text-ds-success-strong'
-                : 'text-[11px] leading-relaxed text-ds-fg'
+                ? 'text-ds-xs leading-relaxed text-ds-success-strong'
+                : 'text-ds-xs leading-relaxed text-ds-fg'
             }
           >
             {attribute.name}+
@@ -243,7 +243,7 @@ export const ItemDetailCard: React.FC<{
         {item.gemSockets.map((socket, index) => (
           <p
             key={`${socket.text}-${index}`}
-            className="flex items-center gap-1.5 text-[11px] leading-relaxed"
+            className="flex items-center gap-1.5 text-ds-xs leading-relaxed"
           >
             <img
               src={frameIconUrl(socket.iconFrame)}
@@ -264,7 +264,7 @@ export const ItemDetailCard: React.FC<{
     {item.feaEnchantLines.length > 0 && (
       <div className="mt-2 flex flex-col gap-y-0.5">
         {item.feaEnchantLines.map((line) => (
-          <p key={line} className="text-[11px] leading-relaxed text-ds-success-strong">
+          <p key={line} className="text-ds-xs leading-relaxed text-ds-success-strong">
             {item.stoneIconFrame > 0 && (
               <img
                 src={frameIconUrl(item.stoneIconFrame)}
@@ -280,11 +280,11 @@ export const ItemDetailCard: React.FC<{
     )}
 
     {item.requireLevel !== null && (
-      <p className="mt-2 text-[11px] leading-relaxed text-ds-fg">需要等级 {item.requireLevel}</p>
+      <p className="mt-2 text-ds-xs leading-relaxed text-ds-fg">需要等级 {item.requireLevel}</p>
     )}
 
     {item.temporaryEnchantText && (
-      <p className="mt-2 flex items-center gap-1.5 text-[11px] leading-relaxed text-ds-success-strong">
+      <p className="mt-2 flex items-center gap-1.5 text-ds-xs leading-relaxed text-ds-success-strong">
         <img
           src={frameIconUrl(ICON_SMALL_ENCHANT)}
           alt=""
@@ -296,7 +296,7 @@ export const ItemDetailCard: React.FC<{
     )}
 
     {item.permanentEnchantText && (
-      <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed">
+      <p className="mt-2 flex items-start gap-1.5 text-ds-xs leading-relaxed">
         <img
           src={frameIconUrl(ICON_PERMANENT_ENCHANT)}
           alt=""
@@ -320,7 +320,7 @@ export const ItemDetailCard: React.FC<{
 
     {item.setName && (
       <div className="mt-2">
-        <p className="text-[11px] font-medium text-ds-warning-strong">
+        <p className="text-ds-xs font-medium text-ds-warning-strong">
           能激活套装属性的内功：{item.setName}
           {item.setCount && (
             <span
@@ -339,7 +339,7 @@ export const ItemDetailCard: React.FC<{
               return (
                 <p
                   key={piece}
-                  className={`text-[11px] leading-relaxed ${
+                  className={`text-ds-xs leading-relaxed ${
                     worn ? 'font-medium text-ds-success-strong' : 'text-muted'
                   }`}
                 >
@@ -350,7 +350,7 @@ export const ItemDetailCard: React.FC<{
           </div>
         )}
         {item.setEffects.length > 0 && (
-          <p className="mt-1 text-[11px] font-medium text-ds-fg">套装属性效果</p>
+          <p className="mt-1 text-ds-xs font-medium text-ds-fg">套装属性效果</p>
         )}
         {item.setEffects.map((effect) => {
           // 游戏内规则：已激活件数 ≥ 档位件数时该档效果生效（绿色），否则灰色
@@ -358,7 +358,7 @@ export const ItemDetailCard: React.FC<{
           return (
             <p
               key={effect.tier}
-              className={`mt-0.5 text-[11px] leading-relaxed ${
+              className={`mt-0.5 text-ds-xs leading-relaxed ${
                 active ? 'text-ds-success-strong' : 'text-ds-fg-mute'
               }`}
             >
@@ -370,10 +370,10 @@ export const ItemDetailCard: React.FC<{
     )}
 
     {item.specialText && (
-      <p className="mt-2 text-[11px] leading-relaxed text-ds-danger">{item.specialText}</p>
+      <p className="mt-2 text-ds-xs leading-relaxed text-ds-danger">{item.specialText}</p>
     )}
 
-    <div className="mt-2 flex flex-col gap-y-0.5 text-[11px] text-muted">
+    <div className="mt-2 flex flex-col gap-y-0.5 text-ds-xs text-muted">
       {item.qualityLevel !== null && item.qualityLevel > 0 && (
         <p>{`品质等级 ${formatNumber(item.qualityLevel)}`}</p>
       )}
@@ -395,10 +395,10 @@ export const ItemDetailCard: React.FC<{
 
     {item.sourceEntries.length > 0 && (
       <div className="mt-2">
-        <p className="text-[11px] font-medium text-ds-fg">获取途径</p>
+        <p className="text-ds-xs font-medium text-ds-fg">获取途径</p>
         <div className="mt-0.5 flex flex-col gap-y-0.5">
           {item.sourceEntries.map((entry) => (
-            <p key={entry} className="text-[11px] leading-relaxed text-muted">
+            <p key={entry} className="text-ds-xs leading-relaxed text-muted">
               {entry}
             </p>
           ))}
@@ -420,7 +420,7 @@ export const AttributeSummary: React.FC<{ attributes: EquipmentAttribute[] }> = 
         {attributes.map((attribute) => (
           <p
             key={`${attribute.name}-${attribute.base}`}
-            className="text-[11px] leading-relaxed text-ds-fg"
+            className="text-ds-xs leading-relaxed text-ds-fg"
           >
             {attribute.name}+
             <span className="font-mono tabular-nums font-medium">{formatNumber(attribute.base)}</span>
@@ -630,7 +630,7 @@ export const RoleEquipmentModal: React.FC<RoleEquipmentModalProps> = ({
           </div>
           <div className="flex shrink-0 items-center gap-3">
             <div className="hidden items-baseline gap-1.5 sm:flex">
-              <span className="text-[11px] text-muted">当前穿戴装分</span>
+              <span className="text-ds-xs text-muted">当前穿戴装分</span>
               <span className="font-mono text-lg font-bold tabular-nums text-main">
                 {formatScore(wornScore)}
               </span>
