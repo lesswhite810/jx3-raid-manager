@@ -299,6 +299,7 @@ jx3-raid-manager/
 - **BOSS CD**：见 `utils/bossCooldownManager.ts` + `components/BossCooldownDisplay.tsx`。窗口与上面一致：10 人本按半周周期（`getTenPersonCycle`，周一 7:00 / 周五 7:00 两次刷新），25 人本按整周周期；卡片状态、排序、「添加记录」可用性都依赖它，不能另用整周窗口覆盖。
 - **数据迁移**：启动时检查 localStorage 旧数据，迁移至 SQLite（`services/migration.ts` + 后端 `db_is_local_storage_migrated`）
 - **自动扫描**：polling 读取茗伊 chatlog → `src-tauri/src/mingyi/` + `services/dropScanner.ts` → `components/PendingRecordsPanel.tsx`
+- **跨机副本 CD 补齐**：只读解析茗伊 `dungeon_stat.v3.db` 的 `progress_info` 位图（第 i 位 = 目录第 i 个首领是否已清），按「茗伊已打 − 本机已覆盖 − 已处理 − 已确认」算出待补首领，生成待确认候选（`src-tauri/src/mingyi/progress.rs` + `services/mingyiProgress.ts`）。mapId→副本映射在 `src-tauri/src/mingyi/map_catalog.json`，首领顺序取自 `src-tauri/src/db/static_raids.json`；未知 mapId 一律跳过并记诊断，不猜。
 - **历史遗留记录复核**：v2.1.52 起，每次扫描开始时复核「进行中」和「无掉落无工资的待确认」（`contexts/ActivePollerContext.tsx`）
 - **自动解析**：扫描剑网三目录解析账号 / 角色（`services/gameDirectoryScanner.ts` + `src-tauri/src/game_directory.rs`）
 - **JX3Box API**：试炼之地翻牌装备数据 + 材料成交聚合估价（`services/jx3BoxApi.ts`）
@@ -311,5 +312,5 @@ jx3-raid-manager/
 ## 常见排查提示
 
 - **CI「Cargo 检查」步骤自 2026-08-22 起连续失败**，横跨多个成功发布的版本，是既有环境问题（疑为 `ci-` 前缀 rust-cache 损坏），**不是代码问题**。以 Release 工作流和本地 `cargo check --release` 为准。
-- **跑 Rust `db/upgrade_tests.rs` 前必须手动设置 `APPDATA`**（Git Bash 用 `export APPDATA="C:\\Users\\<用户>\\AppData\\Roaming"`），否则 14 个用例会因 `NotPresent` 全部 panic，与代码无关。
+- **跑 Rust `db/upgrade_tests.rs` 前必须手动设置 `APPDATA`**（Git Bash 用 `export APPDATA="C:\\Users\\<用户>\\AppData\\Roaming"`），否则 14 个用例会因 `NotPresent` 全部 panic，与代码无关。若该目录不可写（报 `unable to open database file`），把 `APPDATA` 指向工作区内可写目录即可，测试会自动在其下建 `com.jx3raidmanager.app\upgrade-tests`。同理，`mingyi::progress` 的用例依赖 `TEMP`/`TMP` 可写，被沙箱限制时同样指向工作区目录。
 - **判断上次发布版本**要三方交叉验证：GitHub Releases API、`git ls-remote --tags origin`、本地 `git tag`。`gitee` 只是镜像远端，常因代理不可达，不能作为发布依据。
