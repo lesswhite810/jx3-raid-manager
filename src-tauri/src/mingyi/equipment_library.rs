@@ -72,6 +72,21 @@ static DURABILITY_REGEX: LazyLock<Regex> =
 /// desc 头部的精炼行，如 "装备栏精炼 5 / 8"（8 是该槽位精炼上限）
 static MAX_STRENGTH_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"装备栏精炼\s*(\d+)\s*/\s*(\d+)").unwrap());
+/// 特效装备的使用间隔行，如 "使用间隔3分钟"
+static USE_INTERVAL_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^使用间隔\s*\d+\s*分钟").unwrap());
+
+/// 大附魔行是橙色的触发类限制说明；新版文案也出现过「不在名剑大会中生效」
+fn is_effect_restriction_text(text: &str) -> bool {
+    text.contains("无法生效") || text.contains("不在名剑大会中生效")
+}
+
+/// 马具的使用提示「使用：右键点击装备该马具」不是特效装备的主动效果
+fn is_mount_use_hint(trimmed: &str) -> bool {
+    trimmed
+        .strip_prefix("使用：")
+        .is_some_and(|rest| rest.trim_start().starts_with("右键点击装备"))
+}
 
 /// 单条属性（基础值 + 精炼/镶嵌加成）
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -137,6 +152,12 @@ pub struct EquipmentItem {
     pub permanent_enchant_text: Option<String>,
     /// 大附魔物品 ID（EquipItems.permanent_enchant，用于反查图标）
     pub permanent_enchant_item_id: i32,
+    /// 特效装备的主动使用效果原文，如「使用：大幅提升自身全破防等级，持续15秒。名剑大会中无法生效。」
+    pub use_effect_text: Option<String>,
+    /// 特效装备的使用间隔原文，如「使用间隔3分钟」
+    pub use_interval_text: Option<String>,
+    /// 大附魔（橙色触发类说明）原文，如「释放伤害招式命中目标有20%几率…名剑大会中无法生效。」
+    pub big_enchant_text: Option<String>,
     /// 未强化状态：`1`=未强化(限时)（灰色），`0`=已强化
     pub not_strengthened: bool,
     /// 五行石数量（diamond_enchant 数组长度；编码含义未破解，仅展示颗数）
@@ -415,6 +436,36 @@ fn parse_equipment_desc(desc: &str) -> ParsedDesc {
             continue;
         }
 
+        // 特效装备的主动效果行：「使用：…」，马具的「右键点击装备」提示除外
+        if trimmed.starts_with("使用：") {
+            if !is_mount_use_hint(trimmed) && parsed.use_effect_text.is_none() {
+                parsed.use_effect_text = Some(trimmed.to_string());
+            }
+            parsed.in_temporary_enchant_zone = false;
+            parsed.in_permanent_enchant_zone = false;
+            continue;
+        }
+        // 特效装备的使用间隔行：「使用间隔3分钟」
+        if USE_INTERVAL_REGEX.is_match(trimmed) {
+            if parsed.use_interval_text.is_none() {
+                parsed.use_interval_text = Some(trimmed.to_string());
+            }
+            continue;
+        }
+        // 橙色触发类大附魔说明：图标 frame=44（或橙色 font=113 的限制说明），
+        // 不是「使用：」行，也不再混入 special_text
+        let is_big_enchant = (row_icon == Some(44)
+            || (*font == 113 && is_effect_restriction_text(trimmed)))
+            && !trimmed.starts_with("使用：");
+        if is_big_enchant {
+            if parsed.big_enchant_text.is_none() {
+                parsed.big_enchant_text = Some(trimmed.to_string());
+            }
+            parsed.in_temporary_enchant_zone = false;
+            parsed.in_permanent_enchant_zone = false;
+            continue;
+        }
+
         // 装备自带属性区结束：需要等级 / 套装效果 / 特殊说明
         if trimmed.starts_with("需要等级") {
             if let Some(caps) = REQUIRE_LEVEL_REGEX.captures(trimmed) {
@@ -642,6 +693,12 @@ struct ParsedDesc {
     attribute_zone_closed: bool,
     require_level: Option<i32>,
     special_text: Option<String>,
+    /// 特效装备的主动使用效果原文（「使用：…」行，不含马具提示）
+    use_effect_text: Option<String>,
+    /// 特效装备的使用间隔原文（「使用间隔N分钟」行）
+    use_interval_text: Option<String>,
+    /// 大附魔（橙色触发类说明）原文，不再混入 special_text
+    big_enchant_text: Option<String>,
     set_effects: Vec<EquipmentSetEffect>,
     in_set_zone: bool,
     /// 同一档位再次出现说明进入了第二段套装效果，后续文本不再收集
@@ -722,6 +779,14 @@ struct ItemInfoExtra {
     set_pieces: Vec<String>,
     recommend_kungfu: Option<String>,
     appearance_name: Option<String>,
+    /// 物品库说明里的特效主动效果行（「使用：…」，不含马具提示）
+    use_effect_text: Option<String>,
+    /// 物品库说明里的使用间隔行（「使用间隔N分钟」）
+    use_interval_text: Option<String>,
+    /// 物品库说明里位于需要等级之后的大附魔触发说明
+    big_enchant_text: Option<String>,
+    /// 物品库说明头部的「装备栏精炼 N / M」上限
+    max_strength: Option<i32>,
 }
 
 /// 解析 ItemInfo.desc 的套装与说明信息
@@ -731,12 +796,64 @@ struct ItemInfoExtra {
 fn parse_item_info_desc(desc: &str) -> ItemInfoExtra {
     let mut extra = ItemInfoExtra::default();
     let mut in_set_pieces = false;
+    // 需要等级之后先是小附魔属性行/耐久度/未强化，再是大附魔触发说明；
+    // 需要等级之前的「·进入战斗后…」等词条说明不是大附魔。
+    let mut after_require_level = false;
 
     for line in desc.split('\n') {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             in_set_pieces = false;
             continue;
+        }
+
+        // 物品库说明与装备 desc 相同识别：使用效果行（含马具提示排除）、使用间隔行
+        if trimmed.starts_with("使用：") {
+            if !is_mount_use_hint(trimmed) && extra.use_effect_text.is_none() {
+                extra.use_effect_text = Some(trimmed.to_string());
+            }
+            in_set_pieces = false;
+            continue;
+        }
+        if USE_INTERVAL_REGEX.is_match(trimmed) {
+            if extra.use_interval_text.is_none() {
+                extra.use_interval_text = Some(trimmed.to_string());
+            }
+            in_set_pieces = false;
+            continue;
+        }
+
+        // 物品库说明第一行形如「装备名\t装备栏精炼 6 / 8」
+        if extra.max_strength.is_none() {
+            if let Some(caps) = MAX_STRENGTH_REGEX.captures(trimmed) {
+                if let Ok(value) = caps[2].parse::<i32>() {
+                    extra.max_strength = Some(value);
+                }
+            }
+        }
+
+        if trimmed.starts_with("需要等级") {
+            after_require_level = true;
+            in_set_pieces = false;
+            continue;
+        }
+        if after_require_level {
+            if trimmed.starts_with("能激活套装属性")
+                || trimmed.starts_with("套装属性效果")
+                || trimmed.starts_with('<')
+                || trimmed.starts_with("品质等级")
+                || trimmed.starts_with("装备分数")
+                || trimmed.starts_with("推荐心法")
+                || trimmed.starts_with("外观名称")
+                || trimmed.starts_with("获取途径")
+            {
+                after_require_level = false;
+            } else if is_effect_restriction_text(trimmed) {
+                if extra.big_enchant_text.is_none() {
+                    extra.big_enchant_text = Some(trimmed.to_string());
+                }
+                continue;
+            }
         }
 
         if let Some(rest) = trimmed.strip_prefix("推荐心法：") {
@@ -1059,6 +1176,17 @@ pub fn read_role_equipment(
             temporary_enchant_item_id: row.temporary_enchant,
             permanent_enchant_text: parsed.permanent_enchant_text,
             permanent_enchant_item_id: row.permanent_enchant,
+            use_effect_text: parsed.use_effect_text.or(extra.use_effect_text),
+            use_interval_text: parsed.use_interval_text.or(extra.use_interval_text),
+            // 大附魔对应 temporary_enchant_item_id；自身说明缺行时回退物品库说明，
+            // 没有大附魔 ID 的装备（自带词条）不借用物品库里的触发说明。
+            big_enchant_text: parsed.big_enchant_text.or_else(|| {
+                if row.temporary_enchant != 0 {
+                    extra.big_enchant_text
+                } else {
+                    None
+                }
+            }),
             not_strengthened: parsed.not_strengthened,
             diamond_count: parse_diamond_count(&row.diamond_enchant),
             set_name: extra.set_name,
@@ -1070,7 +1198,11 @@ pub fn read_role_equipment(
             recommend_kungfu: extra.recommend_kungfu.or(parsed.recommend_kungfu),
             appearance_name: extra.appearance_name.or(parsed.appearance_name),
             source_entries: parsed.source_entries,
-            max_strength: parsed.max_strength.unwrap_or(6),
+            // 自身说明缺「装备栏精炼 N / M」时从物品库说明取上限，仍取不到才回退 6
+            max_strength: parsed
+                .max_strength
+                .or(extra.max_strength)
+                .unwrap_or(6),
             special_text: parsed.special_text.clone(),
         });
     }
@@ -1353,6 +1485,112 @@ mod tests {
             extra.appearance_name.as_deref(),
             Some("苍黎镝影·一·衣(已收集)")
         );
+    }
+
+    #[test]
+    fn 解析特效腰坠使用效果与使用间隔() {
+        let effect = "使用：大幅提升自身全破防等级，持续15秒。名剑大会中无法生效。";
+        let desc = r#"<Text>text="体质提高340" font=106</Text><Text>text="需要等级50" font=106</Text><image>w=24 h=24 path="ui/Image/UICommon/FEPanel.UITex" frame=41</image><text>text="体质提高90" font=113</text><text>text="<Shift+鼠标右键打开装备操作菜单>" font=105</text><text>text="使用：大幅提升自身全破防等级，持续15秒。名剑大会中无法生效。" font=105</text><text>text="使用间隔3分钟" font=106</text>"#;
+        let parsed = parse_equipment_desc(desc);
+        // 「使用：」行归入特效说明，不能当作大附魔或红字说明
+        assert_eq!(parsed.use_effect_text.as_deref(), Some(effect));
+        assert_eq!(parsed.use_interval_text.as_deref(), Some("使用间隔3分钟"));
+        assert!(parsed.big_enchant_text.is_none());
+        assert!(parsed.special_text.is_none());
+        // 需要等级之后的属性行仍按原位置解析为小附魔
+        assert_eq!(parsed.temporary_enchant_text.as_deref(), Some("体质提高90"));
+        assert_eq!(parsed.attributes.len(), 1);
+        assert_eq!(parsed.attributes[0].name, "体质");
+        // 该腰坠的自身说明没有精炼行，上限只在物品库说明中
+        assert!(parsed.max_strength.is_none());
+
+        let item_info = "斫崖转石\t装备栏精炼 6 / 8\n秘境挑战\n腰坠\n体质提高340(+26)\n需要等级50\n体质提高90\n使用：大幅提升自身全破防等级，持续15秒。名剑大会中无法生效。\n\n品质等级1170 (+88)\n推荐心法：天策(傲血战意)\n使用间隔3分钟\n\n";
+        let extra = parse_item_info_desc(item_info);
+        assert_eq!(extra.max_strength, Some(8));
+        assert_eq!(extra.use_effect_text.as_deref(), Some(effect));
+        assert_eq!(extra.use_interval_text.as_deref(), Some("使用间隔3分钟"));
+        assert!(extra.big_enchant_text.is_none());
+    }
+
+    #[test]
+    fn 解析腰带大附魔与小附魔共存() {
+        let big = "释放伤害招式命中目标有20%几率使自身伤害获得不稳定的增益：有30%几率使最终伤害提高1%，有70%几率使最终伤害提高5%，持续8秒。该效果每30秒最多触发一次。名剑大会中无法生效。";
+        let desc = r#"<Text>text="体质提高405" font=106</Text><Text>text="需要等级50" font=106</Text><image>w=24 h=24 path="ui/Image/UICommon/FEPanel.UITex" frame=41</image><text>text="无双等级提高12" font=113</text><image>w=24 h=24 path="ui/Image/UICommon/FEPanel.UITex" frame=44</image><Text>text="释放伤害招式命中目标有20%几率使自身伤害获得不稳定的增益：有30%几率使最终伤害提高1%，有70%几率使最终伤害提高5%，持续8秒。该效果每30秒最多触发一次。名剑大会中无法生效。" font=113</Text><text>text="能激活套装属性的内功：唐门内功" font=100</text>"#;
+        let parsed = parse_equipment_desc(desc);
+        // 小附魔保持原解析位置；橙色触发说明单独保存，不再混入 special_text
+        assert_eq!(parsed.temporary_enchant_text.as_deref(), Some("无双等级提高12"));
+        assert_eq!(parsed.big_enchant_text.as_deref(), Some(big));
+        assert!(parsed.special_text.is_none());
+        assert!(parsed.use_effect_text.is_none());
+        assert!(parsed.use_interval_text.is_none());
+        // 大附魔长说明不能被当成装备属性
+        assert_eq!(parsed.attributes.len(), 1);
+        assert_eq!(parsed.attributes[0].name, "体质");
+
+        // 物品库说明用纯文本，需要等级之后紧跟小附魔属性行，再是触发说明
+        let item_info = format!(
+            "苍黎·缄影腰带\t装备栏精炼 6 / 6\n秘境挑战\n不可交易\n腰带\n体质提高405(+30)\n需要等级50\n无双等级提高12\n{}\n\n能激活套装属性的内功：唐门内功\n元元·掠隐(4/5)\n品质等级1110 (+83)\n装备分数1399 (+105+169)\n",
+            big
+        );
+        let extra = parse_item_info_desc(&item_info);
+        assert_eq!(extra.big_enchant_text.as_deref(), Some(big));
+        assert_eq!(extra.max_strength, Some(6));
+        assert!(extra.use_effect_text.is_none());
+    }
+
+    #[test]
+    fn 精炼上限在物品库说明中时回退() {
+        // 自身装备说明没有「装备栏精炼」行
+        let own = parse_equipment_desc(r#"<Text>text="体质提高340" font=106</Text><Text>text="需要等级50" font=106</Text>"#);
+        assert!(own.max_strength.is_none());
+        let item_info = parse_item_info_desc("斫崖转石\t装备栏精炼 6 / 8\n腰坠\n体质提高340(+26)\n需要等级50\n");
+        assert_eq!(item_info.max_strength, Some(8));
+        assert_eq!(own.max_strength.or(item_info.max_strength).unwrap_or(6), 8);
+
+        // 自身说明有精炼行时优先自身，不被物品库说明覆盖
+        let own_with_refine = parse_equipment_desc(r#"<Text>text="装备栏精炼 4 / 6" font=192</Text><Text>text="体质提高340" font=106</Text>"#);
+        assert_eq!(own_with_refine.max_strength.or(item_info.max_strength), Some(6));
+
+        // 两处都取不到时才回退 6
+        let item_info_without = parse_item_info_desc("普通装备\t品质等级1110\n");
+        assert!(item_info_without.max_strength.is_none());
+        assert_eq!(own.max_strength.or(item_info_without.max_strength).unwrap_or(6), 6);
+    }
+
+    #[test]
+    fn 马具使用提示不算特效说明() {
+        let desc = r#"<Text>text="需要等级50" font=106</Text><Text>text="使用：右键点击装备该马具" font=105</Text><Text>text="品质等级1110" font=163</Text>"#;
+        let parsed = parse_equipment_desc(desc);
+        assert!(parsed.use_effect_text.is_none());
+        assert!(parsed.use_interval_text.is_none());
+        assert!(parsed.big_enchant_text.is_none());
+        assert!(parsed.special_text.is_none());
+
+        let extra = parse_item_info_desc("厚皮鞍饰\t装备栏精炼 6 / 6\n马具\n使用：右键点击装备该马具\n");
+        assert!(extra.use_effect_text.is_none());
+        assert!(extra.use_interval_text.is_none());
+        assert!(extra.big_enchant_text.is_none());
+        assert_eq!(extra.max_strength, Some(6));
+    }
+
+    #[test]
+    fn 普通装备不带特效与附魔说明() {
+        let red = "若自身当前气血值不低于最大气血值的75%，则破防等级提高81点；气血低于该比例时效果消失。名剑大会中无法生效。";
+        let desc = r#"<Text>text="体质提高521" font=106</Text><Text>text="(+39)" font=192</Text><Text>text="需要等级50" font=106</Text><Text>text="若自身当前气血值不低于最大气血值的75%，则破防等级提高81点；气血低于该比例时效果消失。名剑大会中无法生效。"</Text><Text>text="品质等级1110" font=163</Text>"#;
+        let parsed = parse_equipment_desc(desc);
+        assert!(parsed.use_effect_text.is_none());
+        assert!(parsed.use_interval_text.is_none());
+        assert!(parsed.big_enchant_text.is_none());
+        assert!(parsed.temporary_enchant_text.is_none());
+        // 普通装备的原有红字说明行为保持不变
+        assert_eq!(parsed.special_text.as_deref(), Some(red));
+        assert_eq!(parsed.attributes.len(), 1);
+
+        let extra = parse_item_info_desc("普通装备\t装备栏精炼 6 / 6\n戒指\n体质提高11364(+852)\n需要等级130\n品质等级41400 (+3105)\n");
+        assert!(extra.use_effect_text.is_none());
+        assert!(extra.use_interval_text.is_none());
+        assert!(extra.big_enchant_text.is_none());
+        assert_eq!(extra.max_strength, Some(6));
     }
 
     #[test]

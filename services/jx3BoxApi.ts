@@ -497,6 +497,49 @@ export async function getEnchantStoneInfo(id: number): Promise<JX3EnchantStone |
     }
 }
 
+/** jx3box 附魔主表（/enchant/primary）：小附魔 / 大附魔 / 五彩石共用 */
+export interface JX3EnchantPrimary {
+    ID: number;
+    Name: string;
+    /** 附魔分类：1=小附魔，2=大附魔，3=五彩石 */
+    subtype: number;
+    /** 图标 frame ID（无图标时为 null） */
+    icon: number | null;
+    UIID: string | null;
+    AttriName: string | null;
+}
+
+/**
+ * 按 ID 批量查询附魔主表（小附魔 / 大附魔 / 五彩石），返回 ID → 记录 的 Map。
+ *
+ * 该接口返回裸数组，查不到的 ID 不在结果里；请求失败返回空 Map，调用方自行降级。
+ */
+export async function getEnchantPrimaryInfos(ids: number[]): Promise<Map<number, JX3EnchantPrimary>> {
+    const result = new Map<number, JX3EnchantPrimary>();
+    const uniqueIds = Array.from(new Set(ids.filter((id) => Number.isInteger(id) && id > 0)));
+    if (uniqueIds.length === 0) return result;
+    try {
+        const url = new URL('https://node.jx3box.com/enchant/primary');
+        uniqueIds.forEach((id) => url.searchParams.append('id', String(id)));
+        url.searchParams.append('client', 'std');
+        url.searchParams.append('page', '1');
+        url.searchParams.append('per', String(uniqueIds.length));
+        const response = await fetchWithSystemProxy(url.toString(), { method: 'GET' });
+        if (!response.ok) {
+            console.warn(`Failed to fetch enchant primary ${uniqueIds.join(',')}: ${response.status}`);
+            return result;
+        }
+        const data = await response.json() as JX3EnchantPrimary[] | { list?: JX3EnchantPrimary[] };
+        const list = Array.isArray(data) ? data : (data.list ?? []);
+        list.forEach((item) => {
+            if (Number.isInteger(item.ID)) result.set(item.ID, item);
+        });
+    } catch (error) {
+        console.warn('Error fetching enchant primary:', error);
+    }
+    return result;
+}
+
 /**
  * 读取当前赛季的试炼装备。
  *

@@ -57,11 +57,11 @@ export interface EquipmentItem {
   requireLevel: number | null;
   /** 临时附魔（小附魔）效果文本，如「外功攻击提高39」 */
   temporaryEnchantText: string | null;
-  /** 临时附魔（小附魔）物品 ID（jx3box 装备表，用于反查图标；无附魔为 0） */
+  /** 大附魔（橙色触发类说明）物品 ID（现对应茗伊 EquipItems.temporary_enchant；历史字段名沿用，用于反查图标；无附魔为 0） */
   temporaryEnchantItemId: number;
-  /** 大附魔效果文本，如「内功攻击提高849」 */
+  /** 历史字段：大附魔效果文本，如「内功攻击提高849」；仅部分说明会赋值，完整大附魔原文优先看 bigEnchantText，再回退 specialText */
   permanentEnchantText: string | null;
-  /** 大附魔物品 ID（jx3box 装备表，用于反查图标；无附魔为 0） */
+  /** 小附魔（蓝色图标）物品 ID（现对应茗伊 EquipItems.permanent_enchant；历史字段名沿用，用于反查图标；无附魔为 0） */
   permanentEnchantItemId: number;
   /** 五行石数量（仅颗数；茗伊编码含义未破解，等级无法显示） */
   diamondCount: number;
@@ -71,6 +71,14 @@ export interface EquipmentItem {
   maxStrength: number;
   /** 装备额外说明（游戏内红字，如触发条件类效果） */
   specialText: string | null;
+  /** 大附魔（橙色触发类）完整原文；旧数据可能缺失，此时可回退到 specialText 中非「使用：」的触发说明 */
+  bigEnchantText?: string | null;
+  /** 是否拥有可主动使用的特效（兼容旧数据时可回退判断 specialText / useEffectText） */
+  hasUseEffect?: boolean;
+  /** 特效装备的主动使用效果原文，如「使用：大幅提升自身全破防等级，持续15秒。名剑大会中无法生效。」 */
+  useEffectText?: string | null;
+  /** 特效装备的使用间隔原文，如「使用间隔3分钟」 */
+  useIntervalText?: string | null;
   /** 所属套装名称（非套装装备为空） */
   setName: string | null;
   /** 套装已激活件数 / 总件数，如 `4/5` */
@@ -180,6 +188,11 @@ export async function getRoleEquipment(
     });
     return { success: true, data };
   } catch (error) {
-    return { success: false, error: `读取角色装备失败: ${toMessage(error)}` };
+    const message = toMessage(error);
+    // 没有记录属于正常空态而非失败，原样透传「装备库中没有…」由调用方归为 empty。
+    if (message.startsWith('装备库中没有')) {
+      return { success: false, error: message };
+    }
+    return { success: false, error: `读取角色装备失败: ${message}` };
   }
 }

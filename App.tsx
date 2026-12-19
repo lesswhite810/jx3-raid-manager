@@ -8,6 +8,7 @@ import { IncomeDetail } from './components/IncomeDetail';
 import { AccountManager } from './components/AccountManager';
 import { RaidManager } from './components/RaidManager';
 import { SetupGuide } from './components/SetupGuide';
+import { RoleDetail } from './components/role-detail/RoleDetail';
 
 import { CrystalDetail } from './components/CrystalDetail';
 import { TrialFlipDetail } from './components/TrialFlipDetail';
@@ -127,6 +128,7 @@ function App() {
   const [config, setConfig] = useState<Config>(DEFAULT_CONFIG);
   const [editingRecord, setEditingRecord] = useState<RaidRecord | null>(null);
   const [editingBaizhanRecord, setEditingBaizhanRecord] = useState<BaizhanRecord | null>(null);
+  const [selectedRoleDetail, setSelectedRoleDetail] = useState<{ roleId: string; accountId: string } | null>(null);
   const [instanceTypes, setInstanceTypes] = useState<InstanceType[]>([]);
   const [updateRuntimeInfo, setUpdateRuntimeInfo] = useState<UpdateRuntimeInfo | null>(null);
   const [updateCheckResult, setUpdateCheckResult] = useState<UpdateCheckResult | null>(null);
@@ -860,6 +862,7 @@ function App() {
     setShowIncomeDetail(false);
     setShowCrystalDetail(false);
     setShowTrialFlipDetail(false);
+    setSelectedRoleDetail(null);
   };
 
   // 仅在浏览器环境中添加PWA相关事件监听
@@ -1052,6 +1055,32 @@ function App() {
       {/* Main Content */}
       <main className="flex-1 min-h-0 w-full mx-auto p-4 md:p-8 select-text flex flex-col overflow-hidden">
         <>
+            {selectedRoleDetail ? (
+              <RoleDetail
+                roleId={selectedRoleDetail.roleId}
+                accountId={selectedRoleDetail.accountId}
+                accounts={accounts}
+                records={records}
+                baizhanRecords={baizhanRecords}
+                trialRecords={trialRecords}
+                raids={raids}
+                equipments={equipments}
+                gameDirectory={appConfig.gameDirectory}
+                statsPeriod={dashboardStatsPeriod}
+                onStatsPeriodChange={setDashboardStatsPeriod}
+                onBack={() => setSelectedRoleDetail(null)}
+                onEditRecord={setEditingRecord}
+                onEditBaizhanRecord={setEditingBaizhanRecord}
+                onDeleteRecord={handleDeleteRecord}
+                onRefreshRecords={reloadRecords}
+                onOpenConfig={() => setIsConfigModalOpen(true)}
+                onGoRaidManager={() => {
+                  setSelectedRoleDetail(null);
+                  setActiveTab('raidManager');
+                }}
+              />
+            ) : (
+            <>
             {activeTab === 'dashboard' && (
               showIncomeDetail ? (
                 <IncomeDetail
@@ -1118,7 +1147,10 @@ function App() {
                 onRefreshBaizhanRecords={reloadBaizhanRecords}
                 onConfigChange={updateConfig}
                 trialInProgressList={trialInProgressList}
+                onOpenRoleDetail={row => setSelectedRoleDetail({ roleId: row.roleId, accountId: row.accountId })}
               />
+            )}
+            </>
             )}
         </>
       </main>

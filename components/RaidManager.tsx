@@ -53,6 +53,8 @@ interface RaidManagerProps {
   onReloadWeeklyRaids?: () => void;
   /** 正在打但尚未出终局的试炼列表（来自自动轮询扫描） */
   trialInProgressList?: TrialInProgressWithAccount[];
+  /** 点击 CD 概览中的角色名称时进入角色详情页 */
+  onOpenRoleDetail?: (row: CdOverviewRow) => void;
 }
 
 interface RaidCellAction {
@@ -95,6 +97,7 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
   weeklyRaidErrorDetail = null,
   onReloadWeeklyRaids,
   trialInProgressList,
+  onOpenRoleDetail,
 }) => {
   // 当前页面：概览（含 CD 概览表与赛季副本卡片）/ 试炼之地 / 百战 / 单个副本详情由 selectedRaid 控制。
   // 试炼之地与百战不再占据顶部页签，只通过 CD 概览表的列头进入。
@@ -919,6 +922,7 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
                 onOpenRaidCell={handleRaidCellClick}
                 onOpenTrialCell={handleTrialCellClick}
                 onOpenBaizhanCell={handleBaizhanCellClick}
+                onOpenRoleDetail={onOpenRoleDetail}
               />
             )
           )}
@@ -981,6 +985,7 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
               onOpenRaidCell={handleRaidCellClick}
               onOpenTrialCell={handleTrialCellClick}
               onOpenBaizhanCell={handleBaizhanCellClick}
+              onOpenRoleDetail={onOpenRoleDetail}
             />
           )}
 

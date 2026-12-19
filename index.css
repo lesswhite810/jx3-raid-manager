@@ -58,6 +58,12 @@
         --chart-income: 5 150 105;
         --chart-expense: 217 119 6;
         --radius: 0.5rem;
+        /* 装备品质色兜底（与亮色主题一致；仅限装备名 / 品质星 / 装备图标边框） */
+        --equip-quality-1: #c8c8c8;
+        --equip-quality-2: #2f9e44;
+        --equip-quality-3: #1971c2;
+        --equip-quality-4: #ae3ec9;
+        --equip-quality-5: #f08c00;
 
     }
 
@@ -101,6 +107,12 @@
         --info-strong: #1d4ed8;
         --neutral: #52525b;
         --neutral-soft: #f4f4f5;
+        /* 装备品质色（游戏定义，仅限装备名 / 品质星 / 装备图标边框，见 design-tokens §1.6） */
+        --equip-quality-1: #c8c8c8;
+        --equip-quality-2: #2f9e44;
+        --equip-quality-3: #1971c2;
+        --equip-quality-4: #ae3ec9;
+        --equip-quality-5: #f08c00;
 
     }
 
@@ -144,6 +156,12 @@
         --info-strong: #3e546a;
         --neutral: #6a6258;
         --neutral-soft: #ebe6db;
+        /* 装备品质色：亮色主题共用参考值（不参与江湖纸笺的收支语义） */
+        --equip-quality-1: #c8c8c8;
+        --equip-quality-2: #2f9e44;
+        --equip-quality-3: #1971c2;
+        --equip-quality-4: #ae3ec9;
+        --equip-quality-5: #f08c00;
         --shadow-flat: 0 1px 2px rgba(31, 26, 20, 0.04);
         --shadow-stack: 0 2px 6px rgba(31, 26, 20, 0.06);
         --shadow-modal: 0 6px 16px rgba(31, 26, 20, 0.08);
@@ -193,6 +211,12 @@
         --info-strong: #b3d0f7;
         --neutral: #9a9aa4;
         --neutral-soft: #26262b;
+        /* 装备品质色（暗色取值）：在 bg-surface #1f1f23 上对比度均 ≥ 4.5:1，1 品提亮到浅灰保证可读 */
+        --equip-quality-1: #e4e4e7;
+        --equip-quality-2: #6ee7a0;
+        --equip-quality-3: #7ab8ff;
+        --equip-quality-4: #e09bf2;
+        --equip-quality-5: #ffb454;
         --shadow-flat: 0 1px 2px rgba(0, 0, 0, 0.20);
         --shadow-stack: 0 2px 6px rgba(0, 0, 0, 0.28);
         --shadow-modal: 0 6px 16px rgba(0, 0, 0, 0.36);

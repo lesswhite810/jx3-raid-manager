@@ -253,6 +253,23 @@ className 字号判断
 - DEFAULT 保留：72 行（大字号 / 大图标 / 数据文件）
 - 设计哲学保持：提案基调色不变,仅补充深色派生
 
+#### 1.6 装备品质色（游戏定义，仅限装备名 / 品质星）
+
+以下 5 个颜色来自《剑网3》游戏内装备品质体系（白 / 绿 / 蓝 / 紫 / 橙），**不是新的业务语义色**，只用于装备区块中的装备名称、品质星级与装备图标边框；**禁止**用于按钮、Tag（含「特效」「未强化(限时)」等状态标签）、通用状态或链接。收支、成功、警示等语义仍使用 §1.4 的 `ds-success` / `ds-warning` / `ds-danger` / `ds-info`。
+
+| CSS 变量 | Tailwind 工具类（text / border） | 品质 | 亮色参考值 | 暗色取值 | 暗色对 `bg-surface`（#1f1f23）的对比度 |
+|---|---|---|---|---|---|
+| `--equip-quality-1` | `text-ds-quality-1` / `border-ds-quality-1` | 白（普通） | `#c8c8c8` | `#e4e4e7` | 12.94:1 |
+| `--equip-quality-2` | `text-ds-quality-2` / `border-ds-quality-2` | 绿（精巧） | `#2f9e44` | `#6ee7a0` | 10.64:1 |
+| `--equip-quality-3` | `text-ds-quality-3` / `border-ds-quality-3` | 蓝（珍奇） | `#1971c2` | `#7ab8ff` | 7.92:1 |
+| `--equip-quality-4` | `text-ds-quality-4` / `border-ds-quality-4` | 紫（稀有） | `#ae3ec9` | `#e09bf2` | 7.93:1 |
+| `--equip-quality-5` | `text-ds-quality-5` / `border-ds-quality-5` | 橙（史诗 / 传世） | `#f08c00` | `#ffb454` | 9.31:1 |
+
+- **定义位置**：`index.css` 的 `:root`、`[data-theme="original"]`、`[data-theme="jianghu"]`（亮色）与 `[data-theme="dark"]`（暗色）各定义 `--equip-quality-1..5`；`tailwind.config.js` 的 `theme.extend.colors.ds.quality` 按 `1..5` 映射 `var(--equip-quality-N)`，实际类名需完整写在源码中（便于 Tailwind 扫描），不要动态拼接字符串。
+- **暗色不可直接复用亮色值**：橙 / 蓝 / 紫 / 绿在深底上对比度不足，暗色统一取提亮后的色值，白（1 品）取 `#e4e4e7` 而非灰色，保证小字号（`text-xs` / `text-sm`）在 `bg-surface` 上对比度 ≥ 4.5:1。
+- **代码入口**：`utils/equipmentQuality.ts` 的 `qualityColor(star, qualityLevel)` 返回 `text-ds-quality-N`，`qualityBorderColor()` 返回 `border-ds-quality-N`；`star` 缺失（0 / null / 越界）时按 `qualityLevel` 的 1500 / 1200 / 600 分档回退，两者都缺失按 1 品。旧版装备弹窗因既有测试断言内联十六进制色，仅该弹窗通过 `qualityHexColor()` 复用同一分档函数，新组件不得再写 hex。
+- **禁止事项**：不得用品质橙（5 品）表达支出 / 警示，不得用 `ds-success` / `ds-warning` 替代品质色，不得在组件中硬编码 `#c8c8c8` 等十六进制品质色。
+
 
 ### 2. 几何 / 排版 token
 

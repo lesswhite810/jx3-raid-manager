@@ -75,6 +75,8 @@ interface RaidCdOverviewProps {
   onOpenTrialCell: (row: CdOverviewRow, status: CdCellStatus) => void;
   /** 点击百战单元格：待确认 / 已清 → 查看该角色的百战记录，其余 → 添加记录 */
   onOpenBaizhanCell: (row: CdOverviewRow, status: CdCellStatus) => void;
+  /** 点击角色名称单元格时进入该角色的详情页（不传时角色名保持纯文本） */
+  onOpenRoleDetail?: (row: CdOverviewRow) => void;
 }
 
 /** 单元格四态配色：与详情页卡片保持同一套语义（未清 success / 部分清 info / 待确认 warning / 完全清 neutral） */
@@ -225,6 +227,7 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
   onOpenRaidCell,
   onOpenTrialCell,
   onOpenBaizhanCell,
+  onOpenRoleDetail,
 }) => {
   const [onlyUncleared, setOnlyUncleared] = useState(false);
   // 心法 / 账号过滤：空字符串 = 不过滤（全部）。选项由当前行数据去重推导，不展示已无角色的心法或账号
@@ -760,19 +763,40 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
                     scope="row"
                     className="sticky left-0 z-10 bg-surface hover:bg-ds-surface-2 text-left font-normal px-3 py-2 border-b border-base min-w-[8rem]"
                   >
-                    <div className="flex items-center gap-1.5 text-ds-sm text-main">
-                      {row.martial && (
-                        <SectIcon
-                          sectName={row.martial}
-                          variant="image"
-                          size="xs"
-                          className="shrink-0"
-                        />
-                      )}
-                      <span className="truncate">
-                        {cleanRoleName(row.roleName)}·{getBaseServerName(row.server)}
-                      </span>
-                    </div>
+                    {onOpenRoleDetail ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenRoleDetail(row)}
+                        title={`查看 ${cleanRoleName(row.roleName)} 的角色详情`}
+                        className="inline-flex max-w-full items-center gap-1.5 rounded-tag text-left text-ds-sm text-main cursor-pointer hover:text-ds-success-strong hover:underline decoration-ds-success-soft underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong"
+                      >
+                        {row.martial && (
+                          <SectIcon
+                            sectName={row.martial}
+                            variant="image"
+                            size="xs"
+                            className="shrink-0"
+                          />
+                        )}
+                        <span className="truncate">
+                          {cleanRoleName(row.roleName)}·{getBaseServerName(row.server)}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5 text-ds-sm text-main">
+                        {row.martial && (
+                          <SectIcon
+                            sectName={row.martial}
+                            variant="image"
+                            size="xs"
+                            className="shrink-0"
+                          />
+                        )}
+                        <span className="truncate">
+                          {cleanRoleName(row.roleName)}·{getBaseServerName(row.server)}
+                        </span>
+                      </div>
+                    )}
                   </th>
                   <td className="text-right px-3 py-2 border-b border-l border-base text-ds-xs font-mono text-muted whitespace-nowrap">
                     {formatEquipmentScore(row.equipmentScore)}
