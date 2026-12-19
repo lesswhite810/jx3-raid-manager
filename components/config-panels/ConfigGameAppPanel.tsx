@@ -10,6 +10,7 @@ import { dropScannerService } from '../../services/dropScanner';
 import { useAppConfig } from '../../contexts/AppConfigContext';
 import { useDebug } from '../../contexts/DebugContext';
 import { ConfigSection, ConfigToggleRow } from './ConfigSection';
+import { ConfigAnnouncementSections } from './ConfigAnnouncementSections';
 import {
     ROW_CLASS,
     ROW_HINT_CLASS,
@@ -50,6 +51,10 @@ export interface ConfigGameAppPanelProps {
  * 原「游戏配置」与「自定义配置」合并而来：两者都是「这台机器上的运行环境与
  * 应用自身行为」，拆成两个面板反而让用户分不清某个开关该去哪找。合并后按
  * 归属分成四组：游戏 / 应用行为 / 界面 / 数据与维护。
+ *
+ * 「公告副本」随后也并入本面板（拆成 `ConfigAnnouncementSections`）：公告解析
+ * 出的是副本，改动它属于日常副本维护，单独占一个页签会让「这个副本哪来的」
+ * 与「怎么改」分成两处找。
  */
 export const ConfigGameAppPanel: React.FC<ConfigGameAppPanelProps> = ({
     currentSeason,
@@ -324,7 +329,7 @@ export const ConfigGameAppPanel: React.FC<ConfigGameAppPanelProps> = ({
                 </div>
                 <div className="min-w-0">
                     <h3 className="text-lg font-bold text-main">游戏与应用</h3>
-                    <p className="text-xs text-muted mt-0.5">游戏目录、自动识别、界面与数据存放位置</p>
+                    <p className="text-xs text-muted mt-0.5">游戏目录、自动识别、界面、公告副本与数据存放位置</p>
                 </div>
             </div>
 
@@ -538,6 +543,8 @@ export const ConfigGameAppPanel: React.FC<ConfigGameAppPanelProps> = ({
                         </div>
                     </div>
                 </ConfigSection>
+
+                <ConfigAnnouncementSections />
 
                 <ConfigSection title="数据与维护" hint="改动数据目录或重新初始化后需要重启应用。">
                     <div className={ROW_CLASS}>
