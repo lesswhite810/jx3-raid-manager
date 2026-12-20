@@ -100,9 +100,9 @@ describe('RoleEquipmentRow 折叠态四列紧凑行', () => {
     expect(markup).toContain('特效');
     expect(markup).toContain('>帽子<');
 
-    // 第二行：品质等级数字 + 仅绿色属性的短词（去「等级」、去重）
+    // 第二行：品质等级数字 + 仅绿色属性的短词（去「等级」、去「外功/内功」前缀、去重）
     expect(markup).toContain('1,110');
-    expect(markup).toContain('外功攻击');
+    expect(markup).toContain('攻击');
     expect(markup).not.toContain('体质');
     expect(markup).not.toContain('579');
     expect(markup).not.toContain('装备分数');
@@ -148,9 +148,9 @@ describe('RoleEquipmentRow 折叠态四列紧凑行', () => {
 
   it('第 4 列：附魔主表未命中时回退为属性短词，且不再显示 44 / 41 界面贴图', () => {
     const markup = renderRow({ temporaryEnchantItemId: 901, permanentEnchantItemId: 902 });
-    expect(markup).toContain('外功会心 · 外功攻击 · 外功会心效果');
+    expect(markup).toContain('会心 · 攻击 · 会心效果');
     expect(markup).toContain('全破防');
-    expect(markup).toContain('外功攻击');
+    expect(markup).toContain('攻击');
     expect(markup).not.toContain('https://icon.jx3box.com/icon/44.png');
     expect(markup).not.toContain('https://icon.jx3box.com/icon/41.png');
   });
@@ -193,11 +193,11 @@ describe('RoleEquipmentRow 折叠态四列紧凑行', () => {
     expect(expanded).toContain('装备分数 3,119（基础 2,398，精炼 +180，镶嵌 +541）');
     expect(expanded).toContain('体质 579');
     expect(expanded).toContain('(+43)');
-    expect(expanded).toContain('外功攻击 1,204');
-    expect(expanded).toContain('外功会心等级提高26');
+    expect(expanded).toContain('攻击 1,204');
+    expect(expanded).toContain('会心等级提高26');
     expect(expanded).toContain('力道提高？（空孔）');
     expect(expanded).not.toContain('茗伊记录的五行石颗数');
-    expect(expanded).toContain('外功会心 · 外功攻击 · 外功会心效果');
+    expect(expanded).toContain('会心 · 攻击 · 会心效果');
     expect(expanded).toContain('小附魔：');
     expect(expanded).toContain('大附魔：');
   });
@@ -210,7 +210,7 @@ describe('RoleEquipmentRow 折叠态四列紧凑行', () => {
     expect(expanded).toContain('whitespace-nowrap');
     // 两个属性都渲染出来，且不再用 flex-col 竖排
     expect(expanded).toContain('体质 579');
-    expect(expanded).toContain('外功攻击 1,204');
+    expect(expanded).toContain('攻击 1,204');
     expect(expanded).not.toContain('flex flex-col gap-y-0.5"><span class="shrink-0 font-medium text-muted">属性');
   });
 });

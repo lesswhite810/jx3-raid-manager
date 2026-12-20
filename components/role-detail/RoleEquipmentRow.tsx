@@ -20,6 +20,8 @@ import {
   getBigEnchantRawText,
   getSlotLabel,
   hasActiveUseEffect,
+  simplifyAttributeName,
+  simplifyAttributeNames,
   simplifyBigEnchantText,
   simplifyFeaEnchantLines,
   simplifySmallEnchantText,
@@ -83,13 +85,13 @@ const buildScoreLine = (item: EquipmentItem): string => {
   return segments.join(' · ');
 };
 
-/** 第二行属性短词：只取绿色（战斗）属性名，去掉「等级」二字，按出现顺序去重。 */
+/** 第二行属性短词：只取绿色（战斗）属性名，去掉「等级」二字与「外功/内功」前缀，按出现顺序去重。 */
 const getAttributeShortWords = (item: EquipmentItem): string[] => {
   const attributes = Array.isArray(item.attributes) ? item.attributes : [];
   const words: string[] = [];
   attributes.forEach((attribute) => {
     if (attribute.color !== 'green') return;
-    const word = (attribute.name ?? '').replace(/等级$/, '').trim();
+    const word = simplifyAttributeName((attribute.name ?? '').replace(/等级$/, '').trim());
     if (word.length > 0 && !words.includes(word)) words.push(word);
   });
   return words;
@@ -108,6 +110,11 @@ export interface RoleEquipmentRowProps {
   onToggle: () => void;
   /** 当前套装已穿戴的装备名集合，用于套装件高亮 */
   wornNames?: Set<string>;
+  /**
+   * 第 3 列（部位名 + 五行石）的固定宽度，由列表按全表最多孔数统一算出。
+   * 每行原本是独立栅格，列宽会随该行五行石颗数变化，导致部位名与附魔列左右漂移。
+   */
+  socketColumnWidth?: number;
 }
 
 export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
@@ -116,6 +123,7 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
   expanded,
   onToggle,
   wornNames,
+  socketColumnWidth,
 }) => {
   const idBase = useId();
   const nameId = `${idBase}-name`;
@@ -130,11 +138,21 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
   const attributes = Array.isArray(item.attributes) ? item.attributes : [];
   const sockets = Array.isArray(item.gemSockets) ? item.gemSockets : [];
   const equippedSockets = sockets.filter((socket) => !socket.isEmpty);
+  // 第 3 列统一宽度：每行独立栅格时列宽会跟着孔数变，1 孔 / 2 孔 / 3 孔行左边缘会错位。
+  const socketColumnStyle =
+    socketColumnWidth !== undefined && socketColumnWidth > 0
+      ? { width: `${socketColumnWidth}px` }
+      : undefined;
 
   const feaWords = simplifyFeaEnchantLines(item.feaEnchantLines);
   const smallEnchantShort = simplifySmallEnchantText(item.temporaryEnchantText);
   const bigEnchantShort = simplifyBigEnchantText(getBigEnchantRawText(item));
   const attributeWords = getAttributeShortWords(item);
+  // 展开区属性行的展示名：批量简化，「外功攻击」「内功攻击」撞名时后一条回退原名。
+  const attributeDisplayNames = useMemo(
+    () => simplifyAttributeNames(attributes.map((attribute) => attribute.name ?? '')),
+    [attributes],
+  );
 
   const enchantIds = useMemo(
     () =>
@@ -271,9 +289,9 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
         </div>
 
         {/* 第 3 列：部位名 + 已镶嵌五行石图标（固定 20px 行节拍，与第 4 列共用） */}
-        <div className="min-w-0 self-start">
+        <div className="min-w-0 self-start" style={socketColumnStyle}>
           <p className="text-xs leading-5 text-ds-fg">{slotLabel}</p>
-          <div className="flex min-h-5 flex-wrap items-center gap-1">
+          <div className="flex min-h-5 flex-nowrap items-center gap-1">
             {equippedSockets.map((socket, index) => (
               <FrameIcon
                 key={`${socket.iconFrame}-${index}`}
@@ -319,7 +337,7 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
                 {attributes.map((attribute, index) => (
                   <span key={`${attribute.name}-${index}`} className="whitespace-nowrap">
                     <span className="text-ds-fg">
-                      {`${attribute.name} ${formatEquipmentNumber(attribute.base)}`}
+                      {`${attributeDisplayNames[index] ?? simplifyAttributeName(attribute.name)} ${formatEquipmentNumber(attribute.base)}`}
                     </span>
                     {attribute.bonus > 0 && (
                       <span className="font-mono tabular-nums text-ds-success-strong">
@@ -342,6 +360,7 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
                   } else if (displayText.length === 0) {
                     displayText = '无';
                   }
+                  displayText = simplifyAttributeName(displayText);
                   return (
                     <span
                       key={`${socket.iconFrame}-${index}`}

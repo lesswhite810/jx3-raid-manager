@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type {
   EquipmentAttribute,
   EquipmentSuit,
@@ -6,7 +6,7 @@ import type {
 } from '../../services/equipmentLibrary';
 import { SectIcon } from '../SectIcon';
 import { FORCE_NAME_TO_ID } from '../../utils/sectConfig';
-import { formatEquipmentNumber, getSlotCountForForce } from '../../utils/equipmentSlots';
+import { formatEquipmentNumber, getSlotCountForForce, simplifyAttributeNames } from '../../utils/equipmentSlots';
 
 /** 桌面端（≥1024px）每组默认展示条数；窄屏每组 5 条。 */
 const WIDE_DEFAULT_LIMIT = 8;
@@ -59,6 +59,11 @@ const AttributeGroup: React.FC<{
   const [expanded, setExpanded] = useState(false);
   const overLimit = attributes.length > defaultLimit;
   const visible = expanded ? attributes : attributes.slice(0, defaultLimit);
+  // 按整组算展示名，避免「展开全部」后同名兜底结果变化导致名称跳动。
+  const displayNames = useMemo(
+    () => simplifyAttributeNames(attributes.map((attribute) => attribute.name ?? '')),
+    [attributes],
+  );
 
   return (
     <div>
@@ -69,7 +74,9 @@ const AttributeGroup: React.FC<{
             key={`${attribute.name}-${index}`}
             className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3"
           >
-            <span className="break-words text-xs leading-relaxed text-ds-fg">{attribute.name}</span>
+            <span className="break-words text-xs leading-relaxed text-ds-fg">
+              {displayNames[index] ?? attribute.name}
+            </span>
             <span className="whitespace-nowrap text-right font-mono text-xs tabular-nums leading-relaxed text-ds-fg">
               {formatEquipmentNumber(attribute.base)}
               {attribute.bonus > 0 && (

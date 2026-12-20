@@ -23,6 +23,26 @@ const getItemKey = (item: EquipmentItem, index: number): string => {
   return `slot:${item.slotIndex}:item:${item.itemId}:${item.jx3Id}:${index}`;
 };
 
+/** 五行石图标 20px + 间距 4px（与 RoleEquipmentRow 第 3 列的 `h-5 w-5` / `gap-1` 对应）。 */
+const SOCKET_ICON_SIZE = 20;
+const SOCKET_ICON_GAP = 4;
+
+/**
+ * 第 3 列（部位名 + 五行石）的固定宽度。
+ * 每个装备行是独立栅格，列宽 `auto` 会按该行孔数计算，导致 1 孔 / 2 孔 / 3 孔行的
+ * 部位名与右侧附魔列左右错位；这里按全表最多孔数算一次，所有行共用同一宽度。
+ */
+const getSocketColumnWidth = (items: EquipmentItem[]): number => {
+  let maxSockets = 0;
+  items.forEach((item) => {
+    const sockets = Array.isArray(item.gemSockets) ? item.gemSockets : [];
+    const equipped = sockets.filter((socket) => !socket.isEmpty).length;
+    if (equipped > maxSockets) maxSockets = equipped;
+  });
+  if (maxSockets === 0) return 0;
+  return maxSockets * SOCKET_ICON_SIZE + (maxSockets - 1) * SOCKET_ICON_GAP;
+};
+
 export const RoleEquipmentList: React.FC<RoleEquipmentListProps> = ({
   items,
   iconUrls,
@@ -57,6 +77,11 @@ export const RoleEquipmentList: React.FC<RoleEquipmentListProps> = ({
   const filledSlotCount = new Set(equippedEntries.map(({ item }) => item.slotIndex)).size;
   const skippedCount = Math.max(0, slotLimit - filledSlotCount);
 
+  const socketColumnWidth = useMemo(
+    () => getSocketColumnWidth(equippedEntries.map(({ item }) => item)),
+    [equippedEntries],
+  );
+
   return (
     <div className="space-y-1">
       {equippedEntries.map(({ item, key }) => {
@@ -69,6 +94,7 @@ export const RoleEquipmentList: React.FC<RoleEquipmentListProps> = ({
             expanded={expandedKey === key}
             onToggle={() => setExpandedKey((previous) => (previous === key ? null : key))}
             wornNames={wornNames}
+            socketColumnWidth={socketColumnWidth}
           />
         );
       })}

@@ -192,8 +192,46 @@ export const extractAttributeWords = (line: string): string[] => {
 };
 
 /**
- * 简化单行附魔 / 五彩石属性文本：去掉「提高 N」「(+N)」和「等级」二字。
- * 例：「外功攻击提高39」→「外功攻击」；「无双等级提高12」→「无双」。
+ * 展示用属性名简化：去掉「外功」「内功」前缀，只留「攻击」「会心」「破防等级」这类通用名。
+ *
+ * 例外：防御系保留前缀。同一张列表里「外功防御等级」和「内功防御等级」会同时出现，
+ * 去掉前缀会变成两个同名「防御等级」，反而更难区分，因此原样保留。
+ *
+ * 只用于展示层。`cleanAttributeName` / `extractAttributeWords` 是试炼之地装备筛选的
+ * 取值链路（筛选条件就叫「外功」「内功」），不要在这里改动它们。
+ */
+export const simplifyAttributeName = (raw: string): string => {
+  const name = raw.trim();
+  if (name.length === 0) return '';
+  if (/^(?:外功|内功)防御/.test(name)) return name;
+  return name.replace(/^(?:外功|内功)/, '').trim();
+};
+
+/**
+ * 批量简化属性名，并处理「简化后重名」的兜底。
+ *
+ * 极少数装备会同时带「外功攻击」和「内功攻击」，简化后都是「攻击」，
+ * 直接显示会变成两行同名、数值不同的属性。此时后出现的那条回退成原名，保证可区分。
+ */
+export const simplifyAttributeNames = (names: string[]): string[] => {
+  const used: string[] = [];
+  return names.map((name) => {
+    const simplified = simplifyAttributeName(name);
+    if (simplified.length === 0) return simplified;
+    if (!used.includes(simplified)) {
+      used.push(simplified);
+      return simplified;
+    }
+    const fallback = name.trim();
+    if (!used.includes(fallback)) used.push(fallback);
+    return fallback;
+  });
+};
+
+/**
+ * 简化单行附魔 / 五彩石属性文本：去掉「提高 N」「(+N)」和「等级」二字，
+ * 再去掉「外功」「内功」前缀（防御系除外）。
+ * 例：「外功攻击提高39」→「攻击」；「无双等级提高12」→「无双」。
  * 清理后为空时保留该行原文，不省略、不留空。
  */
 export const simplifyEnchantLine = (line: string): string => {
@@ -205,7 +243,7 @@ export const simplifyEnchantLine = (line: string): string => {
   text = text.replace(/[+＋]\s*\d+(?:\.\d+)?%?(?:\s*点)?/g, '');
   text = text.replace(/等级/g, '');
   text = text.replace(/[，,；;\s]+$/g, '').trim();
-  return text.length > 0 ? text : original;
+  return text.length > 0 ? simplifyAttributeName(text) : original;
 };
 
 /** 简化多行小附魔文本（每行取属性名，用「 · 」连接）；空文本返回 null。 */
@@ -220,6 +258,7 @@ export const simplifySmallEnchantText = (raw: string | null | undefined): string
 /**
  * 简化大附魔原文：提取「…等级提高」前的属性名，多条用「 · 」连接；
  * 某行提取不到属性名时保留该行完整原文。
+ * 提取到的属性名同样走 `simplifyAttributeName` 去掉「外功」「内功」前缀（防御系除外）。
  */
 export const simplifyBigEnchantText = (raw: string | null | undefined): string | null => {
   const text = (raw ?? '').trim();
@@ -230,7 +269,7 @@ export const simplifyBigEnchantText = (raw: string | null | undefined): string |
     .filter((line) => line.length > 0);
   const words: string[] = [];
   for (const line of lines) {
-    const attributes = extractAttributeWords(line);
+    const attributes = extractAttributeWords(line).map((word) => simplifyAttributeName(word));
     if (attributes.length === 0) {
       if (!words.includes(line)) words.push(line);
       continue;

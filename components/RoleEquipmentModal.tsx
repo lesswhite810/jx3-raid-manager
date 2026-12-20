@@ -23,6 +23,7 @@ import {
   getSpecialNoteRawText,
   getUseEffectRawText,
   getUseIntervalRawText,
+  simplifyAttributeNames,
   splitEffectSentences,
 } from '../utils/equipmentSlots';
 import { qualityHexColor } from '../utils/equipmentQuality';
@@ -141,6 +142,12 @@ export const ItemDetailCard: React.FC<{
     if (!wornNames || wornNames.size === 0) return false;
     return piece.split('/').some((alt) => wornNames.has(alt.trim()));
   };
+
+  // 属性名统一去掉「外功」「内功」前缀（防御系除外）；撞名时后一条回退原名。
+  const attributeDisplayNames = useMemo(
+    () => simplifyAttributeNames(item.attributes.map((attribute) => attribute.name ?? '')),
+    [item.attributes],
+  );
 
   if (variant === 'detail') {
     const smallEnchantRaw = (item.temporaryEnchantText ?? '').trim() || null;
@@ -307,7 +314,7 @@ export const ItemDetailCard: React.FC<{
 
     {item.attributes.length > 0 && (
       <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-        {item.attributes.map((attribute) => (
+        {item.attributes.map((attribute, index) => (
           <span
             key={`${attribute.name}-${attribute.base}`}
             className={
@@ -316,7 +323,7 @@ export const ItemDetailCard: React.FC<{
                 : 'whitespace-nowrap text-ds-xs leading-relaxed text-ds-fg'
             }
           >
-            {attribute.name}+
+            {attributeDisplayNames[index] ?? attribute.name}+
             <span className="font-mono tabular-nums font-medium">{formatNumber(attribute.base)}</span>
             {attribute.bonus > 0 && (
               <span className="ml-0.5 font-mono tabular-nums text-ds-success-strong">
@@ -500,31 +507,39 @@ export const ItemDetailCard: React.FC<{
 };
 
 /** 属性合计 */
-export const AttributeSummary: React.FC<{ attributes: EquipmentAttribute[] }> = ({ attributes }) => (
-  <div className="rounded-card border border-base bg-base/30 px-3 py-2">
-    <SectionLabel>属性合计</SectionLabel>
-    {attributes.length === 0 ? (
-      <p className="text-xs text-ds-fg-mute">该套装没有可统计的属性</p>
-    ) : (
-      <div className="flex flex-col gap-y-0.5">
-        {attributes.map((attribute) => (
-          <p
-            key={`${attribute.name}-${attribute.base}`}
-            className="text-ds-xs leading-relaxed text-ds-fg"
-          >
-            {attribute.name}+
-            <span className="font-mono tabular-nums font-medium">{formatNumber(attribute.base)}</span>
-            {attribute.bonus > 0 && (
-              <span className="ml-0.5 font-mono tabular-nums text-ds-success-strong">
-                (+{formatNumber(attribute.bonus)})
-              </span>
-            )}
-          </p>
-        ))}
-      </div>
-    )}
-  </div>
-);
+export const AttributeSummary: React.FC<{ attributes: EquipmentAttribute[] }> = ({ attributes }) => {
+  // 与装备行、物品卡保持同一套属性名简化规则。
+  const displayNames = useMemo(
+    () => simplifyAttributeNames(attributes.map((attribute) => attribute.name ?? '')),
+    [attributes],
+  );
+
+  return (
+    <div className="rounded-card border border-base bg-base/30 px-3 py-2">
+      <SectionLabel>属性合计</SectionLabel>
+      {attributes.length === 0 ? (
+        <p className="text-xs text-ds-fg-mute">该套装没有可统计的属性</p>
+      ) : (
+        <div className="flex flex-col gap-y-0.5">
+          {attributes.map((attribute, index) => (
+            <p
+              key={`${attribute.name}-${attribute.base}`}
+              className="text-ds-xs leading-relaxed text-ds-fg"
+            >
+              {displayNames[index] ?? attribute.name}+
+              <span className="font-mono tabular-nums font-medium">{formatNumber(attribute.base)}</span>
+              {attribute.bonus > 0 && (
+                <span className="ml-0.5 font-mono tabular-nums text-ds-success-strong">
+                  (+{formatNumber(attribute.bonus)})
+                </span>
+              )}
+            </p>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
 
 /** 一套装备：左侧装备栏 + 右侧物品详情 + 属性合计 */
 export const SuitPanel: React.FC<{
