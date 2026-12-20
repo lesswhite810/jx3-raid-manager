@@ -603,41 +603,43 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                                         {hasUnmatchedManualDraws && draw.source === 'manual' ? '手工翻牌（待归属）' : sameSecondReceipts ? '同秒翻牌收据' : `第 ${draw.sequence} 次翻牌`}
                                                                     </span>
                                                                     <span className="text-xs text-ds-fg-soft">{formatReceiptTime(draw.receiptTime)}</span>
-                                                                    {onUpdateDrawFlippedIndex ? (
-                                                                        <div className="flex flex-wrap items-center gap-1.5 sm:ml-auto" role="radiogroup" aria-label={`第 ${draw.sequence} 次翻牌的牌位`}>
-                                                                            <span className={`text-xs font-medium ${knownPosition ? 'text-ds-fg-soft' : 'text-ds-warning-strong'}`}>
-                                                                                {knownPosition ? '牌位' : '未选牌位'}
-                                                                            </span>
-                                                                            {[1, 2, 3, 4, 5].map(position => (
-                                                                                <button
-                                                                                    key={`${draw.id}-position-${position}`}
-                                                                                    type="button"
-                                                                                    role="radio"
-                                                                                    aria-checked={draw.flippedIndex === position}
-                                                                                    disabled={isUpdating}
-                                                                                    onClick={() => updateDrawFlippedIndex(record.id, draw, draw.flippedIndex === position ? null : position)}
-                                                                                    title={draw.flippedIndex === position ? `再次点击取消第 ${position} 张牌位` : `标记为第 ${position} 张牌位`}
-                                                                                    className={`rounded border px-2 py-1 text-ds-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60 ${draw.flippedIndex === position
-                                                                                        ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong'
-                                                                                        : 'border-base bg-surface text-main hover:bg-base'}`}
-                                                                                >
-                                                                                    第 {position} 张
-                                                                                </button>
-                                                                            ))}
-                                                                            {isUpdating && <span className="text-xs text-muted">保存中…</span>}
-                                                                        </div>
-                                                                    ) : (
+                                                                </div>
+                                                                {onUpdateDrawFlippedIndex ? (
+                                                                    <div className="mt-2 flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label={`第 ${draw.sequence} 次翻牌的牌位`}>
+                                                                        <span className={`text-xs font-medium ${knownPosition ? 'text-ds-fg-soft' : 'text-ds-warning-strong'}`}>
+                                                                            {knownPosition ? '牌位' : '未选牌位'}
+                                                                        </span>
+                                                                        {[1, 2, 3, 4, 5].map(position => (
+                                                                            <button
+                                                                                key={`${draw.id}-position-${position}`}
+                                                                                type="button"
+                                                                                role="radio"
+                                                                                aria-checked={draw.flippedIndex === position}
+                                                                                disabled={isUpdating}
+                                                                                onClick={() => updateDrawFlippedIndex(record.id, draw, draw.flippedIndex === position ? null : position)}
+                                                                                title={draw.flippedIndex === position ? `再次点击取消第 ${position} 张牌位` : `标记为第 ${position} 张牌位`}
+                                                                                className={`rounded border px-2 py-1 text-ds-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60 ${draw.flippedIndex === position
+                                                                                    ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong'
+                                                                                    : 'border-base bg-surface text-main hover:bg-base'}`}
+                                                                            >
+                                                                                第 {position} 张
+                                                                            </button>
+                                                                        ))}
+                                                                        {isUpdating && <span className="text-xs text-muted">保存中…</span>}
+                                                                    </div>
+                                                                ) : (
+                                                                    <div className="mt-2">
                                                                         <span className={`rounded px-2 py-0.5 text-xs font-medium ${knownPosition ? 'bg-ds-success-soft text-ds-success-strong' : 'bg-ds-warning-soft text-ds-warning-strong'}`}>
                                                                             {knownPosition ? `第 ${draw.flippedIndex} 张` : '牌位未知'}
                                                                         </span>
-                                                                    )}
-                                                                    <span className="text-xs text-ds-fg-soft">{staminaText}</span>
-                                                                </div>
+                                                                    </div>
+                                                                )}
                                                                 <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ds-fg-soft">
                                                                     <span className="font-medium">翻牌奖励：</span>
                                                                     {flipRewards.length > 0
                                                                         ? flipRewards.map((item, itemIndex) => <span key={`${draw.id}-flip-${itemIndex}`} className="rounded border border-base bg-surface px-1.5 py-0.5">{item.name} × {item.quantity}</span>)
                                                                         : <span>{hasObservedRewards ? '未识别到翻牌奖励' : '待确认'}</span>}
+                                                                    <span className="sm:ml-auto">{staminaText}</span>
                                                                 </div>
                                                                 {onUpdateDrawEquipment && (
                                                                     <TrialDrawEquipmentEditor

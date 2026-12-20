@@ -28,13 +28,25 @@ const getKnownFlippedIndex = (draw: TrialDraw): number | null => (
     draw.flippedIndex >= 1 && draw.flippedIndex <= 5 ? draw.flippedIndex : null
 );
 
+/**
+ * 打开装备选择时默认选中的张数。
+ * 只按「装备实际记在哪一张」推断：恰好一张已有装备时选它，其余情况不预选。
+ * 不能用 draw.flippedIndex 预选——牌位只说明本次翻开的是第几张，装备可能落在别的张上。
+ */
+export const getDefaultCardIndex = (draw: TrialDraw): number | null => {
+    const recordedCards = CARD_KEYS
+        .map((key, index) => (String(draw[key] || '').trim() ? index + 1 : null))
+        .filter((cardIndex): cardIndex is number => cardIndex !== null);
+    return recordedCards.length === 1 ? recordedCards[0] : null;
+};
+
 export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> = ({
     draw, equipments, catalogState, catalogMessage, findEquipmentById, onUpdateEquipment,
 }) => {
     const knownFlippedIndex = getKnownFlippedIndex(draw);
     const [isOpen, setIsOpen] = useState(false);
-    /** null 表示还没选牌位：未选时不允许直接落装备，避免静默默认到第 1 张。 */
-    const [selectedCard, setSelectedCard] = useState<number | null>(knownFlippedIndex);
+    /** null 表示还没选张数：未选时不允许直接落装备。 */
+    const [selectedCard, setSelectedCard] = useState<number | null>(getDefaultCardIndex(draw));
     const [savingCard, setSavingCard] = useState<number | null>(null);
     const [saveError, setSaveError] = useState<string | null>(null);
     const [lastSavedCard, setLastSavedCard] = useState<number | null>(null);
@@ -90,8 +102,8 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
         shouldRestoreFocusRef.current = true;
         setSaveError(null);
         setLastSavedCard(null);
-        // 每次打开都按当前记录的翻牌位重算：未知时保持「未选牌位」。
-        setSelectedCard(getKnownFlippedIndex(draw));
+        // 每次打开都按装备实际所在的张数重算，避免沿用上次的选择或误落到翻牌位。
+        setSelectedCard(getDefaultCardIndex(draw));
         setIsOpen(true);
     };
 
@@ -160,7 +172,7 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                             <h3 id={`trial-draw-equipment-title-${draw.id}`} className="flex items-center gap-2 text-[1rem] font-bold text-main">
                                 <Package className="h-4 w-4 text-primary" />选择装备
                                 <span className={`rounded-tag border px-2 py-0.5 text-xs font-normal ${selectedCard === null ? 'border-ds-warning-soft bg-ds-warning-soft text-ds-warning-strong' : 'border-base bg-surface text-muted'}`}>
-                                    {selectedCard === null ? '未选牌位' : `第 ${selectedCard} 张`}
+                                    {selectedCard === null ? '未选位置' : `第 ${selectedCard} 张`}
                                 </span>
                             </h3>
                             <button ref={closeButtonRef} type="button" disabled={isSaving} onClick={closeEditor} aria-label="关闭装备选择" className="rounded-tag p-1.5 text-muted transition-colors hover:bg-base hover:text-main disabled:cursor-not-allowed disabled:opacity-60">
@@ -171,13 +183,11 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                             <div className="rounded-card border border-base bg-surface p-2.5">
                                 <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
                                     <span className={`text-xs font-medium ${selectedCard === null ? 'text-ds-warning-strong' : 'text-ds-fg-soft'}`}>
-                                        {selectedCard === null ? '先选一个牌位，再挑装备' : '要补录的牌位'}
+                                        {selectedCard === null ? '先选装备出现在第几张' : '装备在第几张'}
                                     </span>
-                                    {knownFlippedIndex === null && (
-                                        <span className="text-ds-xs text-ds-warning-strong">本次翻牌位还未记录，关闭后可在翻牌行直接点选</span>
-                                    )}
+                                    <span className="text-ds-xs text-muted">按装备实际出现的位置选，标「翻牌」的是本次翻开的张数。</span>
                                 </div>
-                                <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="选择要补录的牌位">
+                                <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="选择装备所在的张数">
                                     {cards.map(card => (
                                         <button key={`${draw.id}-card-${card.cardIndex}`} type="button" disabled={isSaving}
                                             onClick={() => { setSelectedCard(card.cardIndex); setSaveError(null); setLastSavedCard(null); }}
@@ -191,10 +201,10 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                                     ))}
                                 </div>
                                 <div className="mt-2 flex min-h-5 items-center gap-1.5 text-xs text-muted" aria-live="polite">
-                                    {savingCard !== null && <><Loader2 className="h-3.5 w-3.5 animate-spin" />正在保存第 {savingCard} 张牌位…</>}
-                                    {!isSaving && lastSavedCard !== null && <><Check className="h-3.5 w-3.5 text-ds-success-strong" />第 {lastSavedCard} 张牌位已保存</>}
+                                    {savingCard !== null && <><Loader2 className="h-3.5 w-3.5 animate-spin" />正在保存第 {savingCard} 张的装备…</>}
+                                    {!isSaving && lastSavedCard !== null && <><Check className="h-3.5 w-3.5 text-ds-success-strong" />第 {lastSavedCard} 张的装备已保存</>}
                                     {!isSaving && lastSavedCard === null && selectedCardEntry && <span>当前第 {selectedCardEntry.cardIndex} 张：{selectedCardEntry.equipId ? '已记录装备，可重新选择或清空' : '尚未记录装备'}</span>}
-                                    {!isSaving && lastSavedCard === null && !selectedCardEntry && <span>尚未选择牌位，下面不会改动任何一张牌。</span>}
+                                    {!isSaving && lastSavedCard === null && !selectedCardEntry && <span>尚未选择位置，下面不会改动任何一张牌。</span>}
                                 </div>
                             </div>
                         </div>
@@ -212,8 +222,8 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                             ) : (
                                 <div className="flex h-full min-h-40 flex-col items-center justify-center gap-2 rounded-card border border-dashed border-base bg-surface/60 px-4 py-8 text-center">
                                     <Package className="h-6 w-6 text-muted" />
-                                    <p className="text-xs text-main">请先在上方选择要补录装备的牌位</p>
-                                    <p className="text-ds-xs text-muted">选好牌位后，这里才会列出可选的装备。</p>
+                                    <p className="text-xs text-main">请先在上方选择装备出现在第几张</p>
+                                    <p className="text-ds-xs text-muted">选好位置后，这里才会列出可选的装备。</p>
                                 </div>
                             )}
                         </div>
