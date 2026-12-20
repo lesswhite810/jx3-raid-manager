@@ -497,7 +497,9 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                     <div className={`flex items-center gap-1 rounded border px-2 py-0.5 text-xs ${missingDrawPositionCount > 0 && !hasUnmatchedManualDraws
                                                         ? 'border-ds-warning-soft bg-ds-warning-soft text-ds-warning-strong'
                                                         : 'border-base bg-base text-main'}`}>
-                                                        {hasUnmatchedManualDraws ? <span>日志 {autoDrawCount} 次 · 手工 {manualDrawCount} 条待归属</span> : <><span>翻牌</span><span className="font-bold">{draws.length} 次</span>{missingDrawPositionCount > 0 && <span>· {missingDrawPositionCount} 笔未选牌位</span>}</>}
+                                                        {hasUnmatchedManualDraws ? <span>日志 {autoDrawCount} 次 · 手工 {manualDrawCount} 条待归属</span> : <><span>翻牌</span><span className="font-bold">{draws.length} 次</span></>}
+                                                        {/* 未选牌位数量无论是否混入手工记录都要给出，避免展开后靠黄条再说一遍。 */}
+                                                        {missingDrawPositionCount > 0 && <span>· {missingDrawPositionCount} 笔未选牌位</span>}
                                                     </div>
                                                 ) : (
                                                     <div className={`flex items-center gap-1 rounded border px-2 py-0.5 text-xs ${hasKnownFlipPosition
@@ -555,13 +557,10 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                         onClick={() => setExpandedRecords(current => ({ ...current, [record.id]: !isDrawsExpanded }))}
                                                         className="flex w-full items-center justify-between gap-2 border-t border-base pt-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong">
                                                         <span className="text-sm font-semibold text-main">翻牌记录</span>
-                                                        <span className="flex items-center gap-1 text-xs text-muted">{hasUnmatchedManualDraws ? `日志 ${autoDrawCount} 次 · 手工 ${manualDrawCount} 条待归属` : `共 ${draws.length} 次`}<ChevronDown className={`h-4 w-4 transition-transform ${isDrawsExpanded ? 'rotate-180' : ''}`} /></span>
+                                                        {/* 次数已由上方徽标给出，这里只保留手工待归属这类徽标未覆盖的信息。 */}
+                                                        <span className="flex items-center gap-1 text-xs text-muted">{hasUnmatchedManualDraws && `日志 ${autoDrawCount} 次 · 手工 ${manualDrawCount} 条待归属`}<ChevronDown className={`h-4 w-4 transition-transform ${isDrawsExpanded ? 'rotate-180' : ''}`} /></span>
                                                     </button>
-                                                    {isDrawsExpanded && missingDrawPositionCount > 0 && (
-                                                        <p className="rounded border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-xs text-ds-warning-strong">
-                                                            还有 {missingDrawPositionCount} 次翻牌没选牌位，直接点对应行里的「第 N 张」补上即可。
-                                                        </p>
-                                                    )}
+                                                    {/* 未选牌位已在徽标计数、行内「未选牌位」标签上各提示一次，这里不再重复黄条。 */}
                                                     {isDrawsExpanded && hasUnmatchedManualDraws && <p className="rounded border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-xs text-ds-warning-strong">手工翻牌与日志记录可能重复，暂无法确定对应关系；手工明细已保留，统计暂以日志记录为准。</p>}
                                                     {isDrawsExpanded && draws.map((draw) => {
                                                         const drawKey = `${record.id}-${draw.id}`;
@@ -801,15 +800,7 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                     )}
                 </div>
 
-                {/* Footer Close Button */}
-                <div className="bg-base px-5 py-3 border-t border-base flex-shrink-0">
-                    <button
-                        onClick={onClose}
-                        className="w-full py-2.5 border border-base text-main rounded-card font-medium hover:bg-surface active:bg-base transition-all duration-200 flex items-center justify-center gap-2 text-sm"
-                    >
-                        关闭
-                    </button>
-                </div>
+                {/* 关闭入口统一由头部 X 承担，底部不再重复一个大按钮。 */}
             </div>
 
             {/* Delete Confirmation Dialog */}

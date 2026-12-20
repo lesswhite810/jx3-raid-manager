@@ -234,11 +234,12 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                         </div>
                         <div className="shrink-0 border-b border-base bg-base/30 px-4 py-3">
                             <div className="rounded-card border border-base bg-surface p-2.5">
+                                {/* 一行说清两件事：没选时提示去点，选了以后只留「翻牌」徽标的含义。 */}
                                 <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
                                     <span className={`text-xs font-medium ${selectedCard === null ? 'text-ds-warning-strong' : 'text-ds-fg-soft'}`}>
-                                        {selectedCard === null ? '先选装备出现在第几张' : '装备在第几张'}
+                                        {selectedCard === null ? '先点装备出现在第几张' : '装备在第几张'}
                                     </span>
-                                    <span className="text-ds-xs text-muted">按装备实际出现的位置选，标「翻牌」的是本次翻开的张数。</span>
+                                    <span className="text-ds-xs text-muted">「翻牌」= 本次翻开的张数</span>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="选择装备所在的张数">
                                     {cards.map(card => (
@@ -250,7 +251,8 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                                             <span className="font-medium">第 {card.cardIndex} 张</span>
                                             {card.isFlipped && <span className="ml-1 rounded bg-ds-success-soft px-1 text-ds-xs text-ds-success-strong">翻牌</span>}
                                             {draft[card.cardIndex] !== undefined && <span className="ml-1 rounded bg-ds-warning-soft px-1 text-ds-xs text-ds-warning-strong">待保存</span>}
-                                            <span className="ml-1 text-muted">{card.label}</span>
+                                            {/* 只在真有装备或目录异常时补名称；「未记录」这种空态每张都写一遍纯属噪音。 */}
+                                            {card.equipId ? <span className="ml-1 text-muted">{card.label}</span> : card.tone !== 'text-muted' && <span className={`ml-1 ${card.tone}`}>{card.label}</span>}
                                         </button>
                                     ))}
                                 </div>
@@ -270,8 +272,7 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                             ) : (
                                 <div className="flex h-full min-h-40 flex-col items-center justify-center gap-2 rounded-card border border-dashed border-base bg-surface/60 px-4 py-8 text-center">
                                     <Package className="h-6 w-6 text-muted" />
-                                    <p className="text-xs text-main">请先在上方选择装备出现在第几张</p>
-                                    <p className="text-ds-xs text-muted">选好位置后，这里才会列出可选的装备。</p>
+                                    <p className="text-xs text-main">先在上方点一张，再从这里挑装备</p>
                                 </div>
                             )}
                         </div>

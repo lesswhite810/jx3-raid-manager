@@ -1,6 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { Check, Loader2, Package, X } from 'lucide-react';
-import { DualRangeSlider } from './DualRangeSlider';
 import { JX3Equip } from '../services/jx3BoxApi';
 import {
     filterTrialDrawEquipments,
@@ -141,16 +140,8 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
     }
 
     return <div className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-muted">按条件筛选装备</span>
-            <span className="text-ds-xs text-muted">名称相近时可结合部位、绑定方式和属性筛选</span>
-            <span className="flex-1" />
-            <button type="button" onClick={clearFilters} className="rounded-tag border border-base bg-surface px-2 py-1.5 text-xs text-muted transition-colors hover:bg-base hover:text-main">
-                重置筛选
-            </button>
-        </div>
-
-        {levelBounds && appliedLevels && <div className="space-y-2 rounded-card border border-base bg-base/30 p-2.5">
+        {/* 品级用两个输入框直接写值，不再额外放一根滑块：同一数值不需要两套控件，滑块也无法用键盘操作。 */}
+        {levelBounds && appliedLevels && <div className="rounded-card border border-base bg-base/30 px-2.5 py-2">
             <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-medium text-ds-fg-soft">品级</span>
                 <label className="flex items-center gap-1 text-muted">
@@ -161,7 +152,7 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
                             commitLevelInput('min');
                             event.currentTarget.blur();
                         }
-                    }} aria-label="最低装备品级" aria-describedby={levelRangeDescriptionId} className="w-20 rounded-tag border border-base bg-surface px-2 py-1 text-xs text-main outline-none focus:border-ds-success focus:ring-2 focus:ring-ds-success-soft" />
+                    }} aria-label="最低装备品级" aria-describedby={levelRangeDescriptionId} className="w-16 rounded-tag border border-base bg-surface px-2 py-1 text-xs text-main outline-none focus:border-ds-success focus:ring-2 focus:ring-ds-success-soft" />
                     至
                 </label>
                 <label className="flex items-center gap-1 text-muted">
@@ -172,11 +163,14 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
                             commitLevelInput('max');
                             event.currentTarget.blur();
                         }
-                    }} aria-label="最高装备品级" aria-describedby={levelRangeDescriptionId} className="w-20 rounded-tag border border-base bg-surface px-2 py-1 text-xs text-main outline-none focus:border-ds-success focus:ring-2 focus:ring-ds-success-soft" />
+                    }} aria-label="最高装备品级" aria-describedby={levelRangeDescriptionId} className="w-16 rounded-tag border border-base bg-surface px-2 py-1 text-xs text-main outline-none focus:border-ds-success focus:ring-2 focus:ring-ds-success-soft" />
                 </label>
-                <span id={levelRangeDescriptionId} className="font-mono tabular-nums text-muted">可选 {levelBounds.min}–{levelBounds.max}</span>
+                <span id={levelRangeDescriptionId} className="sr-only">可选品级范围 {levelBounds.min} 至 {levelBounds.max}</span>
+                <span className="flex-1" />
+                <button type="button" onClick={clearFilters} className="rounded-tag border border-base bg-surface px-2 py-1 text-xs text-muted transition-colors hover:bg-base hover:text-main">
+                    重置
+                </button>
             </div>
-            {levelBounds.max > levelBounds.min && <DualRangeSlider min={levelBounds.min} max={levelBounds.max} value={appliedLevels} onChange={updateLevelRange} className="mx-1" />}
         </div>}
 
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="按部位筛选装备">
