@@ -568,6 +568,12 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
 
     const handleCardClick = (cardIdx: number) => {
         setSelectedCard(cardIdx);
+        // 翻开牌位还没选时，点某张卡补录装备就视为「本次翻开了这张」，
+        // 避免用户补完装备却漏掉牌位（保存时才被拦下）。
+        if (flipIndex === 0) {
+            setFlipIndex(cardIdx);
+            setHasExplicitFlipIndexChange(true);
+        }
         setShowEquipSelector(true);
     };
 
@@ -666,7 +672,13 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
             const flippedIndex = index === activeManualDrawIndex ? flipIndex : draft.flippedIndex;
             return flippedIndex >= 1 && flippedIndex <= 5;
         })) {
-            setError('请为每笔翻牌选择翻牌位后再保存');
+            const missingIndex = manualDraws.findIndex((draft, index) => {
+                const flippedIndex = index === activeManualDrawIndex ? flipIndex : draft.flippedIndex;
+                return !(flippedIndex >= 1 && flippedIndex <= 5);
+            });
+            setError(manualDraws.length > 1
+                ? `第 ${missingIndex + 1} 次翻牌还没选「翻开的是第几张牌」，请在卡牌下方点「标记翻开」后再保存`
+                : '还没选「这次翻开的是第几张牌」，请在卡牌下方点「标记翻开」后再保存');
             return;
         }
 
@@ -926,6 +938,9 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                             <p className="mt-1 text-xs leading-5">
                                 每次的牌位、装备、奖励和精力消耗均独立保存。请在“查看记录”中逐笔补录牌位和装备；此处只确认通关信息，不会修改任一翻牌明细。
                             </p>
+                            <p className="mt-1 text-xs leading-5">
+                                逐笔补录位置：先点记录上的「补录翻牌」展开翻牌明细，再在每一行里直接点「第 N 张」选牌位、点「补录装备」选装备。
+                            </p>
                         </div>
                     ) : (
                     <div className="space-y-4">
@@ -977,9 +992,15 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                             </h3>
                             <div className="text-xs text-muted flex items-center gap-1">
                                 <HelpCircle className="w-3 h-3" />
-                                点击卡牌设置装备
+                                点卡牌补录装备，点卡下方按钮选牌位
                             </div>
                         </div>
+                        {canEditManualDraws && flipIndex === 0 && (
+                            <div className="flex items-start gap-2 rounded-lg border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-xs text-ds-warning-strong" role="status">
+                                <HelpCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                <span>还没选「这次翻开的是第几张牌」。点任意一张卡下方的「标记翻开」即可，补录装备时点卡也会自动选中。</span>
+                            </div>
+                        )}
 
                         <div className="grid grid-cols-5 gap-3">
                             {[1, 2, 3, 4, 5].map(idx => {
@@ -1051,7 +1072,7 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                                                 ) : (
                                                     <div className="w-full h-full flex flex-col items-center justify-center gap-2 opacity-40 group-hover/card:opacity-60 transition-opacity">
                                                         <Package className="w-8 h-8" />
-                                                        <span className="text-ds-xs font-medium uppercase tracking-widest">Card {idx}</span>
+                                                        <span className="text-ds-xs font-medium tracking-widest">第 {idx} 张</span>
                                                     </div>
                                                 )}
                                             </div>
@@ -1144,7 +1165,9 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                         <div className="flex items-center justify-between border-b border-base bg-base/50 px-4 py-3">
                             <h3 className="flex items-center gap-2 text-[1rem] font-bold text-main">
                                 <Package className="h-4 w-4 text-primary" />选择装备
-                                <span className="rounded-tag border border-base bg-surface px-2 py-0.5 text-xs font-normal text-muted">#{selectedCard}</span>
+                                <span className="rounded-tag border border-base bg-surface px-2 py-0.5 text-xs font-normal text-muted">
+                                    {selectedCard === null ? '未选牌位' : `第 ${selectedCard} 张`}
+                                </span>
                             </h3>
                             <button type="button" onClick={() => setShowEquipSelector(false)} aria-label="关闭装备选择" className="rounded-tag p-1.5 text-muted transition-colors hover:bg-base hover:text-main">
                                 <X className="h-5 w-5" />

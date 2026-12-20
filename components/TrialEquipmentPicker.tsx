@@ -1,6 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { Check, Loader2, Package, X } from 'lucide-react';
-import { DualRangeSlider } from './DualRangeSlider';
 import { JX3Equip } from '../services/jx3BoxApi';
 import {
     filterTrialDrawEquipments,
@@ -9,7 +8,10 @@ import {
     getTrialDrawEquipmentLevelBounds,
     getTrialDrawEquipmentSlot,
     TRIAL_DRAW_ATTRIBUTE_FILTERS,
+    TRIAL_DRAW_SCHOOL_FILTERS,
+    TrialDrawSchoolFilter,
 } from '../utils/trialDrawEquipmentFilters';
+import { LevelRange, TrialLevelRangeSlider } from './TrialLevelRangeSlider';
 
 export type TrialEquipmentCatalogState = 'loading' | 'ready' | 'empty' | 'error';
 
@@ -31,10 +33,39 @@ const getInitialLevelRange = (bounds: { min: number; max: number } | null): { mi
     bounds ? { min: bounds.min, max: bounds.max } : null
 );
 
+/**
+ * 清空当前这张的装备。
+ *
+ * 原来是夹在筛选区和结果列表之间的一条整行黄底按钮，位置既不在「当前记了什么」旁边，
+ * 也不在操作结果旁边，视觉上像一条提示而不是按钮。改为跟随当前装备信息条出现，
+ * 让「看到现在记的是哪件」和「把这件清掉」在同一处发生。
+ */
 const EquipmentClearAction: React.FC<{ disabled: boolean; onClear: () => Promise<void> | void }> = ({ disabled, onClear }) => (
-    <button type="button" disabled={disabled} onClick={onClear} className="flex w-full items-center justify-center gap-1.5 rounded-tag border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-xs font-medium text-ds-warning-strong transition-colors hover:bg-ds-warning-soft/70 disabled:cursor-not-allowed disabled:opacity-60">
-        {disabled ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}清空当前牌位装备
+    <button type="button" disabled={disabled} onClick={onClear} className="inline-flex shrink-0 items-center gap-1 rounded-tag border border-ds-warning-soft bg-surface px-2 py-1 text-ds-xs font-medium text-ds-warning-strong transition-colors hover:bg-ds-warning-soft disabled:cursor-not-allowed disabled:opacity-60">
+        {disabled ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}清空这张的装备
     </button>
+);
+
+/**
+ * 「当前这张记的是哪件」+「清空」。
+ *
+ * 清空按钮原来单独占一条整行黄底，夹在筛选区和结果列表中间：既不在被清对象旁边，
+ * 也不在结果旁边，读起来像一条提示条而不是可点的操作。现在把它绑到当前装备这一行，
+ * 看到记的是哪件的同时就能清掉它，位置和语义都对齐。
+ */
+const SelectedEquipmentBar: React.FC<{
+    equipment: JX3Equip | null;
+    equipmentId: string;
+    disabled: boolean;
+    onClear: () => Promise<void> | void;
+}> = ({ equipment, equipmentId, disabled, onClear }) => (
+    <div className="flex flex-wrap items-center gap-2 rounded-card border border-ds-success-soft bg-ds-success-soft/60 px-2.5 py-2 text-xs">
+        <span className="font-medium text-ds-success-strong">当前这张</span>
+        <span className="min-w-0 flex-1 truncate text-main">
+            {equipment ? `${equipment.Name} · ${getTrialDrawEquipmentSlot(equipment)} · ${equipment.Level} 品` : `装备 ID ${equipmentId}`}
+        </span>
+        <EquipmentClearAction disabled={disabled} onClear={onClear} />
+    </div>
 );
 
 /**
@@ -55,9 +86,10 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
 }) => {
     const [selectedType, setSelectedType] = useState('全部');
     const [selectedBindType, setSelectedBindType] = useState<number | null>(null);
+    const [selectedSchool, setSelectedSchool] = useState<TrialDrawSchoolFilter>('全部');
     const [attributeFilters, setAttributeFilters] = useState<Set<string>>(new Set());
     const levelBounds = useMemo(() => getTrialDrawEquipmentLevelBounds(equipments), [equipments]);
-    const [selectedLevels, setSelectedLevels] = useState<{ min: number; max: number } | null>(() => getInitialLevelRange(levelBounds));
+    const [selectedLevels, setSelectedLevels] = useState<LevelRange | null>(() => getInitialLevelRange(levelBounds));
     const [minLevelInput, setMinLevelInput] = useState('');
     const [maxLevelInput, setMaxLevelInput] = useState('');
     const levelRangeDescriptionId = useId();
@@ -96,8 +128,9 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
         maxLevel: appliedLevels?.max ?? Number.MAX_SAFE_INTEGER,
         slot: selectedType,
         bindType: selectedBindType,
+        school: selectedSchool,
         attributes: attributeFilters,
-    }), [appliedLevels?.max, appliedLevels?.min, attributeFilters, equipments, selectedBindType, selectedType]);
+    }), [appliedLevels?.max, appliedLevels?.min, attributeFilters, equipments, selectedBindType, selectedSchool, selectedType]);
     const filteredEquipments = matchingEquipments.slice(0, maxResults);
 
     const updateLevelRange = (next: { min: number; max: number }) => {
@@ -125,11 +158,17 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
     const clearFilters = () => {
         setSelectedType('全部');
         setSelectedBindType(null);
+        setSelectedSchool('全部');
         setAttributeFilters(new Set());
         if (levelBounds) updateLevelRange({ min: levelBounds.min, max: levelBounds.max });
     };
 
-    const clearAction = selectedEquipmentId ? <EquipmentClearAction disabled={isSaving} onClear={onClear} /> : null;
+    const selectedEquipment = useMemo(() => (
+        selectedEquipmentId ? equipments.find(item => item.ID.toString() === selectedEquipmentId) ?? null : null
+    ), [equipments, selectedEquipmentId]);
+    const selectedBar = selectedEquipmentId ? (
+        <SelectedEquipmentBar equipment={selectedEquipment} equipmentId={selectedEquipmentId} disabled={isSaving} onClear={onClear} />
+    ) : null;
 
     if (catalogState !== 'ready') {
         const unavailableContent = catalogState === 'loading'
@@ -137,47 +176,54 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
             : catalogState === 'error'
                 ? <div className="rounded-card border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-600 dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-300">{catalogMessage || '装备目录读取失败，请关闭后重新打开记录窗口重试。'}</div>
                 : <div className="rounded-card border border-ds-warning-soft bg-ds-warning-soft px-3 py-2.5 text-sm text-ds-warning-strong">{catalogMessage || '当前赛季装备目录为空，暂时无法选择装备。'}</div>;
-        return <div className="space-y-3">{unavailableContent}{clearAction}</div>;
+        // 目录不可用时仍然要能清空已记错的装备，所以清空入口跟着当前装备条一起保留。
+        return <div className="space-y-3">{selectedBar}{unavailableContent}</div>;
     }
 
     return <div className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-muted">按条件筛选装备</span>
-            <span className="text-ds-xs text-muted">名称相近时可结合部位、绑定方式和属性筛选</span>
-            <span className="flex-1" />
-            <button type="button" onClick={clearFilters} className="rounded-tag border border-base bg-surface px-2 py-1.5 text-xs text-muted transition-colors hover:bg-base hover:text-main">
-                重置筛选
-            </button>
-        </div>
-
-        {levelBounds && appliedLevels && <div className="space-y-2 rounded-card border border-base bg-base/30 p-2.5">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-medium text-ds-fg-soft">品级</span>
-                <label className="flex items-center gap-1 text-muted">
-                    <span className="sr-only">最低装备品级</span>
-                    <input type="text" inputMode="numeric" value={minLevelInput} onChange={event => setMinLevelInput(event.target.value)} onBlur={() => commitLevelInput('min')} onKeyDown={event => {
-                        if (event.key === 'Enter') {
-                            event.preventDefault();
-                            commitLevelInput('min');
-                            event.currentTarget.blur();
-                        }
-                    }} aria-label="最低装备品级" aria-describedby={levelRangeDescriptionId} className="w-20 rounded-tag border border-base bg-surface px-2 py-1 text-xs text-main outline-none focus:border-ds-success focus:ring-2 focus:ring-ds-success-soft" />
-                    至
-                </label>
-                <label className="flex items-center gap-1 text-muted">
-                    <span className="sr-only">最高装备品级</span>
-                    <input type="text" inputMode="numeric" value={maxLevelInput} onChange={event => setMaxLevelInput(event.target.value)} onBlur={() => commitLevelInput('max')} onKeyDown={event => {
-                        if (event.key === 'Enter') {
-                            event.preventDefault();
-                            commitLevelInput('max');
-                            event.currentTarget.blur();
-                        }
-                    }} aria-label="最高装备品级" aria-describedby={levelRangeDescriptionId} className="w-20 rounded-tag border border-base bg-surface px-2 py-1 text-xs text-main outline-none focus:border-ds-success focus:ring-2 focus:ring-ds-success-soft" />
-                </label>
-                <span id={levelRangeDescriptionId} className="font-mono tabular-nums text-muted">可选 {levelBounds.min}–{levelBounds.max}</span>
+        {selectedBar}
+        {/* 品级：输入框与滑块同一行，改任一处另一处立刻跟上。
+            输入框本身就把当前区间写出来了，所以滑块右侧不再重复显示一遍「900 - 1280」。 */}
+        {levelBounds && appliedLevels && <div className="flex flex-wrap items-center gap-2 rounded-card border border-base bg-base/30 px-2.5 py-2 text-xs">
+            <span className="font-medium text-ds-fg-soft">品级</span>
+            <label className="flex items-center gap-1 text-muted">
+                <span className="sr-only">最低装备品级</span>
+                <input type="text" inputMode="numeric" value={minLevelInput} onChange={event => setMinLevelInput(event.target.value)} onBlur={() => commitLevelInput('min')} onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault();
+                        commitLevelInput('min');
+                        event.currentTarget.blur();
+                    }
+                }} aria-label="最低装备品级" aria-describedby={levelRangeDescriptionId} className="w-16 rounded-tag border border-base bg-surface px-2 py-1 text-xs text-main outline-none focus:border-ds-success focus:ring-2 focus:ring-ds-success-soft" />
+                至
+            </label>
+            <label className="flex items-center gap-1 text-muted">
+                <span className="sr-only">最高装备品级</span>
+                <input type="text" inputMode="numeric" value={maxLevelInput} onChange={event => setMaxLevelInput(event.target.value)} onBlur={() => commitLevelInput('max')} onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault();
+                        commitLevelInput('max');
+                        event.currentTarget.blur();
+                    }
+                }} aria-label="最高装备品级" aria-describedby={levelRangeDescriptionId} className="w-16 rounded-tag border border-base bg-surface px-2 py-1 text-xs text-main outline-none focus:border-ds-success focus:ring-2 focus:ring-ds-success-soft" />
+            </label>
+            <span id={levelRangeDescriptionId} className="sr-only">可选品级范围 {levelBounds.min} 至 {levelBounds.max}</span>
+            <div className="min-w-40 flex-1">
+                <TrialLevelRangeSlider bounds={levelBounds} value={appliedLevels} onChange={updateLevelRange} disabled={isSaving} />
             </div>
-            {levelBounds.max > levelBounds.min && <DualRangeSlider min={levelBounds.min} max={levelBounds.max} value={appliedLevels} onChange={updateLevelRange} className="mx-1" />}
+            <button type="button" onClick={clearFilters} className="rounded-tag border border-base bg-surface px-2 py-1 text-xs text-muted transition-colors hover:bg-base hover:text-main">
+                重置
+            </button>
         </div>}
+
+        {/* 内外功是派系归属（互斥），和下方可叠加的绿字属性分开，避免被当成同一类条件。
+            组标题不写「内外功」：选项本身就叫「外功」「内功」，标题只是把同一句话说两遍。 */}
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按内外功筛选装备">
+            {TRIAL_DRAW_SCHOOL_FILTERS.map(option => {
+                const selected = selectedSchool === option.key;
+                return <button key={option.key} type="button" onClick={() => setSelectedSchool(option.key)} aria-pressed={selected} className={`rounded-tag border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong ${selected ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong' : 'border-base bg-surface text-muted hover:bg-base'}`}>{option.label}</button>;
+            })}
+        </div>
 
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="按部位筛选装备">
             {types.map(type => {
@@ -188,7 +234,7 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
 
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="按绑定方式筛选装备">
             {[
-                { value: null, label: '全部绑定' },
+                { value: null, label: '全部' },
                 { value: 2, label: '装备后绑定' },
                 { value: 3, label: '拾取后绑定' },
             ].map(option => {
@@ -198,6 +244,8 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
         </div>
 
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="按属性筛选装备">
+            {/* 属性是多选，空集合就是「不筛」。给一个「全部」占位，和上面几组的读法一致。 */}
+            <button type="button" onClick={() => setAttributeFilters(new Set())} aria-pressed={attributeFilters.size === 0} className={`rounded-tag border px-2 py-1 text-ds-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong ${attributeFilters.size === 0 ? 'border-ds-success/40 bg-ds-success-soft text-ds-success-strong' : 'border-base bg-surface text-muted hover:bg-base'}`}>全部</button>
             {TRIAL_DRAW_ATTRIBUTE_FILTERS.map(filter => {
                 const selected = attributeFilters.has(filter.key);
                 return <button key={filter.key} type="button" onClick={() => setAttributeFilters(current => {
@@ -207,8 +255,6 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
                 })} aria-pressed={selected} className={`rounded-tag border px-2 py-1 text-ds-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong ${selected ? 'border-ds-success/40 bg-ds-success-soft text-ds-success-strong' : 'border-base bg-surface text-muted hover:bg-base'}`}>{filter.label}</button>;
             })}
         </div>
-
-        {clearAction}
 
         {filteredEquipments.length > 0 ? <div className="grid grid-cols-1 gap-2 pr-1 sm:grid-cols-2 lg:grid-cols-3">
             {filteredEquipments.map(item => {

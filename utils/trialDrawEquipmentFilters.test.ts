@@ -4,6 +4,7 @@ import {
   filterTrialDrawEquipments,
   getTrialDrawEquipmentAttributes,
   getTrialDrawEquipmentSlot,
+  TrialDrawEquipmentFilters,
 } from './trialDrawEquipmentFilters';
 
 const equipment = (overrides: Partial<JX3Equip>): JX3Equip => ({
@@ -18,9 +19,9 @@ const equipment = (overrides: Partial<JX3Equip>): JX3Equip => ({
   ...overrides,
 });
 
-const allFilters = (overrides = {}) => ({
+const allFilters = (overrides: Partial<TrialDrawEquipmentFilters> = {}): TrialDrawEquipmentFilters => ({
   query: '', minLevel: 900, maxLevel: 1280, slot: '全部', bindType: null,
-  attributes: new Set<string>(), ...overrides,
+  school: '全部', attributes: new Set<string>(), ...overrides,
 });
 
 describe('逐次翻牌装备筛选', () => {
@@ -56,7 +57,8 @@ describe('逐次翻牌装备筛选', () => {
   it('从魔法字段提取属性，支持属性组合筛选', () => {
     expect(getTrialDrawEquipmentAttributes(innerCritical)).toEqual(expect.arrayContaining(['内功', '会心', '无双']));
     expect(filterTrialDrawEquipments([innerCritical, outerOvercome, hiddenWeapon], allFilters({
-      attributes: new Set(['内功', '会心']),
+      school: '内功',
+      attributes: new Set(['会心']),
     }))).toEqual([innerCritical]);
   });
 
@@ -82,8 +84,21 @@ describe('逐次翻牌装备筛选', () => {
     });
     expect(filterTrialDrawEquipments(realCatalogEntries, allFilters({
       minLevel: 940,
-      attributes: new Set(['外功', '加速']),
+      school: '外功',
+      attributes: new Set(['加速']),
     }))).toEqual(realCatalogEntries);
+  });
+
+  it('内外功单独按派系过滤，不再混进可叠加的属性条件', () => {
+    expect(filterTrialDrawEquipments([innerCritical, outerOvercome, hiddenWeapon], allFilters({
+      school: '外功',
+    }))).toEqual([outerOvercome]);
+    expect(filterTrialDrawEquipments([innerCritical, outerOvercome, hiddenWeapon], allFilters({
+      school: '内功',
+    }))).toEqual([innerCritical]);
+    expect(filterTrialDrawEquipments([innerCritical, outerOvercome, hiddenWeapon], allFilters({
+      school: '全部',
+    }))).toHaveLength(3);
   });
 
   it('在已有魔法属性时仍合并 _Attrs 中有证据的绿字', () => {

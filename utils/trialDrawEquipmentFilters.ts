@@ -1,8 +1,6 @@
 import { JX3Equip, JX3EquipMagicType } from '../services/jx3BoxApi';
 
 export const TRIAL_DRAW_ATTRIBUTE_FILTERS = [
-  { key: '外功', label: '外功' },
-  { key: '内功', label: '内功' },
   { key: '会心', label: '会心' },
   { key: '会效', label: '会效' },
   { key: '破防', label: '破防' },
@@ -10,6 +8,19 @@ export const TRIAL_DRAW_ATTRIBUTE_FILTERS = [
   { key: '破招', label: '破招' },
   { key: '无双', label: '无双' },
 ] as const;
+
+/**
+ * 内外功是「这件装备属于哪一派系」的互斥归属，不是可以叠加的绿字属性。
+ * 单独一组单选，避免和会心、破防等多选属性混在一排里被误当成可叠加条件。
+ */
+export const TRIAL_DRAW_SCHOOL_FILTERS = [
+  // 组标题已经写了「内外功」，首个选项再写「全部内外功」就是同一句话说两遍，直接写「全部」。
+  { key: '全部', label: '全部' },
+  { key: '外功', label: '外功' },
+  { key: '内功', label: '内功' },
+] as const;
+
+export type TrialDrawSchoolFilter = typeof TRIAL_DRAW_SCHOOL_FILTERS[number]['key'];
 
 const ATTRIBUTE_LABELS: Record<string, string> = {
   atPhysicsAttackPowerBase: '外功',
@@ -45,6 +56,8 @@ export interface TrialDrawEquipmentFilters {
   maxLevel: number;
   slot: string;
   bindType: number | null;
+  /** 内外功归属，单选；与可叠加的绿字属性分开判断。 */
+  school: TrialDrawSchoolFilter;
   attributes: ReadonlySet<string>;
 }
 
@@ -133,6 +146,7 @@ export const filterTrialDrawEquipments = (
     if (!Number.isFinite(level) || level < filters.minLevel || level > filters.maxLevel) return false;
     if (filters.slot !== '全部' && slot !== filters.slot) return false;
     if (filters.bindType !== null && Number(item.BindType) !== filters.bindType) return false;
+    if (filters.school !== '全部' && !attributes.includes(filters.school)) return false;
     if (!Array.from(filters.attributes).every(attribute => attributes.includes(attribute))) return false;
     if (!term) return true;
     const searchableText = [item.Name, item.ID, slot, attributes.join(' '), bindLabel, level]

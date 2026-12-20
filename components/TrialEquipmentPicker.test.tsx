@@ -18,12 +18,12 @@ const renderPicker = (catalogState: TrialEquipmentCatalogState, selectedEquipmen
 describe('TrialEquipmentPicker unavailable catalog actions', () => {
     it.each<TrialEquipmentCatalogState>(['loading', 'error', 'empty'])('keeps the clear action when %s', catalogState => {
         const markup = renderPicker(catalogState);
-        expect(markup).toContain('清空当前牌位装备');
+        expect(markup).toContain('清空这张的装备');
         expect(markup).not.toContain('disabled=""');
     });
 
     it('disables the clear action only while saving', () => {
         expect(renderPicker('error', '51443', true)).toContain('disabled=""');
-        expect(renderPicker('empty', '')).not.toContain('清空当前牌位装备');
+        expect(renderPicker('empty', '')).not.toContain('清空这张的装备');
     });
 });
