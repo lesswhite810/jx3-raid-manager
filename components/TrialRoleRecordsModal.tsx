@@ -179,7 +179,6 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
     const [equipments, setEquipments] = useState<JX3Equip[]>([]);
     const [equipmentCatalogState, setEquipmentCatalogState] = useState<EquipmentCatalogState>('loading');
     const [equipmentCatalogMessage, setEquipmentCatalogMessage] = useState<string | null>(null);
-    const [editingDrawKey, setEditingDrawKey] = useState<string | null>(null);
     const [updatingDrawKey, setUpdatingDrawKey] = useState<string | null>(null);
     const [drawUpdateError, setDrawUpdateError] = useState<string | null>(null);
     // 只记录用户手动切换的状态；未操作过的自动记录按核对情况决定默认展开。
@@ -292,7 +291,6 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
         setDrawUpdateError(null);
         try {
             await onUpdateDrawFlippedIndex(recordId, draw.id, flippedIndex);
-            setEditingDrawKey(null);
         } catch (error) {
             console.error('补录翻牌位失败:', error);
             setDrawUpdateError('补录牌位失败，请重试');
@@ -467,6 +465,9 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                 const hasAutomaticDraws = record.source === 'auto' || autoDrawCount > 0;
                                 const isDrawsExpanded = expandedRecords[record.id] ?? (!hasAutomaticDraws || needsReview);
                                 const hasKnownFlipPosition = record.flippedIndex >= 1 && record.flippedIndex <= 5;
+                                // 已确认但仍有翻牌没选牌位时，这里直接告诉用户还差几笔，
+                                // 不用逐行展开翻牌记录去数。
+                                const missingDrawPositionCount = draws.filter(draw => !(draw.flippedIndex >= 1 && draw.flippedIndex <= 5)).length;
                                 return (
                                 <div
                                     key={record.id}
@@ -493,8 +494,10 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                     </span>
                                                 </div>
                                                 {hasDraws ? (
-                                                    <div className="flex items-center gap-1 rounded border border-base bg-base px-2 py-0.5 text-xs text-main">
-                                                        {hasUnmatchedManualDraws ? <span>日志 {autoDrawCount} 次 · 手工 {manualDrawCount} 条待归属</span> : <><span>翻牌</span><span className="font-bold">{draws.length} 次</span></>}
+                                                    <div className={`flex items-center gap-1 rounded border px-2 py-0.5 text-xs ${missingDrawPositionCount > 0 && !hasUnmatchedManualDraws
+                                                        ? 'border-ds-warning-soft bg-ds-warning-soft text-ds-warning-strong'
+                                                        : 'border-base bg-base text-main'}`}>
+                                                        {hasUnmatchedManualDraws ? <span>日志 {autoDrawCount} 次 · 手工 {manualDrawCount} 条待归属</span> : <><span>翻牌</span><span className="font-bold">{draws.length} 次</span>{missingDrawPositionCount > 0 && <span>· {missingDrawPositionCount} 笔未选牌位</span>}</>}
                                                     </div>
                                                 ) : (
                                                     <div className={`flex items-center gap-1 rounded border px-2 py-0.5 text-xs ${hasKnownFlipPosition
@@ -554,10 +557,14 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                         <span className="text-sm font-semibold text-main">翻牌记录</span>
                                                         <span className="flex items-center gap-1 text-xs text-muted">{hasUnmatchedManualDraws ? `日志 ${autoDrawCount} 次 · 手工 ${manualDrawCount} 条待归属` : `共 ${draws.length} 次`}<ChevronDown className={`h-4 w-4 transition-transform ${isDrawsExpanded ? 'rotate-180' : ''}`} /></span>
                                                     </button>
+                                                    {isDrawsExpanded && missingDrawPositionCount > 0 && (
+                                                        <p className="rounded border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-xs text-ds-warning-strong">
+                                                            还有 {missingDrawPositionCount} 次翻牌没选牌位，直接点对应行里的「第 N 张」补上即可。
+                                                        </p>
+                                                    )}
                                                     {isDrawsExpanded && hasUnmatchedManualDraws && <p className="rounded border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-xs text-ds-warning-strong">手工翻牌与日志记录可能重复，暂无法确定对应关系；手工明细已保留，统计暂以日志记录为准。</p>}
                                                     {isDrawsExpanded && draws.map((draw) => {
                                                         const drawKey = `${record.id}-${draw.id}`;
-                                                        const isEditing = editingDrawKey === drawKey;
                                                         const isUpdating = updatingDrawKey === drawKey;
                                                         const knownPosition = draw.flippedIndex >= 1 && draw.flippedIndex <= 5;
                                                         const sameSecondReceipts = draw.source !== 'manual' && Boolean(draw.receiptTime) && draw.receiptTime !== '0'
@@ -595,26 +602,36 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                                     <span className="font-medium text-main">
                                                                         {hasUnmatchedManualDraws && draw.source === 'manual' ? '手工翻牌（待归属）' : sameSecondReceipts ? '同秒翻牌收据' : `第 ${draw.sequence} 次翻牌`}
                                                                     </span>
-                                                                    <span className="text-ds-fg-soft">{formatReceiptTime(draw.receiptTime)}</span>
-                                                                    <span className={`rounded px-2 py-0.5 text-xs font-medium ${knownPosition ? 'bg-ds-success-soft text-ds-success-strong' : 'bg-ds-warning-soft text-ds-warning-strong'}`}>
-                                                                        {knownPosition ? `第 ${draw.flippedIndex} 张` : '牌位未知'}
-                                                                    </span>
-                                                                    <span className="text-xs text-ds-fg-soft">{staminaText}</span>
-                                                                    {onUpdateDrawFlippedIndex && (
-                                                                        <button
-                                                                            type="button"
-                                                                            disabled={isUpdating}
-                                                                            onClick={() => {
-                                                                                setDrawUpdateError(null);
-                                                                                setEditingDrawKey(isEditing ? null : drawKey);
-                                                                            }}
-                                                                            className={`sm:ml-auto inline-flex w-32 max-w-full items-center justify-center rounded border px-3 py-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60 ${!isEditing && !knownPosition
-                                                                                ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong hover:bg-ds-success-soft/70'
-                                                                                : 'border-base bg-surface text-main hover:bg-base'}`}
-                                                                        >
-                                                                            {isUpdating ? '保存中…' : isEditing ? '收起补录' : knownPosition ? '修改牌位' : '补录牌位'}
-                                                                        </button>
+                                                                    <span className="text-xs text-ds-fg-soft">{formatReceiptTime(draw.receiptTime)}</span>
+                                                                    {onUpdateDrawFlippedIndex ? (
+                                                                        <div className="flex flex-wrap items-center gap-1.5 sm:ml-auto" role="radiogroup" aria-label={`第 ${draw.sequence} 次翻牌的牌位`}>
+                                                                            <span className={`text-xs font-medium ${knownPosition ? 'text-ds-fg-soft' : 'text-ds-warning-strong'}`}>
+                                                                                {knownPosition ? '牌位' : '未选牌位'}
+                                                                            </span>
+                                                                            {[1, 2, 3, 4, 5].map(position => (
+                                                                                <button
+                                                                                    key={`${draw.id}-position-${position}`}
+                                                                                    type="button"
+                                                                                    role="radio"
+                                                                                    aria-checked={draw.flippedIndex === position}
+                                                                                    disabled={isUpdating}
+                                                                                    onClick={() => updateDrawFlippedIndex(record.id, draw, draw.flippedIndex === position ? null : position)}
+                                                                                    title={draw.flippedIndex === position ? `再次点击取消第 ${position} 张牌位` : `标记为第 ${position} 张牌位`}
+                                                                                    className={`rounded border px-2 py-1 text-ds-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60 ${draw.flippedIndex === position
+                                                                                        ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong'
+                                                                                        : 'border-base bg-surface text-main hover:bg-base'}`}
+                                                                                >
+                                                                                    第 {position} 张
+                                                                                </button>
+                                                                            ))}
+                                                                            {isUpdating && <span className="text-xs text-muted">保存中…</span>}
+                                                                        </div>
+                                                                    ) : (
+                                                                        <span className={`rounded px-2 py-0.5 text-xs font-medium ${knownPosition ? 'bg-ds-success-soft text-ds-success-strong' : 'bg-ds-warning-soft text-ds-warning-strong'}`}>
+                                                                            {knownPosition ? `第 ${draw.flippedIndex} 张` : '牌位未知'}
+                                                                        </span>
                                                                     )}
+                                                                    <span className="text-xs text-ds-fg-soft">{staminaText}</span>
                                                                 </div>
                                                                 <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ds-fg-soft">
                                                                     <span className="font-medium">翻牌奖励：</span>
@@ -639,28 +656,8 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                                         <span className="font-medium">已识别装备：</span>
                                                                         {cardEntries.map(({ cardIndex, equip }) => (
                                                                             <span key={`${draw.id}-card-${cardIndex}`} className={cardIndex === draw.flippedIndex ? 'text-ds-success-strong' : undefined}>
-                                                                                卡 {cardIndex}：{equip?.Name || (equipmentCatalogState === 'loading' ? '装备目录加载中' : '装备目录未找到')}
+                                                                                第 {cardIndex} 张：{equip?.Name || (equipmentCatalogState === 'loading' ? '装备目录加载中' : '装备目录未找到')}
                                                                             </span>
-                                                                        ))}
-                                                                    </div>
-                                                                )}
-                                                                {isEditing && (
-                                                                    <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-base/60 pt-2">
-                                                                        <span className="mr-1 text-muted">本次牌位：</span>
-                                                                        {[1, 2, 3, 4, 5].map(position => (
-                                                                            <button
-                                                                                key={`${draw.id}-position-${position}`}
-                                                                                type="button"
-                                                                                disabled={isUpdating}
-                                                                                onClick={() => updateDrawFlippedIndex(record.id, draw, draw.flippedIndex === position ? null : position)}
-                                                                                aria-pressed={draw.flippedIndex === position}
-                                                                                title={draw.flippedIndex === position ? `再次点击取消第 ${position} 张牌位` : `标记为第 ${position} 张牌位`}
-                                                                                className={`rounded border px-2 py-1 text-ds-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60 ${draw.flippedIndex === position
-                                                                                    ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong'
-                                                                                    : 'border-base bg-surface text-main hover:bg-base'}`}
-                                                                            >
-                                                                                第 {position} 张
-                                                                            </button>
                                                                         ))}
                                                                     </div>
                                                                 )}
@@ -711,7 +708,7 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                         <div className="space-y-2">
                                                             {missingEquipmentEntries.map(entry => (
                                                                 <div key={`${record.id}-missing-${entry.cardIndex}`} className="flex items-center gap-2 rounded-lg border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-xs text-ds-warning-strong">
-                                                                    卡 {entry.cardIndex} 已记录装备 ID「{entry.equipId}」，{equipmentCatalogState === 'loading'
+                                                                    第 {entry.cardIndex} 张已记录装备 ID「{entry.equipId}」，{equipmentCatalogState === 'loading'
                                                                         ? '装备目录加载中'
                                                                         : equipmentCatalogState === 'error'
                                                                             ? '装备目录读取失败，已保留原始识别结果'
@@ -734,7 +731,7 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                                             ) : (
                                                                                 <Circle className="w-4 h-4 text-muted" />
                                                                             )}
-                                                                            <span className="text-ds-xs text-muted whitespace-nowrap">卡{cardIndex}</span>
+                                                                            <span className="text-ds-xs text-muted whitespace-nowrap">第{cardIndex}张</span>
                                                                         </div>
                                                                         {iconUrl && (
                                                                             <div className="w-8 h-8 rounded border border-base bg-base overflow-hidden flex-shrink-0">
