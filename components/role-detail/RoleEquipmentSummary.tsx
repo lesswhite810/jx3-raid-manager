@@ -69,7 +69,9 @@ const AttributeGroup: React.FC<{
             key={`${attribute.name}-${index}`}
             className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3"
           >
-            <span className="break-words text-xs leading-relaxed text-ds-fg">{attribute.name}</span>
+            <span className="break-words text-xs leading-relaxed text-ds-fg">
+              {attribute.name}
+            </span>
             <span className="whitespace-nowrap text-right font-mono text-xs tabular-nums leading-relaxed text-ds-fg">
               {formatEquipmentNumber(attribute.base)}
               {attribute.bonus > 0 && (

@@ -341,7 +341,8 @@ describe('ItemDetailCard 物品浮层', () => {
     );
 
     expect(markup).toContain('体质');
-    expect(markup).toContain('外功攻击');
+    // 装备详情保留游戏内原始属性名，不去「外功」前缀
+    expect(markup).toContain('外功攻击+<span class="font-mono tabular-nums font-medium">990</span>');
   });
 
   it('不显示五行石颗数文字，套装激活状态用 (N/M) 呈现', () => {

@@ -100,9 +100,10 @@ describe('RoleEquipmentRow 折叠态四列紧凑行', () => {
     expect(markup).toContain('特效');
     expect(markup).toContain('>帽子<');
 
-    // 第二行：品质等级数字 + 仅绿色属性的短词（去「等级」、去重）
+    // 第二行：品质等级数字 + 仅绿色属性的短词（去「等级」、去「外功/内功」前缀、去重）
     expect(markup).toContain('1,110');
-    expect(markup).toContain('外功攻击');
+    // 该装备只有「外功攻击」一个绿色属性：剔除攻击类后没有短词可留，回退保留，避免空行
+    expect(markup).toContain('攻击');
     expect(markup).not.toContain('体质');
     expect(markup).not.toContain('579');
     expect(markup).not.toContain('装备分数');
@@ -113,6 +114,23 @@ describe('RoleEquipmentRow 折叠态四列紧凑行', () => {
     const withIcon = renderRow({}, { iconUrl: 'https://icon.jx3box.com/icon/5001.png' });
     expect(withIcon).toContain('<img src="https://icon.jx3box.com/icon/5001.png"');
     expect(withIcon).toContain('alt="流云冠"');
+  });
+
+  it('第二行摘要剔除攻击类短词，只留能区分的战斗属性名', () => {
+    const markup = renderRow({
+      attributes: [
+        { name: '体质', base: 579, bonus: 43, color: 'white' },
+        { name: '外功攻击', base: 1204, bonus: 0, color: 'green' },
+        { name: '无双等级', base: 322, bonus: 0, color: 'green' },
+        { name: '破防等级', base: 188, bonus: 0, color: 'green' },
+      ],
+    });
+    // 摘要行短词：攻击类被剔除，只留无双、破防
+    expect(markup).toContain('>无双、破防<');
+    expect(markup).not.toContain('>攻击、');
+    expect(markup).not.toContain('、攻击<');
+    // 白色基础属性仍不进摘要行
+    expect(markup).not.toContain('体质');
   });
 
   it('第 3 列：只显示已镶嵌五行石图标（无文字、无空孔）', () => {
@@ -148,9 +166,9 @@ describe('RoleEquipmentRow 折叠态四列紧凑行', () => {
 
   it('第 4 列：附魔主表未命中时回退为属性短词，且不再显示 44 / 41 界面贴图', () => {
     const markup = renderRow({ temporaryEnchantItemId: 901, permanentEnchantItemId: 902 });
-    expect(markup).toContain('外功会心 · 外功攻击 · 外功会心效果');
+    expect(markup).toContain('会心 · 攻击 · 会心效果');
     expect(markup).toContain('全破防');
-    expect(markup).toContain('外功攻击');
+    expect(markup).toContain('攻击');
     expect(markup).not.toContain('https://icon.jx3box.com/icon/44.png');
     expect(markup).not.toContain('https://icon.jx3box.com/icon/41.png');
   });
@@ -193,11 +211,12 @@ describe('RoleEquipmentRow 折叠态四列紧凑行', () => {
     expect(expanded).toContain('装备分数 3,119（基础 2,398，精炼 +180，镶嵌 +541）');
     expect(expanded).toContain('体质 579');
     expect(expanded).toContain('(+43)');
+    // 展开区保留游戏内原始属性名
     expect(expanded).toContain('外功攻击 1,204');
-    expect(expanded).toContain('外功会心等级提高26');
+    expect(expanded).toContain('会心等级提高26');
     expect(expanded).toContain('力道提高？（空孔）');
     expect(expanded).not.toContain('茗伊记录的五行石颗数');
-    expect(expanded).toContain('外功会心 · 外功攻击 · 外功会心效果');
+    expect(expanded).toContain('会心 · 攻击 · 会心效果');
     expect(expanded).toContain('小附魔：');
     expect(expanded).toContain('大附魔：');
   });

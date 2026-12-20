@@ -14,6 +14,8 @@ import {
   isActiveUseEffectText,
   isEquipmentSlot,
   isMountUseHintText,
+  isHiddenInSummaryWord,
+  simplifyAttributeName,
   simplifyBigEnchantText,
   simplifyEnchantLine,
   simplifyFeaEnchantLines,
@@ -82,13 +84,45 @@ describe('equipmentQuality 品质色', () => {
   });
 });
 
+describe('属性名简化（去掉外功 / 内功前缀）', () => {
+  it('去掉「外功」「内功」前缀，只留通用属性名', () => {
+    expect(simplifyAttributeName('外功攻击')).toBe('攻击');
+    expect(simplifyAttributeName('内功攻击')).toBe('攻击');
+    expect(simplifyAttributeName('外功破防等级')).toBe('破防等级');
+    expect(simplifyAttributeName('内功会心')).toBe('会心');
+    expect(simplifyAttributeName('外功会心效果')).toBe('会心效果');
+  });
+
+  it('防御系保留前缀，避免出现两个同名「防御等级」', () => {
+    expect(simplifyAttributeName('外功防御等级')).toBe('外功防御等级');
+    expect(simplifyAttributeName('内功防御等级')).toBe('内功防御等级');
+    // 只有「防御」开头才保留；其它以「防御」结尾的属性照常去前缀
+    expect(simplifyAttributeName('外功破防')).toBe('破防');
+  });
+
+  it('本身没有前缀的属性原样返回，空值返回空串', () => {
+    expect(simplifyAttributeName('无双等级')).toBe('无双等级');
+    expect(simplifyAttributeName('体质')).toBe('体质');
+    expect(simplifyAttributeName('')).toBe('');
+    expect(simplifyAttributeName('   ')).toBe('');
+  });
+
+  it('攻击类短词在装备行摘要里隐藏（详情区不受影响）', () => {
+    expect(isHiddenInSummaryWord('攻击')).toBe(true);
+    expect(isHiddenInSummaryWord('阴性内功攻击')).toBe(true);
+    expect(isHiddenInSummaryWord('破防')).toBe(false);
+    expect(isHiddenInSummaryWord('会心效果')).toBe(false);
+    expect(isHiddenInSummaryWord('外功防御')).toBe(false);
+  });
+});
+
 describe('附魔 / 五彩石文本简化', () => {
-  it('简化小附魔：去掉「提高 N」「(+N)」与「等级」', () => {
-    expect(simplifyEnchantLine('外功攻击提高39')).toBe('外功攻击');
-    expect(simplifyEnchantLine('外功攻击提高39（+6）')).toBe('外功攻击');
+  it('简化小附魔：去掉「提高 N」「(+N)」「等级」与外功 / 内功前缀', () => {
+    expect(simplifyEnchantLine('外功攻击提高39')).toBe('攻击');
+    expect(simplifyEnchantLine('外功攻击提高39（+6）')).toBe('攻击');
     expect(simplifyEnchantLine('无双等级提高12')).toBe('无双');
     expect(simplifyEnchantLine('全破防等级提高72点')).toBe('全破防');
-    expect(simplifyEnchantLine('外功攻击+39')).toBe('外功攻击');
+    expect(simplifyEnchantLine('外功攻击+39')).toBe('攻击');
     expect(simplifyEnchantLine('全会心等级提高8%')).toBe('全会心');
   });
 
@@ -98,7 +132,7 @@ describe('附魔 / 五彩石文本简化', () => {
   });
 
   it('小附魔多行用中点连接，空文本为 null', () => {
-    expect(simplifySmallEnchantText('外功攻击提高39\n无双等级提高12')).toBe('外功攻击 · 无双');
+    expect(simplifySmallEnchantText('外功攻击提高39\n无双等级提高12')).toBe('攻击 · 无双');
     expect(simplifySmallEnchantText('')).toBeNull();
     expect(simplifySmallEnchantText(null)).toBeNull();
   });
@@ -109,22 +143,22 @@ describe('附魔 / 五彩石文本简化', () => {
     expect(simplifyBigEnchantText(raw)).toBe('全破防');
     expect(
       simplifyBigEnchantText('使自身的全破防等级提高90点，外功会心等级提高80点。'),
-    ).toBe('全破防 · 外功会心');
+    ).toBe('全破防 · 会心');
     expect(simplifyBigEnchantText('外功攻击提高104\n外功会心效果等级提高208')).toBe(
-      '外功攻击 · 外功会心效果',
+      '攻击 · 会心效果',
     );
   });
 
   it('条件从句只保留结论，不会出现「则破防」这种半句', () => {
     expect(simplifyBigEnchantText('命中后若目标处于破防状态则破防等级提高90点')).toBe('破防');
-    expect(simplifyBigEnchantText('外功破防等级提高90点')).toBe('外功破防');
+    expect(simplifyBigEnchantText('外功破防等级提高90点')).toBe('破防');
   });
 
   it('大附魔提取不到属性名时保留完整原文', () => {
     const raw = '命中后使目标昏迷3秒，该效果无法叠加。';
     expect(simplifyBigEnchantText(raw)).toBe(raw);
     expect(simplifyBigEnchantText('使自身内力恢复10%\n外功攻击提高39')).toBe(
-      '使自身内力恢复10% · 外功攻击',
+      '使自身内力恢复10% · 攻击',
     );
     expect(simplifyBigEnchantText('')).toBeNull();
   });
@@ -132,7 +166,7 @@ describe('附魔 / 五彩石文本简化', () => {
   it('五彩石短词按行简化并保留属性名（不做可选映射）', () => {
     expect(
       simplifyFeaEnchantLines(['外功会心等级提高52', '外功攻击提高104', '外功会心效果等级提高208']),
-    ).toEqual(['外功会心', '外功攻击', '外功会心效果']);
+    ).toEqual(['会心', '攻击', '会心效果']);
     expect(simplifyFeaEnchantLines([])).toEqual([]);
     expect(simplifyFeaEnchantLines(null)).toEqual([]);
   });
