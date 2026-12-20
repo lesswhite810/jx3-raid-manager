@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TrialDraw } from '../types';
-import { getDefaultCardIndex } from './TrialDrawEquipmentEditor';
+import { getDefaultCardIndex, getPendingEquipmentChanges } from './TrialDrawEquipmentEditor';
 
 const createDraw = (overrides: Partial<TrialDraw> = {}): TrialDraw => ({
     id: 'draw-1',
@@ -33,5 +33,26 @@ describe('getDefaultCardIndex', () => {
     it('牌位未知时也只看装备所在位置', () => {
         expect(getDefaultCardIndex(createDraw({ flippedIndex: 0, card3: '51443' }))).toBe(3);
         expect(getDefaultCardIndex(createDraw({ flippedIndex: 0 }))).toBeNull();
+    });
+});
+
+describe('getPendingEquipmentChanges', () => {
+    it('草稿为空时不产生写入，避免打开弹窗就落库', () => {
+        expect(getPendingEquipmentChanges(createDraw({ flippedIndex: 2 }), {})).toEqual([]);
+    });
+
+    it('只提交和已保存装备不同的那几张', () => {
+        const draw = createDraw({ card2: '51443' });
+        expect(getPendingEquipmentChanges(draw, { 2: '51443', 4: '51444' })).toEqual([{ cardIndex: 4, equipmentId: '51444' }]);
+    });
+
+    it('清空某一张时以 null 形式提交', () => {
+        const draw = createDraw({ card4: '51443' });
+        expect(getPendingEquipmentChanges(draw, { 4: null })).toEqual([{ cardIndex: 4, equipmentId: null }]);
+    });
+
+    it('改回原值后不再算作待保存', () => {
+        const draw = createDraw({ card4: '51443' });
+        expect(getPendingEquipmentChanges(draw, { 4: '51443' })).toEqual([]);
     });
 });

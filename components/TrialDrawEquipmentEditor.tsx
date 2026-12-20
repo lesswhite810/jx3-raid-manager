@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Loader2, Package, X } from 'lucide-react';
+import { Loader2, Package, X } from 'lucide-react';
 import { JX3Equip } from '../services/jx3BoxApi';
 import { TrialDraw } from '../types';
 import { TrialEquipmentCatalogState, TrialEquipmentPicker } from './TrialEquipmentPicker';
@@ -40,6 +40,30 @@ export const getDefaultCardIndex = (draw: TrialDraw): number | null => {
     return recordedCards.length === 1 ? recordedCards[0] : null;
 };
 
+/** 弹窗内的草稿：cardIndex → 装备 ID（null 表示清空该张），只有点「完成」才落库。 */
+export type EquipmentDraft = Record<number, string | null>;
+
+export interface PendingEquipmentChange {
+    cardIndex: number;
+    equipmentId: string | null;
+}
+
+const getDraftEquipmentId = (draw: TrialDraw, draft: EquipmentDraft, cardIndex: number): string | null => (
+    draft[cardIndex] !== undefined ? draft[cardIndex] : (getEquipmentId(draw, cardIndex) || null)
+);
+
+/** 草稿与已保存装备的差异；返回空数组表示没有需要写入的改动。 */
+export const getPendingEquipmentChanges = (draw: TrialDraw, draft: EquipmentDraft): PendingEquipmentChange[] => (
+    CARD_KEYS.reduce<PendingEquipmentChange[]>((changes, _key, index) => {
+        const cardIndex = index + 1;
+        if (draft[cardIndex] === undefined) return changes;
+        const saved = getEquipmentId(draw, cardIndex) || null;
+        if (draft[cardIndex] === saved) return changes;
+        changes.push({ cardIndex, equipmentId: draft[cardIndex] });
+        return changes;
+    }, [])
+);
+
 export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> = ({
     draw, equipments, catalogState, catalogMessage, findEquipmentById, onUpdateEquipment,
 }) => {
@@ -47,9 +71,10 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
     const [isOpen, setIsOpen] = useState(false);
     /** null 表示还没选张数：未选时不允许直接落装备。 */
     const [selectedCard, setSelectedCard] = useState<number | null>(getDefaultCardIndex(draw));
-    const [savingCard, setSavingCard] = useState<number | null>(null);
+    const [draft, setDraft] = useState<EquipmentDraft>({});
+    const [isCommitting, setIsCommitting] = useState(false);
     const [saveError, setSaveError] = useState<string | null>(null);
-    const [lastSavedCard, setLastSavedCard] = useState<number | null>(null);
+    const [discardConfirm, setDiscardConfirm] = useState(false);
     const triggerRef = useRef<HTMLButtonElement>(null);
     const closeButtonRef = useRef<HTMLButtonElement>(null);
     const dialogRef = useRef<HTMLDivElement>(null);
@@ -58,7 +83,7 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
 
     const cards = useMemo(() => CARD_KEYS.map((_, index) => {
         const cardIndex = index + 1;
-        const equipId = getEquipmentId(draw, cardIndex);
+        const equipId = getDraftEquipmentId(draw, draft, cardIndex) || '';
         const equip = findEquipmentById(equipId);
         let label = '未记录';
         let tone = 'text-muted';
@@ -73,44 +98,75 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
             tone = catalogState === 'loading' ? 'text-muted' : 'text-ds-warning-strong';
         }
         return { cardIndex, equipId, label, tone, isFlipped: knownFlippedIndex === cardIndex };
-    }), [catalogState, draw, findEquipmentById, knownFlippedIndex]);
+    }), [catalogState, draft, draw, findEquipmentById, knownFlippedIndex]);
 
     const selectedCardEntry = selectedCard === null ? null : cards[selectedCard - 1];
-    const save = async (equipmentId: string | null) => {
-        if (operationPendingRef.current) return;
+    const pendingChanges = useMemo(() => getPendingEquipmentChanges(draw, draft), [draft, draw]);
+    const isSaving = isCommitting;
+    const hasEquipment = CARD_KEYS.some((_key, index) => Boolean(getEquipmentId(draw, index + 1)));
+    const hasPendingChanges = pendingChanges.length > 0;
+
+    /** 只改草稿，不写库；写入发生在「完成」。 */
+    const stageEquipment = (equipmentId: string | null) => {
         if (selectedCard === null) return;
         const cardIndex = selectedCard;
-        operationPendingRef.current = true;
-        setSavingCard(cardIndex);
+        setDraft(current => ({ ...current, [cardIndex]: equipmentId }));
         setSaveError(null);
-        setLastSavedCard(null);
-        try {
-            await onUpdateEquipment(cardIndex, equipmentId);
-            setLastSavedCard(cardIndex);
-        } catch {
-            setSaveError('保存装备失败，请重试');
-        } finally {
-            operationPendingRef.current = false;
-            setSavingCard(null);
-        }
+        setDiscardConfirm(false);
     };
-
-    const isSaving = savingCard !== null;
-    const hasEquipment = cards.some(card => card.equipId);
 
     const openEditor = () => {
         shouldRestoreFocusRef.current = true;
         setSaveError(null);
-        setLastSavedCard(null);
+        setDraft({});
+        setDiscardConfirm(false);
         // 每次打开都按装备实际所在的张数重算，避免沿用上次的选择或误落到翻牌位。
         setSelectedCard(getDefaultCardIndex(draw));
         setIsOpen(true);
     };
 
-    const closeEditor = useCallback(() => {
-        if (isSaving) return;
+    const dismissEditor = useCallback(() => {
+        if (isCommitting) return;
+        setDraft({});
+        setDiscardConfirm(false);
+        setSaveError(null);
         setIsOpen(false);
-    }, [isSaving]);
+    }, [isCommitting]);
+
+    /** 有未提交的改动时先拦一道，避免关窗顺手丢掉刚选的装备。 */
+    const requestClose = useCallback(() => {
+        if (isCommitting) return;
+        if (getPendingEquipmentChanges(draw, draft).length > 0) {
+            setDiscardConfirm(true);
+            return;
+        }
+        dismissEditor();
+    }, [dismissEditor, draft, draw, isCommitting]);
+
+    const commitDraft = async () => {
+        if (operationPendingRef.current) return;
+        const changes = getPendingEquipmentChanges(draw, draft);
+        if (changes.length === 0) {
+            dismissEditor();
+            return;
+        }
+        operationPendingRef.current = true;
+        setIsCommitting(true);
+        setSaveError(null);
+        try {
+            for (const change of changes) {
+                await onUpdateEquipment(change.cardIndex, change.equipmentId);
+            }
+            setDraft({});
+            setDiscardConfirm(false);
+            setIsOpen(false);
+        } catch {
+            setSaveError('保存装备失败，请重试');
+        } finally {
+            operationPendingRef.current = false;
+            setIsCommitting(false);
+        }
+    };
 
     useEffect(() => {
         if (!isOpen) {
@@ -125,7 +181,7 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
         const handleKeyDown = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
                 event.preventDefault();
-                closeEditor();
+                requestClose();
                 return;
             }
             if (event.key !== 'Tab' || !dialogRef.current) return;
@@ -148,7 +204,7 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
             window.cancelAnimationFrame(animationFrame);
             window.removeEventListener('keydown', handleKeyDown);
         };
-    }, [closeEditor, isOpen]);
+    }, [isOpen, requestClose]);
 
     return (
         <div className="mt-2 border-t border-base/60 pt-2">
@@ -166,16 +222,13 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                 </button>
             </div>
             {isOpen && createPortal(
-                <div className="fixed inset-0 z-[110] flex items-center justify-center bg-ds-scrim p-4 backdrop-blur-sm" onClick={closeEditor}>
+                <div className="fixed inset-0 z-[110] flex items-center justify-center bg-ds-scrim p-4 backdrop-blur-sm" onClick={requestClose}>
                     <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={`trial-draw-equipment-title-${draw.id}`} className="flex h-[80vh] w-full max-w-5xl flex-col overflow-hidden rounded-card border border-base bg-surface shadow-ds-modal" onClick={event => event.stopPropagation()}>
                         <div className="flex items-center justify-between border-b border-base bg-base/50 px-4 py-3">
                             <h3 id={`trial-draw-equipment-title-${draw.id}`} className="flex items-center gap-2 text-[1rem] font-bold text-main">
                                 <Package className="h-4 w-4 text-primary" />选择装备
-                                <span className={`rounded-tag border px-2 py-0.5 text-xs font-normal ${selectedCard === null ? 'border-ds-warning-soft bg-ds-warning-soft text-ds-warning-strong' : 'border-base bg-surface text-muted'}`}>
-                                    {selectedCard === null ? '未选位置' : `第 ${selectedCard} 张`}
-                                </span>
                             </h3>
-                            <button ref={closeButtonRef} type="button" disabled={isSaving} onClick={closeEditor} aria-label="关闭装备选择" className="rounded-tag p-1.5 text-muted transition-colors hover:bg-base hover:text-main disabled:cursor-not-allowed disabled:opacity-60">
+                            <button ref={closeButtonRef} type="button" disabled={isSaving} onClick={requestClose} aria-label="关闭装备选择" className="rounded-tag p-1.5 text-muted transition-colors hover:bg-base hover:text-main disabled:cursor-not-allowed disabled:opacity-60">
                                 <X className="h-5 w-5" />
                             </button>
                         </div>
@@ -190,21 +243,16 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                                 <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="选择装备所在的张数">
                                     {cards.map(card => (
                                         <button key={`${draw.id}-card-${card.cardIndex}`} type="button" disabled={isSaving}
-                                            onClick={() => { setSelectedCard(card.cardIndex); setSaveError(null); setLastSavedCard(null); }}
+                                            onClick={() => { setSelectedCard(card.cardIndex); setSaveError(null); }}
                                             role="radio" aria-checked={selectedCard === card.cardIndex}
                                             title={`第 ${card.cardIndex} 张：${card.label}`}
                                             className={`max-w-48 min-w-0 truncate rounded-tag border px-2 py-1 text-left text-ds-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60 ${selectedCard === card.cardIndex ? 'border-ds-success/40 bg-ds-success-soft text-ds-success-strong' : 'border-base bg-base/30 text-main hover:bg-base'}`}>
                                             <span className="font-medium">第 {card.cardIndex} 张</span>
                                             {card.isFlipped && <span className="ml-1 rounded bg-ds-success-soft px-1 text-ds-xs text-ds-success-strong">翻牌</span>}
+                                            {draft[card.cardIndex] !== undefined && <span className="ml-1 rounded bg-ds-warning-soft px-1 text-ds-xs text-ds-warning-strong">待保存</span>}
                                             <span className="ml-1 text-muted">{card.label}</span>
                                         </button>
                                     ))}
-                                </div>
-                                <div className="mt-2 flex min-h-5 items-center gap-1.5 text-xs text-muted" aria-live="polite">
-                                    {savingCard !== null && <><Loader2 className="h-3.5 w-3.5 animate-spin" />正在保存第 {savingCard} 张的装备…</>}
-                                    {!isSaving && lastSavedCard !== null && <><Check className="h-3.5 w-3.5 text-ds-success-strong" />第 {lastSavedCard} 张的装备已保存</>}
-                                    {!isSaving && lastSavedCard === null && selectedCardEntry && <span>当前第 {selectedCardEntry.cardIndex} 张：{selectedCardEntry.equipId ? '已记录装备，可重新选择或清空' : '尚未记录装备'}</span>}
-                                    {!isSaving && lastSavedCard === null && !selectedCardEntry && <span>尚未选择位置，下面不会改动任何一张牌。</span>}
                                 </div>
                             </div>
                         </div>
@@ -215,8 +263,8 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                                     catalogState={catalogState}
                                     catalogMessage={catalogMessage}
                                     selectedEquipmentId={selectedCardEntry.equipId}
-                                    onSelect={equipmentId => save(equipmentId)}
-                                    onClear={() => save(null)}
+                                    onSelect={equipmentId => stageEquipment(equipmentId)}
+                                    onClear={() => stageEquipment(null)}
                                     isSaving={isSaving}
                                 />
                             ) : (
@@ -229,13 +277,27 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                         </div>
                         <div className="shrink-0 border-t border-base bg-surface px-4 py-3">
                             {saveError && <div className="mb-2 rounded-card border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600 dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-300" role="alert">{saveError}</div>}
-                            <div className="flex flex-wrap items-center gap-2">
-                                <div className="ml-auto flex items-center gap-2">
-                                    <button type="button" disabled={isSaving} onClick={closeEditor} className="rounded-tag bg-primary px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60">
-                                        完成
-                                    </button>
+                            {discardConfirm ? (
+                                <div className="flex flex-wrap items-center gap-2 rounded-card border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-xs text-ds-warning-strong" role="alert">
+                                    <span className="flex-1">有 {pendingChanges.length} 处改动还没保存，关闭后会丢失。</span>
+                                    <button type="button" onClick={() => setDiscardConfirm(false)} className="rounded-tag border border-base bg-surface px-2.5 py-1 text-xs font-medium text-main transition-colors hover:bg-base">继续编辑</button>
+                                    <button type="button" onClick={dismissEditor} className="rounded-tag border border-ds-warning-strong/40 bg-surface px-2.5 py-1 text-xs font-medium text-ds-warning-strong transition-colors hover:bg-base">放弃改动</button>
                                 </div>
-                            </div>
+                            ) : (
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs text-muted" aria-live="polite">
+                                        {isSaving ? '正在保存…' : hasPendingChanges ? `有 ${pendingChanges.length} 处改动待保存` : '选择装备后点「完成」才会保存'}
+                                    </span>
+                                    <div className="ml-auto flex items-center gap-2">
+                                        <button type="button" disabled={isSaving} onClick={requestClose} className="rounded-tag border border-base bg-surface px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:bg-base hover:text-main disabled:cursor-not-allowed disabled:opacity-60">
+                                            取消
+                                        </button>
+                                        <button type="button" disabled={isSaving} onClick={commitDraft} className="inline-flex items-center gap-1 rounded-tag bg-primary px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60">
+                                            {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}完成
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     </div>
                 </div>,

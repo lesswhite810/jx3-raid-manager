@@ -33,7 +33,7 @@ const getInitialLevelRange = (bounds: { min: number; max: number } | null): { mi
 
 const EquipmentClearAction: React.FC<{ disabled: boolean; onClear: () => Promise<void> | void }> = ({ disabled, onClear }) => (
     <button type="button" disabled={disabled} onClick={onClear} className="flex w-full items-center justify-center gap-1.5 rounded-tag border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-xs font-medium text-ds-warning-strong transition-colors hover:bg-ds-warning-soft/70 disabled:cursor-not-allowed disabled:opacity-60">
-        {disabled ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}清空当前牌位装备
+        {disabled ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}清空这张的装备
     </button>
 );
 

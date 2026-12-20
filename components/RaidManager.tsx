@@ -785,12 +785,13 @@ export const RaidManager: React.FC<RaidManagerProps> = ({
     cardIndex: number,
     equipmentId: string | null
   ) => {
+    // 失败要抛回装备选择弹窗，由弹窗就地提示并保留草稿，避免用户以为已经保存。
     try {
       await db.updateTrialDrawEquipment(drawId, cardIndex, equipmentId);
       onRefreshTrialRecords?.();
     } catch (error) {
       console.error('更新翻牌装备失败:', error);
-      toast.error('更新翻牌装备失败');
+      throw error;
     }
   };
 
