@@ -869,6 +869,31 @@ describe('buildRaidCdOverview - 展示周常开关', () => {
     expect(result.columns[0].source).toBe('weekly');
   });
 
+  it('关闭展示周常时，当前赛季的 10 人周常难度仍跟随开关保留', () => {
+    // 「展示周常」的语义是「只留下本赛季的周常列」，不区分 10 人 / 25 人：
+    // 本周名单里的 10 人洛阳之战属于本赛季，开关关闭后仍要作为周常列出现。
+    const raids = [makeRaid(10), makeRaid(25), makeRaid(25, RAID_NAME, '英雄')];
+    const account = makeAccount({ roles: [makeRole('role-1')] });
+
+    const result = buildRaidCdOverview({
+      raids,
+      accounts: [account],
+      records: [],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(),
+      seasonContext: SEASON_CONTEXT,
+      showWeeklyRaids: false,
+      now: NOW,
+    });
+
+    expect(result.columns.map(column => column.key)).toEqual([
+      '10人普通洛阳之战',
+      '25人普通洛阳之战',
+      '25人英雄洛阳之战',
+    ]);
+    expect(result.columns.map(column => column.source)).toEqual(['weekly', 'weekly', 'weekly']);
+  });
+
   it('赛季上下文缺失时关闭展示周常不产生过滤，避免整表清空', () => {
     const raids = [
       makeVersionRaid('洛阳之战', '苍生铸世', 25),
