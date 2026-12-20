@@ -182,40 +182,38 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
 
     return <div className="space-y-3">
         {selectedBar}
-        {/* 品级：滑块负责快速框选区间，两个输入框负责精确写值，两者双向同步。 */}
-        {levelBounds && appliedLevels && <div className="rounded-card border border-base bg-base/30 px-2.5 py-2">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-medium text-ds-fg-soft">品级</span>
-                <label className="flex items-center gap-1 text-muted">
-                    <span className="sr-only">最低装备品级</span>
-                    <input type="text" inputMode="numeric" value={minLevelInput} onChange={event => setMinLevelInput(event.target.value)} onBlur={() => commitLevelInput('min')} onKeyDown={event => {
-                        if (event.key === 'Enter') {
-                            event.preventDefault();
-                            commitLevelInput('min');
-                            event.currentTarget.blur();
-                        }
-                    }} aria-label="最低装备品级" aria-describedby={levelRangeDescriptionId} className="w-16 rounded-tag border border-base bg-surface px-2 py-1 text-xs text-main outline-none focus:border-ds-success focus:ring-2 focus:ring-ds-success-soft" />
-                    至
-                </label>
-                <label className="flex items-center gap-1 text-muted">
-                    <span className="sr-only">最高装备品级</span>
-                    <input type="text" inputMode="numeric" value={maxLevelInput} onChange={event => setMaxLevelInput(event.target.value)} onBlur={() => commitLevelInput('max')} onKeyDown={event => {
-                        if (event.key === 'Enter') {
-                            event.preventDefault();
-                            commitLevelInput('max');
-                            event.currentTarget.blur();
-                        }
-                    }} aria-label="最高装备品级" aria-describedby={levelRangeDescriptionId} className="w-16 rounded-tag border border-base bg-surface px-2 py-1 text-xs text-main outline-none focus:border-ds-success focus:ring-2 focus:ring-ds-success-soft" />
-                </label>
-                <span id={levelRangeDescriptionId} className="sr-only">可选品级范围 {levelBounds.min} 至 {levelBounds.max}</span>
-                <span className="flex-1" />
-                <button type="button" onClick={clearFilters} className="rounded-tag border border-base bg-surface px-2 py-1 text-xs text-muted transition-colors hover:bg-base hover:text-main">
-                    重置
-                </button>
-            </div>
-            <div className="mt-2">
+        {/* 品级：输入框与滑块同一行，改任一处另一处立刻跟上。
+            输入框本身就把当前区间写出来了，所以滑块右侧不再重复显示一遍「900 - 1280」。 */}
+        {levelBounds && appliedLevels && <div className="flex flex-wrap items-center gap-2 rounded-card border border-base bg-base/30 px-2.5 py-2 text-xs">
+            <span className="font-medium text-ds-fg-soft">品级</span>
+            <label className="flex items-center gap-1 text-muted">
+                <span className="sr-only">最低装备品级</span>
+                <input type="text" inputMode="numeric" value={minLevelInput} onChange={event => setMinLevelInput(event.target.value)} onBlur={() => commitLevelInput('min')} onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault();
+                        commitLevelInput('min');
+                        event.currentTarget.blur();
+                    }
+                }} aria-label="最低装备品级" aria-describedby={levelRangeDescriptionId} className="w-16 rounded-tag border border-base bg-surface px-2 py-1 text-xs text-main outline-none focus:border-ds-success focus:ring-2 focus:ring-ds-success-soft" />
+                至
+            </label>
+            <label className="flex items-center gap-1 text-muted">
+                <span className="sr-only">最高装备品级</span>
+                <input type="text" inputMode="numeric" value={maxLevelInput} onChange={event => setMaxLevelInput(event.target.value)} onBlur={() => commitLevelInput('max')} onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault();
+                        commitLevelInput('max');
+                        event.currentTarget.blur();
+                    }
+                }} aria-label="最高装备品级" aria-describedby={levelRangeDescriptionId} className="w-16 rounded-tag border border-base bg-surface px-2 py-1 text-xs text-main outline-none focus:border-ds-success focus:ring-2 focus:ring-ds-success-soft" />
+            </label>
+            <span id={levelRangeDescriptionId} className="sr-only">可选品级范围 {levelBounds.min} 至 {levelBounds.max}</span>
+            <div className="min-w-40 flex-1">
                 <TrialLevelRangeSlider bounds={levelBounds} value={appliedLevels} onChange={updateLevelRange} disabled={isSaving} />
             </div>
+            <button type="button" onClick={clearFilters} className="rounded-tag border border-base bg-surface px-2 py-1 text-xs text-muted transition-colors hover:bg-base hover:text-main">
+                重置
+            </button>
         </div>}
 
         {/* 内外功是派系归属（互斥），和下方可叠加的绿字属性分开，避免被当成同一类条件。

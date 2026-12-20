@@ -174,7 +174,6 @@ export const TrialLevelRangeSlider: React.FC<TrialLevelRangeSliderProps> = ({
                     style={{ left: `${maxPercent}%` }}
                 />
             </div>
-            <span className="w-24 shrink-0 text-right text-ds-xs text-muted tabular-nums">{value.min} - {value.max}</span>
         </div>
     );
 };
