@@ -130,7 +130,10 @@ export const TrialLevelRangeSlider: React.FC<TrialLevelRangeSliderProps> = ({
             <div
                 ref={trackRef}
                 onPointerDown={handleTrackPointerDown}
-                className={`relative h-4 flex-1 touch-none select-none ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+                // mx-3 给两端滑块留出半个圆身的余量：滑块用 -translate-x-1/2 居中在轨道端点上，
+                // 端点贴边时圆身会探出轨道、压到相邻的输入框和按钮上。用 margin 而不是 padding，
+                // 是因为 padding 会被算进 getBoundingClientRect，让拖动位置换算整体偏移。
+                className={`relative mx-3 h-4 flex-1 touch-none select-none ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}
             >
                 <div className="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 rounded-full border border-base bg-surface" />
                 <div
