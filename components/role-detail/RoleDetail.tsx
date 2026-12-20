@@ -258,7 +258,7 @@ const RoleDetailContent: React.FC<RoleDetailContentProps> = ({
   const displayServer = role.server;
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col gap-4">
+    <div className="flex-1 min-h-0 flex flex-col gap-5">
       <RoleDetailHeader
         role={role}
         account={account}
@@ -290,7 +290,7 @@ const RoleDetailContent: React.FC<RoleDetailContentProps> = ({
             onLoaded={handleEquipmentLoaded}
           />
 
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
             <section className="md:col-span-5 bg-surface rounded-card border border-base p-4">
               <h3 className="text-sm font-bold text-main">收支概览</h3>
               <div className="mt-3">
@@ -311,7 +311,7 @@ const RoleDetailContent: React.FC<RoleDetailContentProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch">
             <div className="md:col-span-4">
               <RoleIncomeSources sources={sources} onSelectSource={handleSelectSource} />
             </div>
@@ -329,7 +329,7 @@ const RoleDetailContent: React.FC<RoleDetailContentProps> = ({
           </div>
 
           {(hasRareDrops || hasTrialSummary) && (
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch">
               {hasRareDrops && (
                 <div className={hasTrialSummary ? 'md:col-span-4' : 'md:col-span-12'}>
                   <RoleRareDrops counts={rareDrops} />

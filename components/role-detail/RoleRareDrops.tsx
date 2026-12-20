@@ -19,7 +19,7 @@ export const RoleRareDrops: React.FC<RoleRareDropsProps> = ({ counts }) => {
         {entries.map(entry => (
           <span
             key={entry.key}
-            className="inline-flex items-center gap-1.5 rounded-tag border border-base bg-base/40 px-2.5 py-1 text-xs text-main"
+            className="inline-flex items-center gap-1.5 rounded-tag border border-base bg-base/40 px-2 py-0.5 text-xs text-main"
           >
             {entry.label}
             <span className="font-mono tabular-nums text-ds-success-strong">{counts[entry.key]}</span>

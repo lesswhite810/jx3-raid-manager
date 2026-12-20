@@ -84,6 +84,7 @@ MY_temp/
 .tmp_luadata_probe/
 
 # AI 工具状态目录（不入版本控制）
+.agents/
 .agent-teams/
 .codex/
 .omc/

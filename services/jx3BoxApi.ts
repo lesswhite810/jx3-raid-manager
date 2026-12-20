@@ -540,6 +540,76 @@ export async function getEnchantPrimaryInfos(ids: number[]): Promise<Map<number,
     return result;
 }
 
+/** jx3box 物品搜索（/item/search）返回体：图标在 `data.data[].IconID` */
+interface JX3ItemSearchResponse {
+    code?: number;
+    data?: {
+        total?: number;
+        data?: Array<{
+            Name?: string | null;
+            IconID?: number | null;
+        }>;
+    };
+}
+
+/** 名称反查图标的并发上限：附魔名一次可能有二三十个，串行太慢、全并发又过于集中 */
+const ITEM_ICON_NAME_CONCURRENCY = 6;
+
+/**
+ * 按物品名称批量查询图标 ID，返回 名称 → 图标 ID 的 Map。
+ *
+ * 附魔主表（`/enchant/primary`）的 `icon` 字段实测恒为 null，附魔图标只能按名称反查：
+ * `/item/search?keyword=<名称>` 的 `data.data[].IconID` 才是图标库 ID。
+ * 只在结果里挑 `Name` 与入参**完全一致**的条目，避免关键词命中同名系列里的其它词条；
+ * 查不到的名称不出现在 Map 里，请求失败也只跳过该名称，不抛错。
+ */
+export async function getItemIconIdsByName(names: string[]): Promise<Map<string, number>> {
+    const iconIds = new Map<string, number>();
+    const uniqueNames = Array.from(new Set(
+        (Array.isArray(names) ? names : [])
+            .map((name) => (typeof name === 'string' ? name.trim() : ''))
+            .filter((name) => name.length > 0)
+    ));
+    if (uniqueNames.length === 0) return iconIds;
+
+    const queue = [...uniqueNames];
+    const workerCount = Math.min(ITEM_ICON_NAME_CONCURRENCY, queue.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+        while (queue.length > 0) {
+            const name = queue.shift();
+            if (name === undefined) return;
+            const iconId = await fetchItemIconIdByName(name);
+            if (iconId > 0) iconIds.set(name, iconId);
+        }
+    });
+    await Promise.all(workers);
+    return iconIds;
+}
+
+/** 单个名称反查图标；失败返回 0，由调用方按无图标降级 */
+async function fetchItemIconIdByName(name: string): Promise<number> {
+    try {
+        const url = new URL('https://node.jx3box.com/item/search');
+        url.searchParams.append('keyword', name);
+        url.searchParams.append('client', 'std');
+        url.searchParams.append('page', '1');
+        url.searchParams.append('per', '50');
+        const response = await fetchWithSystemProxy(url.toString(), { method: 'GET' });
+        if (!response.ok) {
+            console.warn(`Failed to search item icon ${name}: ${response.status}`);
+            return 0;
+        }
+        const data = await response.json() as JX3ItemSearchResponse;
+        const list = Array.isArray(data?.data?.data) ? data.data.data : [];
+        const hit = list.find((item) => typeof item?.Name === 'string' && item.Name.trim() === name);
+        const iconId = hit?.IconID;
+        return typeof iconId === 'number' && iconId > 0 ? iconId : 0;
+    } catch (error) {
+        console.warn(`Error searching item icon ${name}:`, error);
+        return 0;
+    }
+}
+
 /**
  * 读取当前赛季的试炼装备。
  *

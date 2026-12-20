@@ -308,6 +308,8 @@ describe('RoleEquipmentPanel 成功态套装切换与列表', () => {
     const markup = renderPanel({ martial: '铁牢律' });
 
     expect(markup).toContain('lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]');
+    // 两栏必须 items-start：左摘要卡不被拉到与右侧列表等高（避免底部大片空白）
+    expect(markup).toContain('lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] items-start');
     // 心法名优先，detail.forceName（门派名「天策」）不再作为名称显示
     expect(markup).toContain('>铁牢律</span>');
     expect(markup).not.toContain('text-sm font-bold text-main">天策<');

@@ -115,6 +115,11 @@ describe('附魔 / 五彩石文本简化', () => {
     );
   });
 
+  it('条件从句只保留结论，不会出现「则破防」这种半句', () => {
+    expect(simplifyBigEnchantText('命中后若目标处于破防状态则破防等级提高90点')).toBe('破防');
+    expect(simplifyBigEnchantText('外功破防等级提高90点')).toBe('外功破防');
+  });
+
   it('大附魔提取不到属性名时保留完整原文', () => {
     const raw = '命中后使目标昏迷3秒，该效果无法叠加。';
     expect(simplifyBigEnchantText(raw)).toBe(raw);

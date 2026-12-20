@@ -166,6 +166,10 @@ const cleanAttributeName = (raw: string): string => {
   let cleaned = raw.trim();
   // 去掉触发说明里的主语 / 使动前缀，例如「使自身全破防」→「全破防」。
   cleaned = cleaned.replace(/^.*(?:使自身|使目标|使友方|使小队|令自身|令目标|令|使|自身|自己)/, '');
+  // 条件从句只保留结论：「会心效果则破防」→「破防」，避免出现「则破防」这种半句。
+  const clauses = cleaned.split(/[，,。；;、则]/).filter((part) => part.trim().length > 0);
+  if (clauses.length > 0) cleaned = clauses[clauses.length - 1].trim();
+  cleaned = cleaned.replace(/^(?:且|并|同时|额外|再)+/, '');
   cleaned = cleaned.replace(/^[的之其\s]+/, '');
   cleaned = cleaned.replace(/[的之\s，,。；;]+$/, '');
   return cleaned.trim();

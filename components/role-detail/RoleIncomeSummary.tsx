@@ -29,7 +29,7 @@ export const RoleIncomeSummary: React.FC<RoleIncomeSummaryProps> = ({
           className="rounded-card border border-base bg-base/20 p-3 text-left transition-colors hover:border-ds-success-soft hover:bg-ds-success-soft/20"
         >
           <div className="flex items-center gap-1.5 text-xs text-ds-success-strong">
-            <TrendingUp className="w-3.5 h-3.5 text-ds-success" />
+            <TrendingUp className="w-3.5 h-3.5 text-ds-success-strong" />
             总收入
           </div>
           <div className="mt-1.5 text-base font-bold text-ds-success-strong font-mono tabular-nums">
@@ -45,7 +45,7 @@ export const RoleIncomeSummary: React.FC<RoleIncomeSummaryProps> = ({
           className="rounded-card border border-base bg-base/20 p-3 text-left transition-colors hover:border-ds-warning-soft hover:bg-ds-warning-soft/20"
         >
           <div className="flex items-center gap-1.5 text-xs text-ds-warning-strong">
-            <TrendingDown className="w-3.5 h-3.5 text-ds-warning" />
+            <TrendingDown className="w-3.5 h-3.5 text-ds-warning-strong" />
             总支出
           </div>
           <div className="mt-1.5 text-base font-bold text-ds-warning-strong font-mono tabular-nums">

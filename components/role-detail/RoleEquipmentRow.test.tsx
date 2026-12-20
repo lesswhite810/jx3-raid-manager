@@ -4,6 +4,7 @@ import type { EquipmentItem } from '../../services/equipmentLibrary';
 import {
   RoleEquipmentRow,
   resetEnchantPrimaryCacheForTest,
+  seedEnchantIconCacheForTest,
   seedEnchantPrimaryCacheForTest,
 } from './RoleEquipmentRow';
 
@@ -140,17 +141,39 @@ describe('RoleEquipmentRow 折叠态四列紧凑行', () => {
     expect(bigIndex).toBeGreaterThan(stoneIndex);
     expect(smallIndex).toBeGreaterThan(bigIndex);
     expect(markup).toContain('https://icon.jx3box.com/icon/2341.png');
-    expect(markup).toContain('https://icon.jx3box.com/icon/44.png');
+    // 主表 icon 为 null 且名称图标未命中时该行只显示名称，不落 44 / 41 贴图
+    expect(markup).not.toContain('https://icon.jx3box.com/icon/44.png');
     expect(markup).toContain('https://icon.jx3box.com/icon/28030.png');
   });
 
-  it('第 4 列：附魔主表未命中时回退为属性短词，大小附魔图标用 44 / 41', () => {
+  it('第 4 列：附魔主表未命中时回退为属性短词，且不再显示 44 / 41 界面贴图', () => {
     const markup = renderRow({ temporaryEnchantItemId: 901, permanentEnchantItemId: 902 });
     expect(markup).toContain('外功会心 · 外功攻击 · 外功会心效果');
     expect(markup).toContain('全破防');
     expect(markup).toContain('外功攻击');
-    expect(markup).toContain('https://icon.jx3box.com/icon/44.png');
-    expect(markup).toContain('https://icon.jx3box.com/icon/41.png');
+    expect(markup).not.toContain('https://icon.jx3box.com/icon/44.png');
+    expect(markup).not.toContain('https://icon.jx3box.com/icon/41.png');
+  });
+
+  it('第 4 列：大小附魔图标按名称反查命中后使用物品图标，五彩石仍用本地图标', () => {
+    seedEnchantPrimaryCacheForTest([
+      [407, { ID: 407, Name: '彩·见切·锐刃·痛击(陆)', subtype: 3, icon: null, UIID: null, AttriName: null }],
+      [901, { ID: 901, Name: '定尘血玉·伤·衣', subtype: 2, icon: null, UIID: null, AttriName: null }],
+      [902, { ID: 902, Name: '远风·帽·无双', subtype: 1, icon: null, UIID: null, AttriName: null }],
+    ]);
+    seedEnchantIconCacheForTest([
+      ['彩·见切·锐刃·痛击(陆)', 28132],
+      ['定尘血玉·伤·衣', 23952],
+      ['远风·帽·无双', 28125],
+    ]);
+    const markup = renderRow({ temporaryEnchantItemId: 901, permanentEnchantItemId: 902 });
+    expect(markup).toContain('https://icon.jx3box.com/icon/23952.png');
+    expect(markup).toContain('https://icon.jx3box.com/icon/28125.png');
+    expect(markup).not.toContain('https://icon.jx3box.com/icon/44.png');
+    expect(markup).not.toContain('https://icon.jx3box.com/icon/41.png');
+    // 五彩石图标优先用本地 stoneIconFrame（2341），不用名称反查结果
+    expect(markup).toContain('https://icon.jx3box.com/icon/2341.png');
+    expect(markup).not.toContain('https://icon.jx3box.com/icon/28132.png');
   });
 
   it('整行可点击展开：role=button、aria 状态、展开态高亮与详情区', () => {
@@ -173,10 +196,22 @@ describe('RoleEquipmentRow 折叠态四列紧凑行', () => {
     expect(expanded).toContain('外功攻击 1,204');
     expect(expanded).toContain('外功会心等级提高26');
     expect(expanded).toContain('力道提高？（空孔）');
-    expect(expanded).toContain('茗伊记录的五行石颗数：3');
+    expect(expanded).not.toContain('茗伊记录的五行石颗数');
     expect(expanded).toContain('外功会心 · 外功攻击 · 外功会心效果');
     expect(expanded).toContain('小附魔：');
     expect(expanded).toContain('大附魔：');
+  });
+
+  it('展开区的属性并排在同一行内流式排列，宽度不足时整项换行', () => {
+    const expanded = renderRow({}, { expanded: true });
+    // 容器横向流式排列（不是每属性一行）
+    expect(expanded).toContain('flex flex-wrap items-baseline gap-x-3');
+    // 每个属性项内部不拆分
+    expect(expanded).toContain('whitespace-nowrap');
+    // 两个属性都渲染出来，且不再用 flex-col 竖排
+    expect(expanded).toContain('体质 579');
+    expect(expanded).toContain('外功攻击 1,204');
+    expect(expanded).not.toContain('flex flex-col gap-y-0.5"><span class="shrink-0 font-medium text-muted">属性');
   });
 });
 
@@ -210,21 +245,21 @@ describe('RoleEquipmentRow 展开态详情', () => {
     expect(markup).toContain('装备物资(侠行·兑换牌)');
   });
 
-  it('展示特效原文、使用间隔、含「无法生效」句子的警示色以及完整大 / 小附魔原文', () => {
+  it('展示特效效果、使用间隔、含「无法生效」句子的警示色以及完整大 / 小附魔效果', () => {
     const markup = renderRow({}, { expanded: true });
     expect(markup).toContain('特效效果：');
     expect(markup).toContain('使用：大幅提升自身全破防等级，持续15秒。');
     expect(markup).toMatch(/text-ds-warning-strong">名剑大会中无法生效。</);
     expect(markup).toContain('使用间隔：');
     expect(markup).toContain('使用间隔3分钟');
-    expect(markup).toContain('小附魔原文：');
+    expect(markup).toContain('小附魔效果：');
     expect(markup).toContain('外功攻击提高39');
-    expect(markup).toContain('大附魔原文：');
+    expect(markup).toContain('大附魔效果：');
     expect(markup).toContain('命中目标有20%几率使自身全破防等级提高90点，持续15秒。');
     expect(markup).not.toContain('…');
   });
 
-  it('无套装时显示「套装：无」和完整的空字段占位', () => {
+  it('无套装时空字段只在基础信息上占位，没有内容的特效与附魔行不渲染', () => {
     const markup = renderRow(
       {
         setName: null,
@@ -242,6 +277,8 @@ describe('RoleEquipmentRow 展开态详情', () => {
         temporaryEnchantText: null,
         permanentEnchantText: null,
         hasUseEffect: false,
+        useEffectText: null,
+        useIntervalText: null,
       },
       { expanded: true },
     );
@@ -251,15 +288,16 @@ describe('RoleEquipmentRow 展开态详情', () => {
     expect(markup).toContain('耐久度：');
     expect(markup).toContain('需要等级：');
     expect(markup).toContain('获取途径：');
-    expect(markup).toContain('特效效果：');
-    expect(markup).toContain('使用间隔：');
-    expect(markup).toContain('小附魔原文：');
-    expect(markup).toContain('大附魔原文：');
-    expect(markup).toContain('特殊说明：');
-    expect(markup.match(/text-ds-fg-mute">无</g)?.length ?? 0).toBeGreaterThanOrEqual(8);
+    expect(markup).not.toContain('特效效果：');
+    expect(markup).not.toContain('使用间隔：');
+    expect(markup).not.toContain('小附魔效果：');
+    expect(markup).not.toContain('大附魔效果：');
+    expect(markup).not.toContain('特殊说明：');
+    // 只保留基础字段的 6 处「无」占位（套装 / 推荐心法 / 外观 / 耐久 / 需要等级 / 获取途径）
+    expect(markup.match(/text-ds-fg-mute">无</g)?.length ?? 0).toBe(6);
   });
 
-  it('旧数据回退：非「使用：」的 specialText 作为大附魔原文；推荐心法 / 说明完整展示', () => {
+  it('旧数据回退：非「使用：」的 specialText 作为大附魔效果；推荐心法 / 说明完整展示', () => {
     const markup = renderRow(
       {
         bigEnchantText: undefined,
@@ -276,13 +314,13 @@ describe('RoleEquipmentRow 展开态详情', () => {
     expect(markup).not.toContain('>特效</span>');
     expect(markup).toContain('大附魔：');
     expect(markup).toContain('>全破防<');
-    expect(markup).toContain('大附魔原文：');
+    expect(markup).toContain('大附魔效果：');
     expect(markup).toContain('命中后自身全破防等级提高90点。');
     expect(markup).toContain('该效果在名剑大会中无法生效。');
     expect(markup).toContain('text-ds-warning-strong');
     expect(markup).toContain('太虚剑意');
     expect(markup).toContain('青莲');
-    expect(markup).toContain('特效效果：');
+    expect(markup).not.toContain('特效效果：');
     expect(markup).toContain('text-ds-fg-mute">无<');
   });
 

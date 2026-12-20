@@ -22,7 +22,7 @@ export const RoleDetailEmpty: React.FC<RoleDetailEmptyProps> = ({
           <button
             type="button"
             onClick={onBack}
-            className="mt-4 inline-flex items-center gap-1.5 rounded-card border border-base bg-surface px-3 py-1.5 text-sm text-main hover:bg-base/60 transition-colors"
+            className="mt-4 inline-flex items-center gap-1.5 rounded-tag border border-base bg-surface px-3 py-1.5 text-sm text-main hover:bg-base/60 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             返回概览
@@ -41,7 +41,7 @@ export const RoleDetailEmpty: React.FC<RoleDetailEmptyProps> = ({
         <button
           type="button"
           onClick={onGoRaidManager}
-          className="mt-4 rounded-card border border-ds-success-soft bg-ds-success-soft px-4 py-2 text-sm font-medium text-ds-success-strong hover:bg-ds-success-soft/80 transition-colors"
+          className="mt-4 inline-flex items-center rounded-tag border border-ds-success-soft bg-ds-success-soft px-3 py-1.5 text-sm font-medium text-ds-success-strong hover:bg-ds-success-soft/80 transition-colors"
         >
           前往副本管理
         </button>
