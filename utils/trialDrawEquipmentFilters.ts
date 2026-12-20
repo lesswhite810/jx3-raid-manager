@@ -14,7 +14,8 @@ export const TRIAL_DRAW_ATTRIBUTE_FILTERS = [
  * 单独一组单选，避免和会心、破防等多选属性混在一排里被误当成可叠加条件。
  */
 export const TRIAL_DRAW_SCHOOL_FILTERS = [
-  { key: '全部', label: '全部内外功' },
+  // 组标题已经写了「内外功」，首个选项再写「全部内外功」就是同一句话说两遍，直接写「全部」。
+  { key: '全部', label: '全部' },
   { key: '外功', label: '外功' },
   { key: '内功', label: '内功' },
 ] as const;

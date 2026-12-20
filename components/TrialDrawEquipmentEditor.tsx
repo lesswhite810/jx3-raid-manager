@@ -74,7 +74,6 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
     const [draft, setDraft] = useState<EquipmentDraft>({});
     const [isCommitting, setIsCommitting] = useState(false);
     const [saveError, setSaveError] = useState<string | null>(null);
-    const [discardConfirm, setDiscardConfirm] = useState(false);
     const triggerRef = useRef<HTMLButtonElement>(null);
     const closeButtonRef = useRef<HTMLButtonElement>(null);
     const dialogRef = useRef<HTMLDivElement>(null);
@@ -110,14 +109,12 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
     const stageEquipment = (equipmentId: string | null) => {
         setDraft(current => ({ ...current, [selectedCard]: equipmentId }));
         setSaveError(null);
-        setDiscardConfirm(false);
     };
 
     const openEditor = () => {
         shouldRestoreFocusRef.current = true;
         setSaveError(null);
         setDraft({});
-        setDiscardConfirm(false);
         // 每次打开都按装备实际所在的张数重算，避免沿用上次的选择或误落到翻牌位。
         setSelectedCard(getDefaultCardIndex(draw));
         setIsOpen(true);
@@ -126,20 +123,19 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
     const dismissEditor = useCallback(() => {
         if (isCommitting) return;
         setDraft({});
-        setDiscardConfirm(false);
         setSaveError(null);
         setIsOpen(false);
     }, [isCommitting]);
 
-    /** 有未提交的改动时先拦一道，避免关窗顺手丢掉刚选的装备。 */
+    /**
+     * 关闭即丢弃草稿，不再二次确认。
+     * 「点完成才保存」本身就是这层保护：没点完成的东西一律当作没选过，
+     * 再弹一次「还有 N 处没保存」只是把同一个决定问两遍，取消就该是取消。
+     */
     const requestClose = useCallback(() => {
         if (isCommitting) return;
-        if (getPendingEquipmentChanges(draw, draft).length > 0) {
-            setDiscardConfirm(true);
-            return;
-        }
         dismissEditor();
-    }, [dismissEditor, draft, draw, isCommitting]);
+    }, [dismissEditor, isCommitting]);
 
     const commitDraft = async () => {
         if (operationPendingRef.current) return;
@@ -156,7 +152,6 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                 await onUpdateEquipment(change.cardIndex, change.equipmentId);
             }
             setDraft({});
-            setDiscardConfirm(false);
             setIsOpen(false);
         } catch {
             setSaveError('保存装备失败，请重试');
@@ -263,27 +258,19 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                         </div>
                         <div className="shrink-0 border-t border-base bg-surface px-4 py-3">
                             {saveError && <div className="mb-2 rounded-card border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600 dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-300" role="alert">{saveError}</div>}
-                            {discardConfirm ? (
-                                <div className="flex flex-wrap items-center gap-2 rounded-card border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-xs text-ds-warning-strong" role="alert">
-                                    <span className="flex-1">有 {pendingChanges.length} 处改动还没保存，关闭后会丢失。</span>
-                                    <button type="button" onClick={() => setDiscardConfirm(false)} className="rounded-tag border border-base bg-surface px-2.5 py-1 text-xs font-medium text-main transition-colors hover:bg-base">继续编辑</button>
-                                    <button type="button" onClick={dismissEditor} className="rounded-tag border border-ds-warning-strong/40 bg-surface px-2.5 py-1 text-xs font-medium text-ds-warning-strong transition-colors hover:bg-base">放弃改动</button>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs text-muted" aria-live="polite">
+                                    {isSaving ? '正在保存…' : hasPendingChanges ? `有 ${pendingChanges.length} 处改动待保存` : '选择装备后点「完成」才会保存'}
+                                </span>
+                                <div className="ml-auto flex items-center gap-2">
+                                    <button type="button" disabled={isSaving} onClick={requestClose} className="rounded-tag border border-base bg-surface px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:bg-base hover:text-main disabled:cursor-not-allowed disabled:opacity-60">
+                                        取消
+                                    </button>
+                                    <button type="button" disabled={isSaving} onClick={commitDraft} className="inline-flex items-center gap-1 rounded-tag bg-primary px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60">
+                                        {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}完成
+                                    </button>
                                 </div>
-                            ) : (
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <span className="text-xs text-muted" aria-live="polite">
-                                        {isSaving ? '正在保存…' : hasPendingChanges ? `有 ${pendingChanges.length} 处改动待保存` : '选择装备后点「完成」才会保存'}
-                                    </span>
-                                    <div className="ml-auto flex items-center gap-2">
-                                        <button type="button" disabled={isSaving} onClick={requestClose} className="rounded-tag border border-base bg-surface px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:bg-base hover:text-main disabled:cursor-not-allowed disabled:opacity-60">
-                                            取消
-                                        </button>
-                                        <button type="button" disabled={isSaving} onClick={commitDraft} className="inline-flex items-center gap-1 rounded-tag bg-primary px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60">
-                                            {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}完成
-                                        </button>
-                                    </div>
-                                </div>
-                            )}
+                            </div>
                         </div>
                     </div>
                 </div>,

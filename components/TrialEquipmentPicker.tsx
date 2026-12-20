@@ -236,7 +236,7 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
 
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="按绑定方式筛选装备">
             {[
-                { value: null, label: '全部绑定' },
+                { value: null, label: '全部' },
                 { value: 2, label: '装备后绑定' },
                 { value: 3, label: '拾取后绑定' },
             ].map(option => {
@@ -246,6 +246,8 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
         </div>
 
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="按属性筛选装备">
+            {/* 属性是多选，空集合就是「不筛」。给一个「全部」占位，和上面几组的读法一致。 */}
+            <button type="button" onClick={() => setAttributeFilters(new Set())} aria-pressed={attributeFilters.size === 0} className={`rounded-tag border px-2 py-1 text-ds-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong ${attributeFilters.size === 0 ? 'border-ds-success/40 bg-ds-success-soft text-ds-success-strong' : 'border-base bg-surface text-muted hover:bg-base'}`}>全部</button>
             {TRIAL_DRAW_ATTRIBUTE_FILTERS.map(filter => {
                 const selected = attributeFilters.has(filter.key);
                 return <button key={filter.key} type="button" onClick={() => setAttributeFilters(current => {
