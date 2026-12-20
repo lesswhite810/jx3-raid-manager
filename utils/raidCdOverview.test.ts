@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { Account, AccountType, Raid, RaidRecord } from '../types';
 import { injectDefaultBosses } from '../data/raidBosses';
-import { applyMingyiCoverageToBossCooldowns, buildMingyiCoverageIndex, buildRaidCdOverview, hasMingyiCoverageOnRaid, matchesCdAccountTypeFilter, matchesPendingRecordScope, PendingRecordScope, raidFullNameOf, resolveActivityCellMode, resolveCdCellClickTarget } from './raidCdOverview';
+import { applyMingyiCoverageToBossCooldowns, buildMingyiCoverageIndex, buildRaidCdOverview, hasMingyiCoverageOnRaid, listCurrentSeasonRaidColumns, matchesCdAccountTypeFilter, matchesPendingRecordScope, PendingRecordScope, raidFullNameOf, resolveActivityCellMode, resolveCdCellClickTarget } from './raidCdOverview';
 import { buildRaidRoleVisibilityMap } from './raidRoleUtils';
 
 /** 2026-11-09 是周一，21:00 仍在当周窗口内（周界为周一 07:00） */
@@ -649,6 +649,152 @@ describe('buildRaidCdOverview - 列顺序', () => {
 
     expect(result.columns.map(column => column.source)).toEqual(['weekly', 'favorite']);
     expect(result.columns.map(column => column.key)).toEqual(['25人普通洛阳之战', '25人普通会战弓月城']);
+  });
+});
+
+describe('buildRaidCdOverview - 当前赛季 25 人本列', () => {
+  it('未进本周名单的当前赛季 25 人本也补成列，来源标记为 season', () => {
+    const weeklyRaid = makeRaid(25, RAID_NAME);
+    const futu = makeRaid(25, '浮屠寂庐', '挑战');
+    const account = makeAccount({ roles: [makeRole('role-1')] });
+
+    const result = buildRaidCdOverview({
+      raids: [weeklyRaid, futu],
+      accounts: [account],
+      records: [],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(),
+      seasonContext: SEASON_CONTEXT,
+      now: NOW,
+    });
+
+    expect(result.columns.map(column => column.key)).toEqual([
+      '25人普通洛阳之战',
+      '25人挑战浮屠寂庐',
+    ]);
+    expect(result.columns.map(column => column.source)).toEqual(['weekly', 'season']);
+  });
+
+  it('当前赛季 10 人与历史赛季副本不会补成列', () => {
+    const weeklyRaid = makeRaid(25, RAID_NAME);
+    const tenPlayer = makeRaid(10, '浮屠寂庐');
+    const historyRaid = { ...makeRaid(25, '会战弓月城'), version: '横刀断浪', seasonId: undefined };
+    const account = makeAccount({ roles: [makeRole('role-1')] });
+
+    const result = buildRaidCdOverview({
+      raids: [weeklyRaid, tenPlayer, historyRaid],
+      accounts: [account],
+      records: [],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(),
+      seasonContext: SEASON_CONTEXT,
+      now: NOW,
+    });
+
+    expect(result.columns.map(column => column.key)).toEqual(['25人普通洛阳之战']);
+  });
+
+  it('隐藏某个赛季列后该列消失，统计不再包含它', () => {
+    const weeklyRaid = makeRaid(25, RAID_NAME);
+    const futu = makeRaid(25, '浮屠寂庐', '挑战');
+    const account = makeAccount({ roles: [makeRole('role-1')] });
+
+    const result = buildRaidCdOverview({
+      raids: [weeklyRaid, futu],
+      accounts: [account],
+      records: [],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(),
+      seasonContext: SEASON_CONTEXT,
+      hiddenColumnKeys: ['25人挑战浮屠寂庐'],
+      now: NOW,
+    });
+
+    expect(result.columns.map(column => column.key)).toEqual(['25人普通洛阳之战']);
+    expect(result.hiddenColumnCount).toBe(1);
+    expect(result.rows[0].cells['25人挑战浮屠寂庐']).toBeUndefined();
+  });
+
+  it('隐藏键也作用于周常与收藏列，且只按 key 精确匹配', () => {
+    const weeklyRaid = makeRaid(25, RAID_NAME);
+    const favoriteRaid = makeRaid(25, '会战弓月城');
+    const account = makeAccount({ roles: [makeRole('role-1')] });
+
+    const result = buildRaidCdOverview({
+      raids: [weeklyRaid, favoriteRaid],
+      accounts: [account],
+      records: [],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(['会战弓月城']),
+      seasonContext: SEASON_CONTEXT,
+      hiddenColumnKeys: ['25人普通会战弓月城', '不存在的副本'],
+      now: NOW,
+    });
+
+    expect(result.columns.map(column => column.key)).toEqual(['25人普通洛阳之战']);
+    expect(result.hiddenColumnCount).toBe(1);
+  });
+
+  it('版本过滤视图不追加赛季列，也不受隐藏键影响', () => {
+    const versionRaid = makeRaid(25, RAID_NAME);
+    const futu = makeRaid(25, '浮屠寂庐', '挑战');
+    const account = makeAccount({ roles: [makeRole('role-1')] });
+
+    const result = buildRaidCdOverview({
+      raids: [versionRaid, futu],
+      accounts: [account],
+      records: [],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(),
+      seasonContext: SEASON_CONTEXT,
+      versionFilter: '苍生铸世',
+      hiddenColumnKeys: ['25人普通洛阳之战'],
+      now: NOW,
+    });
+
+    expect(result.columns.map(column => column.key)).toEqual([
+      '25人普通洛阳之战',
+      '25人挑战浮屠寂庐',
+    ]);
+    expect(result.columns.every(column => column.source === 'version')).toBe(true);
+    expect(result.hiddenColumnCount).toBe(0);
+  });
+
+  it('赛季上下文缺失时不补赛季列，避免把历史副本误当本赛季', () => {
+    const weeklyRaid = makeRaid(25, RAID_NAME);
+    const account = makeAccount({ roles: [makeRole('role-1')] });
+
+    const result = buildRaidCdOverview({
+      raids: [weeklyRaid],
+      accounts: [account],
+      records: [],
+      weeklyRaidNames: [RAID_NAME],
+      favoriteRaids: new Set<string>(),
+      seasonContext: { currentSeasonId: null, currentVersionName: null },
+      now: NOW,
+    });
+
+    expect(result.columns.map(column => column.source)).toEqual(['weekly']);
+  });
+});
+
+describe('listCurrentSeasonRaidColumns', () => {
+  it('只收当前赛季已启用的 25 人难度，按人数与难度排序', () => {
+    const raids = [
+      makeRaid(25, '浮屠寂庐', '挑战'),
+      makeRaid(25, RAID_NAME, '英雄'),
+      makeRaid(10, RAID_NAME),
+      { ...makeRaid(25, '会战弓月城'), version: '横刀断浪', seasonId: undefined },
+      { ...makeRaid(25, '洛阳之战', '挑战'), isActive: false },
+    ];
+
+    expect(listCurrentSeasonRaidColumns(raids, SEASON_CONTEXT).map(raid => `${raid.playerCount}人${raid.difficulty}${raid.name}`))
+      .toEqual(['25人英雄洛阳之战', '25人挑战浮屠寂庐']);
+  });
+
+  it('赛季上下文缺失时返回空数组', () => {
+    expect(listCurrentSeasonRaidColumns([makeRaid(25)], { currentSeasonId: null, currentVersionName: null }))
+      .toEqual([]);
   });
 });
 

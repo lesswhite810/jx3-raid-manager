@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Copy, KeyRound, Loader2, Settings2, Star, X } from 'lucide-react';
 import { Account, AccountType, BaizhanRecord, Raid, RaidRecord, TrialPlaceRecord } from '../types';
-import { CdAccountTypeFilter, CdActivityCell, CdCell, CdCellStatus, CdOverviewRow, buildRaidCdOverview, matchesCdAccountTypeFilter, resolveCdCellClickTarget } from '../utils/raidCdOverview';
+import { CdAccountTypeFilter, CdActivityCell, CdCell, CdCellStatus, CdOverviewRow, buildRaidCdOverview, listCurrentSeasonRaidColumns, matchesCdAccountTypeFilter, resolveCdCellClickTarget } from '../utils/raidCdOverview';
 import { RaidRoleVisibilityMap } from '../utils/raidRoleUtils';
 import { TrialInProgressWithAccount } from '../services/dropScanner';
 import { MingyiProgressCandidate, MingyiProgressCoverage } from '../services/mingyiProgress';
@@ -13,6 +13,7 @@ import {
   resolveWeeklyJustice,
 } from '../services/roleSnapshot';
 import { SeasonContext } from '../utils/weeklyRaids';
+import { getRaidKey } from '../utils/raidUtils';
 import { getBaseServerName } from '../utils/serverUtils';
 import { TrialProgressPeriod } from '../utils/trialProgress';
 import { toast } from '../utils/toastManager';
@@ -168,6 +169,32 @@ const writeJusticeColumnPref = (visible: boolean): void => {
   }
 };
 
+/**
+ * 当前赛季 25 人副本列显隐偏好的 localStorage 键（存被关闭的列 key 数组）。
+ * 导出给测试引用同一个键，避免测试里再写一遍字面量。
+ */
+export const SEASON_COLUMN_PREF_KEY = 'jx3-cd-overview-hidden-season-columns';
+
+const readSeasonColumnPref = (): string[] => {
+  try {
+    const raw = localStorage.getItem(SEASON_COLUMN_PREF_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === 'string');
+  } catch {
+    return [];
+  }
+};
+
+const writeSeasonColumnPref = (hiddenKeys: readonly string[]): void => {
+  try {
+    localStorage.setItem(SEASON_COLUMN_PREF_KEY, JSON.stringify(hiddenKeys));
+  } catch {
+    // 隐私模式等写入失败时静默忽略，仅影响下次启动的记住状态
+  }
+};
+
 /** 单元格的点击语义：未清/部分清去补记录，已清去看记录，待确认去处理 */
 const cellActionHint = (status: CdCellStatus): string => {
   switch (status) {
@@ -248,6 +275,12 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
   useEffect(() => {
     writeJusticeColumnPref(showJusticeColumn);
   }, [showJusticeColumn]);
+
+  // 当前赛季 25 人副本列：记录被关闭的列 key（默认全部显示）
+  const [hiddenSeasonColumns, setHiddenSeasonColumns] = useState<string[]>(readSeasonColumnPref);
+  useEffect(() => {
+    writeSeasonColumnPref(hiddenSeasonColumns);
+  }, [hiddenSeasonColumns]);
 
   // 表头「显示列」配置菜单：新增可隐藏列时在菜单里追加一行即可
   const [columnMenuOpen, setColumnMenuOpen] = useState(false);
@@ -330,6 +363,7 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
       levelCap,
       hideNonMaxLevelRoles,
       versionFilter,
+      hiddenColumnKeys: hiddenSeasonColumns,
     }),
     [
       raids,
@@ -350,12 +384,25 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
       levelCap,
       hideNonMaxLevelRoles,
       versionFilter,
+      hiddenSeasonColumns,
     ],
   );
 
   const { columns } = overview;
   // 版本视图只关心团队副本 CD，试炼之地 / 百战放在「概览」里看，这里不再占列
   const showActivityColumns = versionFilter === undefined;
+
+  // 表头「显示列」菜单的候选清单：从原始副本数据推导，而不是从已过滤的列推导，
+  // 否则被关掉的列会从菜单里消失，用户再也打不开。版本视图不参与该偏好。
+  const seasonColumnCandidates = useMemo(
+    () => (showActivityColumns ? listCurrentSeasonRaidColumns(raids, seasonContext) : []),
+    [raids, seasonContext, showActivityColumns],
+  );
+  const hiddenSeasonColumnCount = useMemo(
+    () => seasonColumnCandidates.filter(raid => hiddenSeasonColumns.includes(getRaidKey(raid))).length,
+    [seasonColumnCandidates, hiddenSeasonColumns],
+  );
+
   const hasTrialParticipants = showActivityColumns && overview.hasTrialParticipants;
   const hasBaizhanParticipants = showActivityColumns && overview.hasBaizhanParticipants;
 
@@ -527,6 +574,27 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
 
   // 没有任何可展示的副本难度时不占用页面空间；行数为 0 仍需渲染（可能是筛选结果为空，需要给出提示）
   if (columns.length === 0 || rows.length === 0) {
+    // 列被用户自己在「显示列」里关光时，齿轮入口也会随表头一起消失，
+    // 这里必须留一个恢复入口，否则用户再也打不开这些列。
+    if (columns.length === 0 && hiddenSeasonColumnCount > 0) {
+      return (
+        <section className="rounded-card border border-base bg-surface">
+          <div className="flex items-center gap-3 px-4 py-3">
+            <span className="text-sm font-bold text-main shrink-0">{title ?? 'CD 概览'}</span>
+          </div>
+          <div className="flex items-center gap-2 px-4 pb-4 text-ds-xs text-muted">
+            <span>当前赛季 25 人副本列已全部隐藏。</span>
+            <button
+              type="button"
+              onClick={() => setHiddenSeasonColumns([])}
+              className="text-muted hover:text-main transition-colors"
+            >
+              恢复默认显示
+            </button>
+          </div>
+        </section>
+      );
+    }
     if (emptyLabel === undefined) return null;
     // 列也有、只是没有可展示角色时，方向不同：别把「没角色」说成「没副本」
     const fallbackText = columns.length === 0
@@ -635,6 +703,37 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
                     />
                     侠行周
                   </label>
+                  {seasonColumnCandidates.length > 0 && (
+                    <>
+                      <div className="mt-1 border-t border-base pt-1.5 text-ds-xs text-muted px-1 pb-1">
+                        当前赛季 25 人本
+                      </div>
+                      {seasonColumnCandidates.map(raid => {
+                        const key = getRaidKey(raid);
+                        const visible = !hiddenSeasonColumns.includes(key);
+                        return (
+                          <label
+                            key={key}
+                            className="flex items-center gap-1.5 text-ds-xs text-main cursor-pointer select-none px-1 py-1 hover:bg-ds-surface-2 rounded whitespace-nowrap"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={visible}
+                              onChange={event => {
+                                setHiddenSeasonColumns(prev => (
+                                  event.target.checked
+                                    ? prev.filter(item => item !== key)
+                                    : [...prev, key]
+                                ));
+                              }}
+                              className="accent-current"
+                            />
+                            {raid.playerCount}人{raid.difficulty}{raid.name}
+                          </label>
+                        );
+                      })}
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -954,6 +1053,11 @@ export const RaidCdOverview: React.FC<RaidCdOverviewProps> = ({
         {overview.disabledColumnCount > 0 && (
           <p className="text-ds-xs text-muted">
             已跳过 {overview.disabledColumnCount} 个被禁用的副本难度。
+          </p>
+        )}
+        {hiddenSeasonColumnCount > 0 && (
+          <p className="text-ds-xs text-muted">
+            已隐藏 {hiddenSeasonColumnCount} 个当前赛季 25 人副本难度，可在操作列的齿轮里重新打开。
           </p>
         )}
       </div>

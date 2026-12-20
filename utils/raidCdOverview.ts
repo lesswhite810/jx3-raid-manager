@@ -44,9 +44,10 @@ export interface CdOverviewColumn {
    * 列的来源：
    * - weekly：本周团队秘境
    * - favorite：收藏副本
+   * - season：当前赛季 25 人副本（未在本周名单或收藏里时也补上，可在表头菜单里关闭）
    * - version：按版本过滤时的该版本副本（此时只统计这一个版本的副本）
    */
-  source: 'weekly' | 'favorite' | 'version';
+  source: 'weekly' | 'favorite' | 'season' | 'version';
   /** 该列已清的角色数 */
   clearedCount: number;
   /** 参与统计的角色数（不含不适用） */
@@ -107,6 +108,8 @@ export interface CdOverviewResult {
   rows: CdOverviewRow[];
   /** 被隐藏的已禁用副本数量，用于界面说明 */
   disabledColumnCount: number;
+  /** 被用户在「显示列」里关掉的副本列数量，用于界面说明 */
+  hiddenColumnCount: number;
   /** 是否有角色参与试炼之地；为 false 时界面不展示试炼之地列 */
   hasTrialParticipants: boolean;
   /** 是否有角色参与百战；为 false 时界面不展示百战列 */
@@ -158,6 +161,11 @@ export interface BuildRaidCdOverviewOptions {
    * （不再区分本周团队秘境 / 收藏），用于在具体赛季视图里也展示 CD 概览表。
    */
   versionFilter?: string;
+  /**
+   * 用户在表头「显示列」里关掉的副本列 key（`getRaidKey` 口径）。
+   * 只影响列的展示，不影响行、统计口径与单元格判定；版本过滤视图下不生效。
+   */
+  hiddenColumnKeys?: readonly string[];
   /**
    * 当前版本的等级上限（null/undefined 表示未配置，不做等级过滤）。
    * 与 hideNonMaxLevelRoles 配合，用于在概览行中隐藏未满级的角色。
@@ -244,6 +252,24 @@ const compareRaidInstance = (a: Raid, b: Raid): number => {
   const playerCountDiff = (PLAYER_COUNT_ORDER[a.playerCount] ?? 99) - (PLAYER_COUNT_ORDER[b.playerCount] ?? 99);
   if (playerCountDiff !== 0) return playerCountDiff;
   return (DIFFICULTY_ORDER[a.difficulty] ?? 99) - (DIFFICULTY_ORDER[b.difficulty] ?? 99);
+};
+
+/**
+ * 当前赛季的 25 人副本难度（按人数 → 难度排序）。
+ *
+ * 周常名单只包含本周开放的副本，当前赛季里像「浮屠寂庐」这类没进名单的副本
+ * 在概览里完全没有列可看。这里按赛季归属补出这批副本，供概览列与表头
+ * 「显示列」菜单共用同一份候选清单，避免两处口径不一致。
+ * 赛季上下文缺失（赛季 id 与版本名都为空）时返回空数组，不做猜测。
+ */
+export const listCurrentSeasonRaidColumns = (
+  raids: Raid[],
+  seasonContext: SeasonContext,
+): Raid[] => {
+  const safeRaids = Array.isArray(raids) ? raids : [];
+  return safeRaids
+    .filter(raid => raid.isActive && raid.playerCount === 25 && isCurrentSeasonRaid(raid, seasonContext) === true)
+    .sort(compareRaidInstance);
 };
 
 /** 与记录 raidName 的构造规则保持一致，用于判断记录是否属于某个副本难度 */
@@ -390,7 +416,7 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
     return compareRaidInstance(a, b);
   };
 
-  let uniqueColumnRaids: { raid: Raid; source: 'weekly' | 'favorite' | 'version' }[];
+  let uniqueColumnRaids: { raid: Raid; source: 'weekly' | 'favorite' | 'season' | 'version' }[];
   let disabledColumnCount: number;
 
   if (versionFilter) {
@@ -402,9 +428,10 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
       .map(raid => ({ raid, source: 'version' as const }));
     disabledColumnCount = versionRaids.filter(raid => !raid.isActive).length;
   } else {
-    // 1. 列：本周团队秘境 → 收藏副本。
+    // 1. 列：本周团队秘境 → 收藏副本 → 当前赛季 25 人副本。
     //    周常副本按赛季新旧排序（离现在最近的赛季在前），同赛季内按人数、难度排序；
-    //    收藏副本排在周常之后，同样按人数、难度排序。
+    //    收藏副本排在周常之后，同样按人数、难度排序；
+    //    当前赛季 25 人副本补在最后，让没进本周名单的赛季副本（如浮屠寂庐）也有列可看。
     const weeklyGroups = buildWeeklyRaidGroups(safeRaids, weeklyRaidNames, favoriteRaids, seasonContext);
     // 关闭「展示周常」时只保留当前赛季副本：判定为非本赛季或无法判定的都隐藏。
     // 赛季上下文缺失（currentSeasonId 与 currentVersionName 均为空）时不过滤，
@@ -424,12 +451,17 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
       .filter(raid => favoriteRaids.has(raid.name) && !weeklyNames.has(raid.name))
       .sort(compareRaidInstance);
 
-    const columnRaids: { raid: Raid; source: 'weekly' | 'favorite' }[] = [
+    // 当前赛季 25 人副本：与表头「显示列」菜单共用同一份候选清单。
+    // 赛季上下文缺失时该清单为空，此时只保留周常 / 收藏列，不影响原有行为。
+    const seasonRaidList = listCurrentSeasonRaidColumns(safeRaids, seasonContext);
+
+    const columnRaids: { raid: Raid; source: 'weekly' | 'favorite' | 'season' }[] = [
       ...weeklyRaidList.filter(raid => raid.isActive).sort(compareWeeklyRaid).map(raid => ({ raid, source: 'weekly' as const })),
       ...favoriteRaidList.map(raid => ({ raid, source: 'favorite' as const })),
+      ...seasonRaidList.map(raid => ({ raid, source: 'season' as const })),
     ];
 
-    // 去重：同一副本难度只出现一次（本周区优先）
+    // 去重：同一副本难度只出现一次（本周区 → 收藏区 → 赛季区优先）
     const seenKeys = new Set<string>();
     uniqueColumnRaids = columnRaids.filter(item => {
       const key = getRaidKey(item.raid);
@@ -441,6 +473,16 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
     disabledColumnCount = safeRaids.filter(
       raid => !raid.isActive && (favoriteRaids.has(raid.name) || weeklyRaidNames.includes(raid.name)),
     ).length;
+  }
+
+  // 用户在表头「显示列」里关掉的列：只过滤展示，不影响行与单元格判定。
+  // 版本过滤视图保持「该版本全部已启用难度」的口径，不受该偏好影响。
+  const hiddenKeys = versionFilter ? new Set<string>() : new Set(options.hiddenColumnKeys ?? []);
+  const hiddenColumnCount = hiddenKeys.size === 0
+    ? 0
+    : uniqueColumnRaids.filter(item => hiddenKeys.has(getRaidKey(item.raid))).length;
+  if (hiddenKeys.size > 0) {
+    uniqueColumnRaids = uniqueColumnRaids.filter(item => !hiddenKeys.has(getRaidKey(item.raid)));
   }
 
   // 2. 时间窗：与详情页保持一致，先按周窗口收集本周记录
@@ -676,6 +718,7 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
     columns,
     rows: roleRows.map(({ sourceIndex: _sourceIndex, ...row }) => row),
     disabledColumnCount,
+    hiddenColumnCount,
     hasTrialParticipants,
     hasBaizhanParticipants,
   };

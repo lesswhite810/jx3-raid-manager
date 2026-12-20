@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { Account, AccountType, BaizhanRecord, Raid, RaidRecord, TrialPlaceRecord } from '../types';
 import { injectDefaultBosses } from '../data/raidBosses';
-import { RaidCdOverview } from './RaidCdOverview';
+import { RaidCdOverview, SEASON_COLUMN_PREF_KEY } from './RaidCdOverview';
 import { RoleSnapshot, getWeeklyResetStart } from '../services/roleSnapshot';
 import { TrialProgressPeriod } from '../utils/trialProgress';
 import { buildRaidRoleVisibilityMap, RaidRoleVisibilityMap } from '../utils/raidRoleUtils';
@@ -324,6 +324,63 @@ describe('RaidCdOverview', () => {
       expect(markup).not.toContain('4,900');
       // 配置入口常驻，菜单打开后可重新勾选显示
       expect(markup).toContain('配置显示列');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('当前赛季 25 人本未进本周名单时也补成列', () => {
+    const futu = injectDefaultBosses({
+      name: '浮屠寂庐',
+      version: '苍生铸世',
+      seasonId: 1,
+      playerCount: 25,
+      difficulty: '挑战',
+      isActive: true,
+    });
+    const markup = renderOverview({ raids: [RAID, futu] });
+
+    expect(markup).toContain('洛阳之战');
+    expect(markup).toContain('浮屠寂庐');
+    expect(markup).toContain('25人挑战');
+  });
+
+  it('被关闭的赛季列不渲染，并在表格底部说明', () => {
+    const futu = injectDefaultBosses({
+      name: '浮屠寂庐',
+      version: '苍生铸世',
+      seasonId: 1,
+      playerCount: 25,
+      difficulty: '挑战',
+      isActive: true,
+    });
+    vi.stubGlobal('localStorage', {
+      getItem: vi.fn((key: string) => (key === SEASON_COLUMN_PREF_KEY ? JSON.stringify(['25人挑战浮屠寂庐']) : null)),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+    });
+    try {
+      const markup = renderOverview({ raids: [RAID, futu] });
+      expect(markup).toContain('洛阳之战');
+      expect(markup).not.toContain('浮屠寂庐');
+      expect(markup).toContain('已隐藏 1 个当前赛季 25 人副本难度');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('赛季列被全部隐藏时给出恢复入口，不留下无法操作的空白', () => {
+    vi.stubGlobal('localStorage', {
+      getItem: vi.fn((key: string) => (
+        key === SEASON_COLUMN_PREF_KEY ? JSON.stringify(['25人普通洛阳之战']) : null
+      )),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+    });
+    try {
+      const markup = renderOverview();
+      expect(markup).toContain('当前赛季 25 人副本列已全部隐藏');
+      expect(markup).toContain('恢复默认显示');
     } finally {
       vi.unstubAllGlobals();
     }
