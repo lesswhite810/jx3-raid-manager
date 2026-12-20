@@ -239,7 +239,7 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
         />
 
         {/* 第 2 列：名称 + 精炼 / 品质等级 + 属性短词 */}
-        <div className="min-w-0">
+        <div className="min-w-0 self-start">
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
             <span id={nameId} className={`break-words text-sm font-medium ${qualityTextClass}`}>
               {item.name || slotLabel}
@@ -258,22 +258,22 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
               </span>
             )}
           </div>
-          <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <div className="flex min-h-5 flex-wrap items-baseline gap-x-2">
             {item.qualityLevel !== null && item.qualityLevel !== undefined && item.qualityLevel > 0 && (
-              <span className="font-mono text-xs tabular-nums text-muted">
+              <span className="font-mono text-xs leading-5 tabular-nums text-muted">
                 {formatEquipmentNumber(item.qualityLevel)}
               </span>
             )}
             {attributeWords.length > 0 && (
-              <span className="text-xs text-ds-fg">{attributeWords.join('、')}</span>
+              <span className="text-xs leading-5 text-ds-fg">{attributeWords.join('、')}</span>
             )}
           </div>
         </div>
 
-        {/* 第 3 列：部位名 + 已镶嵌五行石图标 */}
-        <div className="min-w-0">
+        {/* 第 3 列：部位名 + 已镶嵌五行石图标（固定 20px 行节拍，与第 4 列共用） */}
+        <div className="min-w-0 self-start">
           <p className="text-xs leading-5 text-ds-fg">{slotLabel}</p>
-          <div className="mt-0.5 flex flex-wrap items-center gap-1">
+          <div className="flex min-h-5 flex-wrap items-center gap-1">
             {equippedSockets.map((socket, index) => (
               <FrameIcon
                 key={`${socket.iconFrame}-${index}`}
@@ -284,11 +284,17 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
           </div>
         </div>
 
-        {/* 第 4 列：五彩石 → 大附魔 → 小附魔 名称堆叠 */}
-        <div className="flex min-w-0 flex-col gap-y-0.5">
+        {/* 第 4 列：五彩石 → 大附魔 → 小附魔；每项 20px，与第 3 列的部位名 / 五行石图标逐行对齐 */}
+        <div className="flex min-w-0 flex-col self-start">
           {enchantEntries.map((entry) => (
-            <span key={entry.id} className="flex min-w-0 items-center gap-1.5 text-xs">
-              <FrameIcon frame={entry.iconFrame} className="h-4 w-4 shrink-0" />
+            <span
+              key={entry.id}
+              className="flex min-h-5 min-w-0 items-center gap-1.5 text-xs leading-5"
+            >
+              {/* 图标槽位固定 20px：图标缺失时名称仍与其它项左对齐，不会左右跳 */}
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                <FrameIcon frame={entry.iconFrame} className="h-5 w-5" />
+              </span>
               <span className="break-words text-ds-quality-4">{entry.name}</span>
             </span>
           ))}
