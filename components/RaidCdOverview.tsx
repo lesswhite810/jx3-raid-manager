@@ -42,7 +42,7 @@ interface RaidCdOverviewProps {
   seasonContext: SeasonContext;
   /** 大版本名 → 新旧排名（0 最新），用于把周常副本列按离现在最近的赛季排序 */
   versionOrder?: Record<string, number>;
-  /** 是否展示周常副本列（默认 true）。关闭时周常列仅保留当前赛季副本，收藏列不受影响 */
+  /** 是否展示周常副本列（默认 true）。关闭时所有周常列（含 10 人洛阳之战）都隐藏，收藏列与当前赛季 25 人本列不受影响 */
   showWeeklyRaids?: boolean;
   /** 当前版本等级上限（null/undefined 表示未配置，不做等级过滤） */
   levelCap?: number | null;

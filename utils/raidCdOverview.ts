@@ -152,8 +152,8 @@ export interface BuildRaidCdOverviewOptions {
    */
   versionOrder?: Record<string, number>;
   /**
-   * 是否展示周常副本列（默认 true）。关闭时周常列仅保留当前赛季副本：
-   * 无法判定赛季归属的副本也会隐藏；收藏列不受影响。
+   * 是否展示周常副本列（默认 true）。关闭时所有周常来源的列（含当前赛季的
+   * 10 人 / 25 人周常副本）都不再展示；收藏列与当前赛季 25 人本列不受影响。
    */
   showWeeklyRaids?: boolean;
   /**
@@ -432,20 +432,21 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
     //    周常副本按赛季新旧排序（离现在最近的赛季在前），同赛季内按人数、难度排序；
     //    收藏副本排在周常之后，同样按人数、难度排序；
     //    当前赛季 25 人副本补在最后，让没进本周名单的赛季副本（如浮屠寂庐）也有列可看。
-    const weeklyGroups = buildWeeklyRaidGroups(safeRaids, weeklyRaidNames, favoriteRaids, seasonContext);
-    // 关闭「展示周常」时只保留当前赛季副本：判定为非本赛季或无法判定的都隐藏。
-    // 赛季上下文缺失（currentSeasonId 与 currentVersionName 均为空）时不过滤，
-    // 避免上下文加载异常导致整表清空。
+    // 关闭「展示周常」时不再生成任何周常列（含当前赛季的 10 人 / 25 人周常副本），
+    // 只保留收藏列与当前赛季 25 人本列。
+    // 例外：赛季上下文缺失（currentSeasonId 与 currentVersionName 均为空）时当前赛季列
+    // 本身就是空的，此时若再隐藏周常列会让整表清空，因此保留周常列兜底。
     const showWeeklyRaids = options.showWeeklyRaids ?? true;
     const hasSeasonContext =
       Number.isInteger(seasonContext.currentSeasonId) || Boolean(seasonContext.currentVersionName);
-    const weeklyRaidList: Raid[] = weeklyGroups.flatMap(group => group.raids).filter(raid => {
-      if (showWeeklyRaids || !hasSeasonContext) return true;
-      return isCurrentSeasonRaid(raid, seasonContext) === true;
-    });
+    const showWeeklyColumns = showWeeklyRaids || !hasSeasonContext;
+    const weeklyRaidList: Raid[] = showWeeklyColumns
+      ? buildWeeklyRaidGroups(safeRaids, weeklyRaidNames, favoriteRaids, seasonContext)
+          .flatMap(group => group.raids)
+      : [];
 
-    // 收藏列排除项：以过滤后的周常名单为准。关闭展示周常时，被过滤掉的历史赛季
-    // 副本若同时被收藏，会自然落到收藏列继续展示（收藏列不受开关影响）。
+    // 收藏列排除项：以实际展示的周常名单为准。关闭展示周常时周常名单为空，
+    // 被收藏的副本全部由收藏列展示（收藏列不受开关影响）。
     const weeklyNames = new Set(weeklyRaidList.map(raid => raid.name));
     const favoriteRaidList = activeRaids
       .filter(raid => favoriteRaids.has(raid.name) && !weeklyNames.has(raid.name))
@@ -470,9 +471,13 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
       return true;
     });
 
-    disabledColumnCount = safeRaids.filter(
-      raid => !raid.isActive && (favoriteRaids.has(raid.name) || weeklyRaidNames.includes(raid.name)),
-    ).length;
+    // 被禁用的难度只统计「本来会成列」的来源：周常列隐藏时不再把周常副本算进来，
+    // 否则表格底部会提示「已跳过 N 个被禁用的副本难度」，而用户根本没打开这批列。
+    disabledColumnCount = safeRaids.filter(raid => {
+      if (raid.isActive) return false;
+      if (favoriteRaids.has(raid.name)) return true;
+      return showWeeklyColumns && weeklyRaidNames.includes(raid.name);
+    }).length;
   }
 
   // 用户在表头「显示列」里关掉的列：只过滤展示，不影响行与单元格判定。
