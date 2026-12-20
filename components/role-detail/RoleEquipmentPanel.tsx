@@ -177,7 +177,7 @@ export const RoleEquipmentPanel: React.FC<RoleEquipmentPanelProps> = ({
     }
 
     return (
-      <div className="mt-3 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+      <div className="mt-3 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] items-start">
         <RoleEquipmentSummary
           key={`summary-${activeSuit.suitIndex}`}
           detail={detail}
@@ -226,7 +226,7 @@ export const RoleEquipmentPanel: React.FC<RoleEquipmentPanelProps> = ({
                     }`}
                   >
                     <span className="tabular-nums">{suit.suitIndex}</span>
-                    {worn && <span className="text-[11px] font-normal">穿戴中</span>}
+                    {worn && <span className="text-ds-xs font-normal">穿戴中</span>}
                   </button>
                 );
               })}
@@ -234,14 +234,14 @@ export const RoleEquipmentPanel: React.FC<RoleEquipmentPanelProps> = ({
           )}
         </div>
         <div className="flex items-center gap-2 text-xs text-muted">
-          <span>数据来自茗伊装备库，为游戏内上次登录时的快照</span>
+          <span>数据来自茗伊装备库，为游戏内上次登录时的快照，不随上方统计周期变化</span>
           <button
             type="button"
             aria-label="重新读取装备"
             title="重新读取装备"
             onClick={refresh}
             disabled={status === 'loading'}
-            className="rounded-lg p-1.5 transition-colors hover:bg-base disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-tag p-1.5 transition-colors hover:bg-base disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           </button>

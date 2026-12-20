@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  getCachedRoleEquipmentIconUrls,
   getRoleEquipment,
   getRoleEquipmentIconUrls,
   type RoleEquipmentDetail,
@@ -117,9 +118,13 @@ export function useRoleEquipment(
       setError(null);
       setDetail(loaded);
       setStatus('success');
+      // 已缓存过的图标同步补上，避免每次进入都先空一帧再出现图标。
+      const cachedUrls = getCachedRoleEquipmentIconUrls(loaded);
+      if (Object.keys(cachedUrls).length > 0) setIconUrls(cachedUrls);
 
       try {
-        const urls = await getRoleEquipmentIconUrls(loaded);
+        // 手动「重新读取」时把上次没查到的图标也重查一遍，断网恢复后能补齐。
+        const urls = await getRoleEquipmentIconUrls(loaded, { retryMisses: refreshToken > 0 });
         if (cancelledFor()) return;
         if (urls && typeof urls === 'object') {
           setIconUrls(urls);

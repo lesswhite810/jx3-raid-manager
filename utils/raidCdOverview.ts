@@ -273,7 +273,7 @@ export const listCurrentSeasonRaidColumns = (
 };
 
 /** 与记录 raidName 的构造规则保持一致，用于判断记录是否属于某个副本难度 */
-const matchesRaidInstance = (record: RaidRecord, raid: Raid): boolean => {
+export const matchesRaidInstance = (record: RaidRecord, raid: Raid): boolean => {
   if (!record.raidName) return false;
   return (
     record.raidName.includes(raid.name) &&

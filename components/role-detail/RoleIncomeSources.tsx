@@ -39,13 +39,13 @@ export const RoleIncomeSources: React.FC<RoleIncomeSourcesProps> = ({ sources, o
               <div className="flex flex-col items-end gap-1 flex-shrink-0">
                 {row.income !== 0 && (
                   <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ds-success-strong">
-                    <TrendingUp className="w-3 h-3 text-ds-success" />
+                    <TrendingUp className="w-3.5 h-3.5 text-ds-success-strong" />
                     <MoneyBar amount={row.income} />
                   </span>
                 )}
                 {row.expense !== 0 && (
                   <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ds-warning-strong">
-                    <TrendingDown className="w-3 h-3 text-ds-warning" />
+                    <TrendingDown className="w-3.5 h-3.5 text-ds-warning-strong" />
                     <MoneyBar amount={row.expense} />
                   </span>
                 )}

@@ -242,30 +242,36 @@ export const ItemDetailCard: React.FC<{
             {missing}
           </p>
         )}
-        <p className="break-words">
-          <span className="text-ds-fg-mute">特效效果：</span>
-          <EffectSentences text={useEffectRaw} />
-        </p>
-        <p>
-          <span className="text-ds-fg-mute">使用间隔：</span>
-          {useIntervalRaw ?? missing}
-        </p>
-        <p className="break-words">
-          <span className="text-ds-fg-mute">小附魔原文：</span>
-          {smallEnchantRaw ?? missing}
-        </p>
-        <p className="break-words">
-          <span className="text-ds-fg-mute">大附魔原文：</span>
-          {bigEnchantRaw ?? missing}
-        </p>
-        <p className="break-words">
-          <span className="text-ds-fg-mute">特殊说明：</span>
-          {specialNoteRaw !== null ? (
+        {useEffectRaw && (
+          <p className="break-words">
+            <span className="text-ds-fg-mute">特效效果：</span>
+            <EffectSentences text={useEffectRaw} />
+          </p>
+        )}
+        {useIntervalRaw && (
+          <p>
+            <span className="text-ds-fg-mute">使用间隔：</span>
+            {useIntervalRaw}
+          </p>
+        )}
+        {smallEnchantRaw && (
+          <p className="break-words">
+            <span className="text-ds-fg-mute">小附魔效果：</span>
+            {smallEnchantRaw}
+          </p>
+        )}
+        {bigEnchantRaw && (
+          <p className="break-words">
+            <span className="text-ds-fg-mute">大附魔效果：</span>
+            {bigEnchantRaw}
+          </p>
+        )}
+        {specialNoteRaw !== null && (
+          <p className="break-words">
+            <span className="text-ds-fg-mute">特殊说明：</span>
             <EffectSentences text={specialNoteRaw} />
-          ) : (
-            missing
-          )}
-        </p>
+          </p>
+        )}
       </div>
     );
   }
@@ -300,14 +306,14 @@ export const ItemDetailCard: React.FC<{
     </div>
 
     {item.attributes.length > 0 && (
-      <div className="mt-2 flex flex-col gap-y-0.5">
+      <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
         {item.attributes.map((attribute) => (
-          <p
+          <span
             key={`${attribute.name}-${attribute.base}`}
             className={
               attribute.color === 'green'
-                ? 'text-ds-xs leading-relaxed text-ds-success-strong'
-                : 'text-ds-xs leading-relaxed text-ds-fg'
+                ? 'whitespace-nowrap text-ds-xs leading-relaxed text-ds-success-strong'
+                : 'whitespace-nowrap text-ds-xs leading-relaxed text-ds-fg'
             }
           >
             {attribute.name}+
@@ -317,7 +323,7 @@ export const ItemDetailCard: React.FC<{
                 (+{formatNumber(attribute.bonus)})
               </span>
             )}
-          </p>
+          </span>
         ))}
       </div>
     )}

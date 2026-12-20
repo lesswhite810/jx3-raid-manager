@@ -62,7 +62,7 @@ export const RoleDetailHeader: React.FC<RoleDetailHeaderProps> = ({
           onClick={onBack}
           aria-label="返回概览"
           title="返回概览"
-          className="mt-0.5 p-2 rounded-card hover:bg-base transition-colors flex-shrink-0"
+          className="mt-0.5 p-2 rounded-tag hover:bg-base transition-colors flex-shrink-0"
         >
           <ArrowLeft className="w-5 h-5 text-muted" />
         </button>
@@ -97,7 +97,7 @@ export const RoleDetailHeader: React.FC<RoleDetailHeaderProps> = ({
           <div className="flex items-center gap-2 mt-1.5 flex-wrap text-xs text-muted">
             {refreshing ? (
               <span className="inline-flex items-center gap-1.5">
-                <Loader2 className="w-3 h-3 animate-spin text-muted" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-muted" />
                 正在更新记录…
               </span>
             ) : (

@@ -1,13 +1,12 @@
 import React, { useMemo } from 'react';
-import { BossRecord, Raid, RaidRecord } from '../../types';
-import { calculateBossCooldowns } from '../../utils/bossCooldownManager';
+import { Raid, RaidRecord } from '../../types';
 import {
-  calculateCooldown,
   getLastMonday,
   getNextMonday,
   getServerStandardTime,
   getTenPersonCycle,
 } from '../../utils/cooldownManager';
+import { matchesRaidInstance } from '../../utils/raidCdOverview';
 import {
   CardStatus,
   getAddButtonClass,
@@ -41,50 +40,39 @@ const isExcludedFromProgress = (record: RaidRecord): boolean =>
   record.source === 'auto'
   && (record.status === 'pending' || record.status === 'rejected' || record.status === 'scanning');
 
-const getCycleWindow = (raid: Raid, now: Date): { start: Date; end: Date } => {
-  if (raid.playerCount === 10) return getTenPersonCycle(now);
-  return { start: getLastMonday(now), end: getNextMonday(now) };
+/**
+ * 本次判定使用的记录时间窗：始终是副本自身的 CD 周期。
+ *
+ * 副本进度回答的是「这一轮 CD 还剩什么没打」，与收支的「本周 / 本赛季 / 全部」
+ * 统计口径无关，因此不接收统计周期参数，避免切周期时进度数字跟着跳。
+ *
+ * 10 人本周一 07:00 与周五 07:00 各刷新一次，若统一按「本周一」起算，
+ * 会把已经刷新掉的半周记录仍算作已清。
+ */
+const getCdWindowMs = (raid: Raid, now: Date): { start: number; end: number } => {
+  const cycle = raid.playerCount === 10
+    ? getTenPersonCycle(now)
+    : { start: getLastMonday(now), end: getNextMonday(now) };
+  return { start: cycle.start.getTime(), end: cycle.end.getTime() };
 };
 
-const toBossRecords = (records: RaidRecord[], roleId: string): BossRecord[] => {
-  const expanded: BossRecord[] = [];
+/** 按 bossId / bossIds 收集本副本已清的首领（只认属于该副本的首领 ID） */
+const collectClearedBossIds = (raid: Raid, records: RaidRecord[]): Set<string> => {
+  const cleared = new Set<string>();
+  const bosses = Array.isArray(raid.bosses) ? raid.bosses : [];
+  if (bosses.length === 0) return cleared;
+  const knownIds = new Set(bosses.map(boss => boss.id));
   records.forEach(record => {
     const bossIds = Array.isArray(record.bossIds) && record.bossIds.length > 0
       ? record.bossIds
       : record.bossId
         ? [record.bossId]
         : [];
-    if (bossIds.length === 0) {
-      expanded.push({
-        id: `${record.id}-no-boss`,
-        raidRecordId: record.id,
-        bossId: '',
-        bossName: '',
-        date: record.date,
-        roleId: record.roleId || roleId,
-        accountId: record.accountId,
-        bossIds: [],
-        bossNames: [],
-        status: record.status,
-      });
-      return;
-    }
-    bossIds.forEach((bossId, index) => {
-      expanded.push({
-        id: `${record.id}-${bossId}-${index}`,
-        raidRecordId: record.id,
-        bossId,
-        bossName: record.bossName ?? '',
-        date: record.date,
-        roleId: record.roleId || roleId,
-        accountId: record.accountId,
-        bossIds: record.bossIds,
-        bossNames: record.bossNames,
-        status: record.status,
-      });
+    bossIds.forEach(bossId => {
+      if (knownIds.has(bossId)) cleared.add(bossId);
     });
   });
-  return expanded;
+  return cleared;
 };
 
 export const RoleRaidProgress: React.FC<RoleRaidProgressProps> = ({
@@ -106,71 +94,71 @@ export const RoleRaidProgress: React.FC<RoleRaidProgressProps> = ({
 
     const now = getServerStandardTime();
     return displayRaids.map(raid => {
-      // 入参 records 已由父级按角色过滤（含旧数据缺 roleId 时的回退匹配）
-      const roleRecords = safeRecords.filter(record => !record.roleId || record.roleId === roleId);
-      const countRecords = roleRecords.filter(record => !isExcludedFromProgress(record));
-      const window = getCycleWindow(raid, now);
-      const hasPending = roleRecords.some(record => {
-        if (!isPendingAutoRecord(record)) return false;
+      const bosses = Array.isArray(raid.bosses) ? raid.bosses : [];
+      const totalCount = bosses.length;
+      const window = getCdWindowMs(raid, now);
+      // 记录必须同时满足：属于该角色、属于该副本难度、落在本轮 CD 内。
+      // 少了副本这一层，别的副本的 bossIds 会把本副本的进度算成「部分清」。
+      const raidRecords = safeRecords.filter(record => {
+        if (record.roleId && record.roleId !== roleId) return false;
+        if (!matchesRaidInstance(record, raid)) return false;
         const recordTime = new Date(record.date).getTime();
-        return Number.isFinite(recordTime) && recordTime >= window.start.getTime() && recordTime < window.end.getTime();
+        return Number.isFinite(recordTime) && recordTime >= window.start && recordTime < window.end;
       });
 
-      if (hasPending) {
+      if (raidRecords.some(isPendingAutoRecord)) {
         return {
           raid,
           status: 'pending' as CardStatus,
           label: '待确认',
           clearedCount: 0,
-          totalCount: Array.isArray(raid.bosses) ? raid.bosses.length : 0,
+          totalCount,
           action: 'view' as const,
         };
       }
 
-      const cooldown = calculateCooldown(raid, countRecords, now);
-      if (!cooldown.hasRecordInCurrentCycle) {
+      const countRecords = raidRecords.filter(record => !isExcludedFromProgress(record));
+
+      if (totalCount === 0) {
+        const cleared = countRecords.length > 0;
+        return {
+          raid,
+          status: (cleared ? 'complete' : 'none') as CardStatus,
+          label: cleared ? '已清' : '未清',
+          clearedCount: cleared ? 1 : 0,
+          totalCount: 1,
+          action: (cleared ? 'view' : 'add') as 'view' | 'add',
+        };
+      }
+
+      const clearedCount = collectClearedBossIds(raid, countRecords).size;
+      if (clearedCount === 0) {
         return {
           raid,
           status: 'none' as CardStatus,
           label: '未清',
           clearedCount: 0,
-          totalCount: Array.isArray(raid.bosses) ? raid.bosses.length : 0,
-          action: 'add' as const,
-        };
-      }
-
-      const bosses = Array.isArray(raid.bosses) ? raid.bosses : [];
-      if (bosses.length > 0) {
-        const bossCooldowns = calculateBossCooldowns(raid, toBossRecords(countRecords, roleId), roleId, now);
-        const clearedCount = bossCooldowns.filter(info => info.hasRecord).length;
-        const totalCount = bossCooldowns.length;
-        if (totalCount > 0 && clearedCount === totalCount) {
-          return {
-            raid,
-            status: 'complete' as CardStatus,
-            label: '已清',
-            clearedCount,
-            totalCount,
-            action: 'view' as const,
-          };
-        }
-        return {
-          raid,
-          status: 'partial' as CardStatus,
-          label: `部分清 ${clearedCount}/${totalCount}`,
-          clearedCount,
           totalCount,
           action: 'add' as const,
         };
       }
-
+      if (clearedCount >= totalCount) {
+        return {
+          raid,
+          status: 'complete' as CardStatus,
+          label: '已清',
+          clearedCount,
+          totalCount,
+          action: 'view' as const,
+        };
+      }
       return {
         raid,
-        status: 'complete' as CardStatus,
-        label: '已清',
-        clearedCount: 1,
-        totalCount: 1,
-        action: 'view' as const,
+        status: 'partial' as CardStatus,
+        label: `部分清 ${clearedCount}/${totalCount}`,
+        clearedCount,
+        totalCount,
+        action: 'add' as const,
       };
     });
   }, [raids, records, seasonId, roleId]);
@@ -179,7 +167,7 @@ export const RoleRaidProgress: React.FC<RoleRaidProgressProps> = ({
     <section className="bg-surface rounded-card border border-base p-4 h-full">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-bold text-main">团队副本进度</h3>
-        <span className="text-xs text-muted">当前 CD 周期</span>
+        <span className="text-xs text-muted">统计范围：当前 CD</span>
       </div>
       {items.length === 0 ? (
         <p className="mt-3 text-sm text-muted">尚未配置副本，请先在副本管理中添加</p>

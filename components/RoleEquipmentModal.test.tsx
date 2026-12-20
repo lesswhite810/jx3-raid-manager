@@ -194,7 +194,7 @@ describe('ItemDetailCard 物品浮层', () => {
     expect(markup).toContain('外观名称：炼狱夺魂');
   });
 
-  it('属性名称与数值分行且加成用成功绿区分', () => {
+  it('属性并排一行流式排列，加成用成功绿区分', () => {
     const markup = renderToStaticMarkup(
       <ItemDetailCard item={SUIT.items[0]} slotLabel="武器" />
     );
@@ -203,8 +203,9 @@ describe('ItemDetailCard 物品浮层', () => {
     expect(markup).toContain('text-ds-fg');
     expect(markup).toContain('text-ds-success-strong');
     expect(markup).not.toContain('基础属性');
-    // 属性为单列纵向列表（游戏内是一行一条），不再两列网格
-    expect(markup).toContain('flex flex-col');
+    // 属性区并排：容器 flex-wrap，单项 whitespace-nowrap，宽度不足时整项换行
+    expect(markup).toContain('flex flex-wrap items-baseline');
+    expect(markup).toContain('whitespace-nowrap text-ds-xs');
     expect(markup).not.toContain('grid-cols-1');
   });
 

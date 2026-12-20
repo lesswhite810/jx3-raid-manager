@@ -52,6 +52,7 @@ import { updaterService } from './services/updater';
 import { getNextWeeklyRaidRefreshDelay, getWeeklyRaidDungeons, isWeeklyRaidDateCurrent } from './services/weeklyRaidApi';
 import type { WeeklyRaidFailure } from './services/weeklyRaidApi';
 import { isSameRaidList, readWeeklyRaidCache, saveWeeklyRaidCache } from './services/weeklyRaidCache';
+import { hydrateJx3boxCache } from './services/jx3boxCache';
 import { warn } from '@tauri-apps/plugin-log';
 import { toast } from './utils/toastManager';
 
@@ -548,6 +549,11 @@ function App() {
         console.log('正在初始化数据库...');
         await db.init();
         console.log('数据库初始化完成');
+
+        // 预热 jx3box 元数据缓存（装备图标、附魔名称与图标）。
+        // 缓存读取是纯本地 SQLite 查询，不阻塞首屏；预热后角色详情首次展开时
+        // 附魔名称与图标可直接命中，不会再出现先空白、后补齐的跳变。
+        void hydrateJx3boxCache();
 
         // 获取版本信息（用于调试）
         const versionInfo = await db.getVersionInfo();

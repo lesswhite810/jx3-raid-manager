@@ -1,8 +1,17 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { EquipmentItem } from '../../services/equipmentLibrary';
-import { getEnchantPrimaryInfos } from '../../services/jx3BoxApi';
 import type { JX3EnchantPrimary } from '../../services/jx3BoxApi';
+import {
+  ensureEnchantIcons,
+  ensureEnchantPrimary,
+  hasEnchantIcon,
+  readEnchantIcon,
+  readEnchantPrimary,
+  resetJx3boxCacheForTest,
+  seedEnchantIconForTest,
+  seedEnchantPrimaryForTest,
+} from '../../services/jx3boxCache';
 import { EquipmentIcon } from '../EquipmentIcon';
 import { ItemDetailCard } from '../RoleEquipmentModal';
 import {
@@ -18,42 +27,24 @@ import {
 import { qualityBorderColor, qualityColor } from '../../utils/equipmentQuality';
 
 /* -------------------------------------------------------------------------- */
-/* 附魔主表名称：会话内按 ID 缓存，同批请求复用，失败静默降级                      */
+/* 附魔名称与图标：读写 services/jx3boxCache 的持久化缓存                        */
 /* -------------------------------------------------------------------------- */
-
-const enchantPrimaryCache = new Map<number, JX3EnchantPrimary | null>();
-let pendingEnchantPrimaryRequest: Promise<void> | null = null;
-
-const ensureEnchantPrimaryLoaded = (ids: number[]): Promise<void> => {
-  const missing = ids.filter((id) => id > 0 && !enchantPrimaryCache.has(id));
-  if (missing.length === 0) return Promise.resolve();
-  if (pendingEnchantPrimaryRequest) {
-    return pendingEnchantPrimaryRequest.then(() => ensureEnchantPrimaryLoaded(missing));
-  }
-  pendingEnchantPrimaryRequest = getEnchantPrimaryInfos(missing)
-    .then((infos) => {
-      missing.forEach((id) => enchantPrimaryCache.set(id, infos.get(id) ?? null));
-    })
-    .catch(() => {
-      missing.forEach((id) => enchantPrimaryCache.set(id, null));
-    })
-    .finally(() => {
-      pendingEnchantPrimaryRequest = null;
-    });
-  return pendingEnchantPrimaryRequest;
-};
 
 /** 仅测试用：预置附魔主表缓存（服务端渲染不触发 useEffect，可取到名称）。 */
 export const seedEnchantPrimaryCacheForTest = (
   entries: Array<[number, JX3EnchantPrimary | null]>,
 ): void => {
-  entries.forEach(([id, info]) => enchantPrimaryCache.set(id, info));
+  seedEnchantPrimaryForTest(entries);
 };
 
-/** 仅测试用：清空附魔主表缓存（避免用例间互相影响）。 */
+/** 仅测试用：预置附魔图标缓存（服务端渲染不触发 useEffect，可取到图标）。 */
+export const seedEnchantIconCacheForTest = (entries: Array<[string, number]>): void => {
+  seedEnchantIconForTest(entries);
+};
+
+/** 仅测试用：清空附魔主表与图标缓存（避免用例间互相影响）。 */
 export const resetEnchantPrimaryCacheForTest = (): void => {
-  enchantPrimaryCache.clear();
-  pendingEnchantPrimaryRequest = null;
+  resetJx3boxCacheForTest();
 };
 
 /** 游戏内小图标（五行石孔 / 附魔）：加载失败隐藏图片但保留文本。 */
@@ -156,7 +147,7 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
   useEffect(() => {
     if (enchantIds.length === 0) return;
     let cancelled = false;
-    void ensureEnchantPrimaryLoaded(enchantIds).then(() => {
+    void ensureEnchantPrimary(enchantIds).then(() => {
       if (!cancelled) setEnchantVersion((value) => value + 1);
     });
     return () => {
@@ -165,17 +156,51 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
   }, [enchantIds, enchantKey]);
 
   const enchantEntries: EnchantEntry[] = [];
-  const pushEnchant = (id: number, fallbackName: string, fallbackIcon: number): void => {
+  const pushEnchant = (
+    id: number,
+    fallbackName: string,
+    fallbackIcon: number,
+    preferFallback = false,
+  ): void => {
     if (!(id > 0)) return;
-    const info = enchantPrimaryCache.get(id) ?? null;
+    const info = readEnchantPrimary(id);
     const name = (info?.Name ?? '').trim() || fallbackName;
     const iconFromInfo = typeof info?.icon === 'number' && info.icon > 0 ? info.icon : 0;
+    const iconFromName = name.length > 0 ? readEnchantIcon(name) : 0;
     if (name.length === 0 && iconFromInfo === 0 && fallbackIcon === 0) return;
-    enchantEntries.push({ id, name, iconFrame: iconFromInfo || fallbackIcon });
+    const iconFrame = preferFallback
+      ? fallbackIcon || iconFromInfo || iconFromName
+      : iconFromInfo || iconFromName || fallbackIcon;
+    enchantEntries.push({ id, name, iconFrame });
   };
-  pushEnchant(item.feaEnchant, feaWords.join(' · '), item.stoneIconFrame);
-  pushEnchant(item.temporaryEnchantItemId, bigEnchantShort ?? '', 44);
-  pushEnchant(item.permanentEnchantItemId, smallEnchantShort ?? '', 41);
+  // 五彩石图标本地就有（stoneIconFrame），优先用它；
+  // 大小附魔没有本地图标，且 41 / 44 是界面贴图而非附魔图标，查不到时宁可不显示图标。
+  pushEnchant(item.feaEnchant, feaWords.join(' · '), item.stoneIconFrame, true);
+  pushEnchant(item.temporaryEnchantItemId, bigEnchantShort ?? '', 0);
+  pushEnchant(item.permanentEnchantItemId, smallEnchantShort ?? '', 0);
+
+  // 名称齐了再按名称补齐图标：命中前该行只显示名称，不阻塞列表渲染。
+  // 已经有本地图标的（五彩石 stoneIconFrame）不参与名称反查。
+  const enchantNamesKey = enchantEntries
+    .filter((entry) => entry.iconFrame <= 0 && entry.name.length > 0)
+    .map((entry) => entry.name)
+    .join('\n');
+  const hasEnchantNameWithoutIcon = enchantNamesKey
+    .split('\n')
+    .some((name) => name.length > 0 && !hasEnchantIcon(name));
+
+  useEffect(() => {
+    if (!hasEnchantNameWithoutIcon) return;
+    const names = enchantNamesKey.split('\n').filter((name) => name.length > 0);
+    if (names.length === 0) return;
+    let cancelled = false;
+    void ensureEnchantIcons(names).then(() => {
+      if (!cancelled) setEnchantVersion((value) => value + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [enchantNamesKey, hasEnchantNameWithoutIcon]);
 
   const scoreLine = buildScoreLine(item);
 
@@ -204,7 +229,7 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
             onToggle();
           }
         }}
-        className="grid cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2"
+        className="grid min-h-16 cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2"
       >
         <EquipmentIcon
           name={item.name || slotLabel}
@@ -214,7 +239,7 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
         />
 
         {/* 第 2 列：名称 + 精炼 / 品质等级 + 属性短词 */}
-        <div className="min-w-0">
+        <div className="min-w-0 self-start">
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
             <span id={nameId} className={`break-words text-sm font-medium ${qualityTextClass}`}>
               {item.name || slotLabel}
@@ -223,32 +248,32 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
               {`(${item.strength})`}
             </span>
             {item.notStrengthened && (
-              <span className="rounded-tag bg-ds-warning-soft px-1.5 text-[11px] leading-5 text-ds-warning-strong">
+              <span className="rounded-tag bg-ds-warning-soft px-1.5 text-ds-xs leading-5 text-ds-warning-strong">
                 未强化(限时)
               </span>
             )}
             {hasEffect && (
-              <span className="rounded-tag bg-ds-success-soft px-1.5 text-[11px] leading-5 text-ds-success-strong">
+              <span className="rounded-tag bg-ds-success-soft px-1.5 text-ds-xs leading-5 text-ds-success-strong">
                 特效
               </span>
             )}
           </div>
-          <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <div className="flex min-h-5 flex-wrap items-baseline gap-x-2">
             {item.qualityLevel !== null && item.qualityLevel !== undefined && item.qualityLevel > 0 && (
-              <span className="font-mono text-xs tabular-nums text-muted">
+              <span className="font-mono text-xs leading-5 tabular-nums text-muted">
                 {formatEquipmentNumber(item.qualityLevel)}
               </span>
             )}
             {attributeWords.length > 0 && (
-              <span className="text-xs text-ds-fg">{attributeWords.join('、')}</span>
+              <span className="text-xs leading-5 text-ds-fg">{attributeWords.join('、')}</span>
             )}
           </div>
         </div>
 
-        {/* 第 3 列：部位名 + 已镶嵌五行石图标 */}
-        <div className="min-w-0">
+        {/* 第 3 列：部位名 + 已镶嵌五行石图标（固定 20px 行节拍，与第 4 列共用） */}
+        <div className="min-w-0 self-start">
           <p className="text-xs leading-5 text-ds-fg">{slotLabel}</p>
-          <div className="mt-0.5 flex flex-wrap items-center gap-1">
+          <div className="flex min-h-5 flex-wrap items-center gap-1">
             {equippedSockets.map((socket, index) => (
               <FrameIcon
                 key={`${socket.iconFrame}-${index}`}
@@ -259,11 +284,17 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
           </div>
         </div>
 
-        {/* 第 4 列：五彩石 → 大附魔 → 小附魔 名称堆叠 */}
-        <div className="flex min-w-0 flex-col gap-y-0.5">
+        {/* 第 4 列：五彩石 → 大附魔 → 小附魔；每项 20px，与第 3 列的部位名 / 五行石图标逐行对齐 */}
+        <div className="flex min-w-0 flex-col self-start">
           {enchantEntries.map((entry) => (
-            <span key={entry.id} className="flex min-w-0 items-center gap-1.5 text-xs">
-              <FrameIcon frame={entry.iconFrame} className="h-4 w-4 shrink-0" />
+            <span
+              key={entry.id}
+              className="flex min-h-5 min-w-0 items-center gap-1.5 text-xs leading-5"
+            >
+              {/* 图标槽位固定 20px：图标缺失时名称仍与其它项左对齐，不会左右跳 */}
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                <FrameIcon frame={entry.iconFrame} className="h-5 w-5" />
+              </span>
               <span className="break-words text-ds-quality-4">{entry.name}</span>
             </span>
           ))}
@@ -282,32 +313,25 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
           {/* 折叠态隐藏的完整数值与文本：装备分数 / 全部属性 / 五行石 / 五彩石 */}
           <div className="flex flex-col gap-y-1 text-xs leading-relaxed">
             <p className="break-words text-muted">{scoreLine}</p>
-            {attributes.length === 0 ? (
-              <p className="text-ds-fg-mute">属性：无</p>
-            ) : (
-              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            {attributes.length > 0 && (
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
                 <span className="shrink-0 font-medium text-muted">属性</span>
                 {attributes.map((attribute, index) => (
-                  <React.Fragment key={`${attribute.name}-${index}`}>
-                    {index > 0 && <span className="text-muted">·</span>}
-                    <span className="break-words">
-                      <span className="text-ds-fg">
-                        {`${attribute.name} ${formatEquipmentNumber(attribute.base)}`}
-                      </span>
-                      {attribute.bonus > 0 && (
-                        <span className="whitespace-nowrap font-mono tabular-nums text-ds-success-strong">
-                          {` (+${formatEquipmentNumber(attribute.bonus)})`}
-                        </span>
-                      )}
+                  <span key={`${attribute.name}-${index}`} className="whitespace-nowrap">
+                    <span className="text-ds-fg">
+                      {`${attribute.name} ${formatEquipmentNumber(attribute.base)}`}
                     </span>
-                  </React.Fragment>
+                    {attribute.bonus > 0 && (
+                      <span className="font-mono tabular-nums text-ds-success-strong">
+                        {` (+${formatEquipmentNumber(attribute.bonus)})`}
+                      </span>
+                    )}
+                  </span>
                 ))}
               </div>
             )}
 
-            {sockets.length === 0 ? (
-              <p className="text-ds-fg-mute">五行石：无</p>
-            ) : (
+            {sockets.length > 0 && (
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="shrink-0 font-medium text-muted">五行石</span>
                 {sockets.map((socket, index) => {
@@ -330,18 +354,18 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
                     </span>
                   );
                 })}
-                <span className="text-xs text-muted">
-                  {`茗伊记录的五行石颗数：${item.diamondCount ?? 0}`}
-                </span>
               </div>
             )}
 
-            {feaWords.length === 0 ? (
-              <p className="text-ds-fg-mute">五彩石：无</p>
-            ) : (
+            {feaWords.length > 0 && (
               <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                 <span className="shrink-0 font-medium text-muted">五彩石</span>
-                <FrameIcon frame={item.stoneIconFrame} className="h-4 w-4 shrink-0" />
+                <FrameIcon
+                  frame={enchantEntries[0]?.id === item.feaEnchant && enchantEntries[0]?.iconFrame > 0
+                    ? enchantEntries[0].iconFrame
+                    : item.stoneIconFrame}
+                  className="h-4 w-4 shrink-0"
+                />
                 <span className="min-w-0 break-words">
                   {enchantEntries[0]?.id === item.feaEnchant && enchantEntries[0]?.name && (
                     <>
@@ -354,21 +378,17 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
               </div>
             )}
 
-            {smallEnchantShort ? (
+            {smallEnchantShort && (
               <p className="break-words">
                 <span className="font-medium text-muted">小附魔：</span>
                 <span className="text-ds-fg">{smallEnchantShort}</span>
               </p>
-            ) : (
-              <p className="text-ds-fg-mute">小附魔：无</p>
             )}
-            {bigEnchantShort ? (
+            {bigEnchantShort && (
               <p className="break-words">
                 <span className="font-medium text-muted">大附魔：</span>
                 <span className="text-ds-fg">{bigEnchantShort}</span>
               </p>
-            ) : (
-              <p className="text-ds-fg-mute">大附魔：无</p>
             )}
           </div>
 

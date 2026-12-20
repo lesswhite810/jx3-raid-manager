@@ -68,8 +68,8 @@ export const RoleIncomeTrendChart: React.FC<RoleIncomeTrendChartProps> = ({
                 labelFormatter={(label) => `${label} 起当周`}
               />
               <Legend wrapperStyle={{ fontSize: 12 }} iconSize={10} />
-              <Bar dataKey="income" name="收入" fill="rgb(var(--ds-success))" radius={[4, 4, 0, 0]} maxBarSize={34} />
-              <Bar dataKey="expense" name="支出" fill="rgb(var(--ds-warning))" radius={[4, 4, 0, 0]} maxBarSize={34} />
+              <Bar dataKey="income" name="收入" fill="rgb(var(--chart-income))" radius={[4, 4, 0, 0]} maxBarSize={34} />
+              <Bar dataKey="expense" name="支出" fill="rgb(var(--chart-expense))" radius={[4, 4, 0, 0]} maxBarSize={34} />
             </BarChart>
           </ResponsiveContainer>
         </div>

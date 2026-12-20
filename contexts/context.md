@@ -125,7 +125,6 @@ jx3-raid-manager/
 │   │                            # 提供「分组标题 + 卡片行」的统一骨架
 │   ├── CrystalDetail.tsx
 │   ├── DateTimePicker.tsx
-│   ├── DualRangeSlider.tsx
 │   ├── ErrorBoundary.tsx
 │   ├── ImportRolesModal.tsx
 │   ├── IncomeDetail.tsx

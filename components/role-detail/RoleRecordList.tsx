@@ -90,20 +90,20 @@ const RaidStatusTag: React.FC<{ record: RaidRecord }> = ({ record }) => {
   const isRejected = record.source === 'auto' && record.status === 'rejected';
   if (isAutoPending) {
     return (
-      <span className="inline-flex items-center rounded-tag border border-ds-warning-soft bg-ds-warning-soft px-1.5 py-0.5 text-[11px] text-ds-warning-strong">
+      <span className="inline-flex items-center rounded-tag border border-ds-warning-soft bg-ds-warning-soft px-1.5 py-0.5 text-ds-xs text-ds-warning-strong">
         待确认
       </span>
     );
   }
   if (isRejected) {
     return (
-      <span className="inline-flex items-center rounded-tag border border-base bg-base/50 px-1.5 py-0.5 text-[11px] text-muted">
+      <span className="inline-flex items-center rounded-tag border border-base bg-base/50 px-1.5 py-0.5 text-ds-xs text-muted">
         已拒绝
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center rounded-tag border border-ds-success-soft bg-ds-success-soft px-1.5 py-0.5 text-[11px] text-ds-success-strong">
+    <span className="inline-flex items-center rounded-tag border border-ds-success-soft bg-ds-success-soft px-1.5 py-0.5 text-ds-xs text-ds-success-strong">
       已确认
     </span>
   );
@@ -113,14 +113,14 @@ const AmountCell: React.FC<{ income: number; expense: number }> = ({ income, exp
   <div className="flex flex-col items-end gap-1 flex-shrink-0">
     {income !== 0 && (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ds-success-strong whitespace-nowrap">
-        <TrendingUp className="w-3.5 h-3.5 text-ds-success" />
+        <TrendingUp className="w-3.5 h-3.5 text-ds-success-strong" />
         收入
         <MoneyBar amount={income} className="font-mono tabular-nums" />
       </span>
     )}
     {expense !== 0 && (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ds-warning-strong whitespace-nowrap">
-        <TrendingDown className="w-3.5 h-3.5 text-ds-warning" />
+        <TrendingDown className="w-3.5 h-3.5 text-ds-warning-strong" />
         支出
         <MoneyBar amount={expense} className="font-mono tabular-nums" />
       </span>
@@ -306,7 +306,7 @@ export const RoleRecordList: React.FC<RoleRecordListProps> = ({
       return (
         <>
           <span className="text-sm font-medium text-main break-words">百战异闻录</span>
-          <span className="inline-flex items-center rounded-tag border border-ds-success-soft bg-ds-success-soft px-1.5 py-0.5 text-[11px] text-ds-success-strong">
+          <span className="inline-flex items-center rounded-tag border border-ds-success-soft bg-ds-success-soft px-1.5 py-0.5 text-ds-xs text-ds-success-strong">
             已确认
           </span>
         </>
@@ -321,11 +321,11 @@ export const RoleRecordList: React.FC<RoleRecordListProps> = ({
       <>
         <span className="text-sm font-medium text-main break-words">试炼之地 · {layerText}</span>
         {isPending ? (
-          <span className="inline-flex items-center rounded-tag border border-ds-warning-soft bg-ds-warning-soft px-1.5 py-0.5 text-[11px] text-ds-warning-strong">
+          <span className="inline-flex items-center rounded-tag border border-ds-warning-soft bg-ds-warning-soft px-1.5 py-0.5 text-ds-xs text-ds-warning-strong">
             待确认
           </span>
         ) : (
-          <span className="inline-flex items-center rounded-tag border border-ds-success-soft bg-ds-success-soft px-1.5 py-0.5 text-[11px] text-ds-success-strong">
+          <span className="inline-flex items-center rounded-tag border border-ds-success-soft bg-ds-success-soft px-1.5 py-0.5 text-ds-xs text-ds-success-strong">
             已确认
           </span>
         )}
@@ -341,7 +341,7 @@ export const RoleRecordList: React.FC<RoleRecordListProps> = ({
     return rareLabels.map(label => (
       <span
         key={label}
-        className="inline-flex items-center rounded-tag border border-ds-success-soft bg-ds-success-soft px-1.5 py-0.5 text-[11px] text-ds-success-strong"
+        className="inline-flex items-center rounded-tag border border-ds-success-soft bg-ds-success-soft px-1.5 py-0.5 text-ds-xs text-ds-success-strong"
       >
         {label}
       </span>
@@ -354,7 +354,7 @@ export const RoleRecordList: React.FC<RoleRecordListProps> = ({
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <h3 className="text-sm font-bold text-main">记录明细</h3>
-            {refreshing && <Loader2 className="w-3 h-3 animate-spin text-muted" aria-label="正在更新记录" />}
+            {refreshing && <Loader2 className="w-3.5 h-3.5 animate-spin text-muted" aria-label="正在更新记录" />}
             <span className="text-xs text-muted">共 {filteredItems.length} 条</span>
           </div>
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="按收支类型筛选">
@@ -417,7 +417,7 @@ export const RoleRecordList: React.FC<RoleRecordListProps> = ({
                       onClick={() => toggleExpanded(item.key)}
                       aria-expanded={expanded}
                       aria-controls={regionId}
-                      className="flex-1 min-w-0 text-left rounded-card"
+                      className="flex-1 min-w-0 rounded-tag text-left"
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs text-muted font-mono whitespace-nowrap">{formatDate(item.date)}</span>
@@ -437,7 +437,7 @@ export const RoleRecordList: React.FC<RoleRecordListProps> = ({
                               if (item.kind === 'raid') onEditRecord(item.record);
                               else if (item.kind === 'baizhan') onEditBaizhanRecord?.(item.record);
                             }}
-                            className="inline-flex items-center gap-1 rounded-card px-2 py-1 text-xs text-muted hover:bg-base hover:text-main transition-colors"
+                            className="inline-flex items-center gap-1.5 rounded-tag px-2.5 py-1 text-xs text-muted hover:bg-base hover:text-main transition-colors"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                             编辑
@@ -451,7 +451,7 @@ export const RoleRecordList: React.FC<RoleRecordListProps> = ({
                             setConfirmKey(item.key);
                             setExpandedKey(item.key);
                           }}
-                          className="inline-flex items-center gap-1 rounded-card px-2 py-1 text-xs text-red-600 hover:bg-red-50 transition-colors"
+                          className="inline-flex items-center gap-1.5 rounded-tag px-2.5 py-1 text-xs text-red-600 hover:bg-red-50 transition-colors"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           删除
@@ -462,9 +462,9 @@ export const RoleRecordList: React.FC<RoleRecordListProps> = ({
                           aria-expanded={expanded}
                           aria-controls={regionId}
                           onClick={() => toggleExpanded(item.key)}
-                          className="rounded-card p-1 text-muted hover:bg-base transition-colors"
+                          className="rounded-tag p-1 text-muted hover:bg-base transition-colors"
                         >
-                          {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                          {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                         </button>
                       </div>
                     </div>
@@ -484,7 +484,7 @@ export const RoleRecordList: React.FC<RoleRecordListProps> = ({
                             <button
                               type="button"
                               onClick={() => onEditRecord(item.record)}
-                              className="inline-flex items-center gap-1 rounded-card border border-base bg-surface px-2.5 py-1 text-xs text-main hover:bg-base/60 transition-colors"
+                              className="inline-flex items-center gap-1.5 rounded-tag border border-base bg-surface px-2.5 py-1 text-xs text-main hover:bg-base/60 transition-colors"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                               编辑记录
@@ -494,7 +494,7 @@ export const RoleRecordList: React.FC<RoleRecordListProps> = ({
                             <button
                               type="button"
                               onClick={() => onEditBaizhanRecord(item.record)}
-                              className="inline-flex items-center gap-1 rounded-card border border-base bg-surface px-2.5 py-1 text-xs text-main hover:bg-base/60 transition-colors"
+                              className="inline-flex items-center gap-1.5 rounded-tag border border-base bg-surface px-2.5 py-1 text-xs text-main hover:bg-base/60 transition-colors"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                               编辑记录
@@ -510,7 +510,7 @@ export const RoleRecordList: React.FC<RoleRecordListProps> = ({
                               type="button"
                               disabled={isDeleting}
                               onClick={() => void handleDelete(item)}
-                              className="inline-flex items-center gap-1 rounded-card bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-60 transition-colors"
+                              className="inline-flex items-center gap-1.5 rounded-tag bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-60 transition-colors"
                             >
                               {isDeleting ? '删除中…' : '确认删除'}
                             </button>
@@ -518,7 +518,7 @@ export const RoleRecordList: React.FC<RoleRecordListProps> = ({
                               type="button"
                               disabled={isDeleting}
                               onClick={() => setConfirmKey(null)}
-                              className="rounded-card border border-base bg-surface px-2.5 py-1 text-xs text-main hover:bg-base/60 disabled:opacity-60 transition-colors"
+                              className="rounded-tag border border-base bg-surface px-2.5 py-1 text-xs text-main hover:bg-base/60 disabled:opacity-60 transition-colors"
                             >
                               取消
                             </button>
@@ -537,7 +537,7 @@ export const RoleRecordList: React.FC<RoleRecordListProps> = ({
           <button
             type="button"
             onClick={() => setVisibleCount(count => count + PAGE_SIZE)}
-            className="self-center rounded-card border border-base bg-surface px-4 py-1.5 text-xs text-main hover:bg-base/60 transition-colors"
+            className="self-center rounded-tag border border-base bg-surface px-3 py-1.5 text-xs text-main hover:bg-base/60 transition-colors"
           >
             加载更多（剩余 {remainingCount} 条）
           </button>

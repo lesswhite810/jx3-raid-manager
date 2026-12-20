@@ -34,7 +34,7 @@
 
 ### 0.3 返回方式
 
-- 头部左侧 `ArrowLeft` 按钮，与 `IncomeDetail.tsx:306-317` 完全一致：`p-2 hover:bg-base rounded-lg transition-colors`，`aria-label="返回概览"`。
+- 头部左侧 `ArrowLeft` 按钮：`p-2 hover:bg-base rounded-tag transition-colors`，`aria-label="返回概览"`（圆角按 `design-tokens.md` §2.1，按钮一律 `rounded-tag`）。
 - Windows 约定：`Esc` 返回概览（桌面工具型应用的通用预期；与弹窗 `Esc` 关闭不冲突，因为本页是页面而非弹窗）。
 - 返回后恢复用户离开概览时的统计周期（`dashboardStatsPeriod` 由 App 持有，不会被重置）。
 
@@ -65,7 +65,7 @@
 | P0 | 收支概览（总收入 / 总支出 / 净收入） | 回答「这个角色赚了多少」 | 始终 |
 | P1 | 收支趋势（按周聚合柱状图） | 回答「什么时候赚的」 | 始终 |
 | P1 | 来源构成（团队副本 / 百战 / 试炼 三行） | 回答「钱从哪里来」 | 始终 |
-| P2 | 团队副本进度（当前 CD 周期内各副本状态） | 回答「这周还剩什么没打」 | 始终 |
+| P2 | 团队副本进度（各副本状态，**固定按副本自身的当前 CD 窗口判定，不随统计周期切换**） | 回答「这一轮 CD 还剩什么没打」 | 始终 |
 | P2 | 稀有掉落 | 回答「出了什么好东西」 | 有数据时 |
 | P3 | 试炼之地摘要 | 补充信息 | 有数据时 |
 | P3 | 记录明细（合并列表，最近 20 条 + 加载更多） | 下钻核对 | 始终 |
@@ -137,7 +137,7 @@
 ```
 <div className="flex items-start justify-between gap-4 flex-shrink-0">
   <div className="flex items-center gap-4">
-    <button onClick={onBack} aria-label="返回概览" className="p-2 hover:bg-base rounded-lg transition-colors">
+<button onClick={onBack} aria-label="返回概览" className="p-2 hover:bg-base rounded-tag transition-colors">
       <ArrowLeft className="w-5 h-5 text-muted" />
     </button>
     <div>
@@ -188,23 +188,25 @@
     </div>
     <div className="flex items-center gap-2 text-xs text-muted">
       <span>数据来自茗伊装备库，为游戏内上次登录时的快照</span>
-      <button aria-label="重新读取装备" className="rounded-lg p-1.5 hover:bg-base transition-colors"><RefreshCw className="w-3.5 h-3.5" /></button>
+<button aria-label="重新读取装备" className="rounded-tag p-1.5 hover:bg-base transition-colors"><RefreshCw className="w-3.5 h-3.5" /></button>
     </div>
   </header>
-  <div className="mt-3 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+  <div className="mt-3 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] items-start">
     <RoleEquipmentSummary … />   {/* 左栏：心法 / 装备分数 / 属性加成 */}
     <RoleEquipmentList … />      {/* 右栏：纵向装备行列表，每行完整信息，可展开套装等详情 */}
   </div>
 </section>
 ```
 
+两栏栅格同样必须带 `items-start`：左摘要卡内容通常短于右侧装备列表，缺省会把它拉到与列表等高，卡片底部留出大片空白（与 §3.1「并排区块栅格」同一条规则）。
+
 **完整展示规则（适用于整个装备区块）**：
 
 - 装备区块内**禁止** `truncate`、`line-clamp-*`、`text-ellipsis` 以及手写省略号；所有名称、属性、附魔、说明文字一律完整换行显示（`break-words`，长英文 / 数字串用 `break-all` 仅限数值列以外的自由文本）。
 - 列表类信息（属性、五行石孔、五彩石效果、套装效果、获取途径）**逐条**渲染，不用「×N」「等 N 条」汇总代替；只有分组折叠（左栏每组超过 8 条时提供「展开全部」，展开后同样逐条完整显示）。
-- 某项信息不存在时，**展开区**保留标签并写明「无」（如「大附魔：无」），让用户能分辨「没有」和「没显示」；折叠态第四列对没有的附魔不渲染该行。
+- 某项信息不存在时按字段性质区分处理：装备**结构上应当具备**的基础字段（套装、推荐心法、外观名称、耐久度、需要等级、获取途径）在展开区保留标签并写明「无」，让用户能分辨「没有」和「没显示」；**只有部分装备才有**的可选字段（五彩石、大附魔、特效效果、使用间隔、特殊说明，以及取不到内容的小附魔）整行不渲染，不写「无」占位（对应反馈 ⑤ ⑦ ⑧）。折叠态第四列对没有的附魔不渲染该行。
 
-**顶栏**：标题写「配装方案」；套装切换为数字按钮 1 2 3 4（`h-7 min-w-7 px-2 rounded-tag border text-xs font-mono`），激活 `border-ds-success-soft bg-ds-success-soft text-ds-success-strong`，未激活 `border-base bg-surface text-muted hover:bg-base/60`；穿戴中的套装带「穿戴中」小字（`text-[11px] text-muted`），`title` 显示该套装装分。茗伊库里没有数据的套装**不渲染**（`detail.suits` 只含有记录的套装）。截图右上角的「×」**不做**（本页已有「返回」，见 §0.3）。
+**顶栏**：标题写「配装方案」；套装切换为数字按钮 1 2 3 4（`h-7 min-w-7 px-2 rounded-tag border text-xs font-mono`），激活 `border-ds-success-soft bg-ds-success-soft text-ds-success-strong`，未激活 `border-base bg-surface text-muted hover:bg-base/60`；穿戴中的套装带「穿戴中」小字（`text-ds-xs font-normal`），`title` 显示该套装装分。茗伊库里没有数据的套装**不渲染**（`detail.suits` 只含有记录的套装）。截图右上角的「×」**不做**（本页已有「返回」，见 §0.3）。
 
 **左栏 `RoleEquipmentSummary`**（摘要卡，`bg-base/30 rounded-card border border-base p-4`）：
 
@@ -242,20 +244,21 @@
 └────────────────────────────────────────────────────────────────────────────┘  ④ 附魔
 ```
 
-- 整行为 `<div role="region" aria-labelledby="{行标题 id}">`，`rounded-tag border transition-colors`；默认 `border-transparent hover:bg-base/60`，展开时 `border-ds-success-soft bg-ds-success-soft/40`。内层为 `<div role="button" tabIndex={0} aria-expanded aria-controls aria-label title>`，`grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2`：图标列 + 信息列 1 + 信息列 2 + 信息列 3 + 行尾 `ChevronDown`（`text-muted h-3.5 w-3.5`，展开时 `rotate-180`）。点击整行或 Enter / Space 切换展开；`aria-label` 为「展开{名称}详情」/「收起{名称}详情」。**不使用**弹窗里的红色选中名（`SELECTED_NAME_COLOR`），红色按 AGENTS.md §5.4 仅用于删除 / 错误。
+- 整行为 `<div role="region" aria-labelledby="{行标题 id}">`，`rounded-tag border transition-colors`；默认 `border-transparent hover:bg-base/60`，展开时 `border-ds-success-soft bg-ds-success-soft/40`。内层为 `<div role="button" tabIndex={0} aria-expanded aria-controls aria-label title>`，`grid min-h-16 grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2`：图标列 + 信息列 1 + 信息列 2 + 信息列 3 + 行尾 `ChevronDown`（`text-muted h-3.5 w-3.5`，展开时 `rotate-180`）。点击整行或 Enter / Space 切换展开；`aria-label` 为「展开{名称}详情」/「收起{名称}详情」。**不使用**弹窗里的红色选中名（`SELECTED_NAME_COLOR`），红色按 AGENTS.md §5.4 仅用于删除 / 错误。
+- **行高稳定**：摘要行加 `min-h-16`（64px = 图标 `h-12` + 上下 `py-2`），第三列无已镶嵌孔、第四列只有 1 条附魔时行高也不会比三列都满的行矮。名称、附魔名换行仍会撑高——这是不截断的必然代价，`min-h-16` 只保证「内容少不塌」，不强行固定高度。
 - **① 图标列**：`EquipmentIcon size="lg"`（`h-12 w-12 rounded-tag border bg-base/50 shrink-0`），边框 `border-ds-quality-{star}`（§3.5）。图标按 `jx3Id` 经 `getRoleEquipmentIconUrls` 反查，缺失或加载失败降级 `Package`，不显示错误。
 - **② 名称与属性列**（两行）：
-  - 第一行：装备名 `text-sm font-medium break-words text-ds-quality-{star}`（完整换行，不截断）；其后是括号精炼 `({strength})`（`text-xs font-mono tabular-nums`，同品质色，如「(4)」）——只显示当前强化数值，**不再**显示 `maxStrength`。`notStrengthened === true` 时加「未强化(限时)」标签 `rounded-tag bg-ds-warning-soft px-1.5 text-[11px] text-ds-warning-strong`；识别为特效装备时加「特效」标签 `rounded-tag bg-ds-success-soft px-1.5 text-[11px] text-ds-success-strong`。
+  - 第一行：装备名 `text-sm font-medium break-words text-ds-quality-{star}`（完整换行，不截断）；其后是括号精炼 `({strength})`（`text-xs font-mono tabular-nums`，同品质色，如「(4)」）——只显示当前强化数值，**不再**显示 `maxStrength`。`notStrengthened === true` 时加「未强化(限时)」标签 `rounded-tag bg-ds-warning-soft px-1.5 text-ds-xs text-ds-warning-strong`；识别为特效装备时加「特效」标签 `rounded-tag bg-ds-success-soft px-1.5 text-ds-xs text-ds-success-strong`。
   - 第二行：`qualityLevel` 用 `formatEquipmentNumber`（`text-xs text-muted font-mono tabular-nums`，`qualityLevel > 0` 时才显示）；后接**绿色属性短词**：取 `item.attributes` 中 `color === 'green'` 的 `name`，去掉尾部「等级」二字后按出现顺序去重，用「、」连接（如「外功会心、外功攻击」，`text-xs text-ds-fg`）。短词只作导览，完整数值在展开区。
 - **③ 部位与五行石列**（两行）：第一行部位标签（取 `utils/equipmentSlots.ts` 的部位标签，`text-xs leading-5 text-ds-fg`）；第二行 `item.gemSockets.filter(s => !s.isEmpty)` 逐孔显示 `frameIconUrl(socket.iconFrame)` 的图标 `h-5 w-5`（`aria-hidden`）——**只显示已镶嵌孔的图标**，不显示文字、不显示空孔、不显示颗数；没有已镶嵌孔时该行留空。
-- **④ 附魔列**（纵向堆叠三行，顺序固定）：`五彩石`（`item.feaEnchant`）→ `大附魔`（`item.temporaryEnchantItemId`）→ `小附魔`（`item.permanentEnchantItemId`）各一行 `FrameIcon h-4 w-4` + 名称 `break-words`（紫色，与截图里的附魔名颜色一致）。名称通过魔盒批量接口 `getEnchantPrimaryInfos(ids)`（`services/jx3BoxApi.ts`，`/enchant/primary?id=…&client=std`）按 ID 查询：`subtype` 3=五彩石、2=大附魔、1=小附魔，`Name` 用作名称，`icon` 有值时作图标。接口失败或未命中时回退为属性短词：五彩石 = `feaEnchantLines` 简化出的短词（「 · 」连接）、大附魔 = `simplifyBigEnchantText(getBigEnchantRawText(item))`、小附魔 = `simplifySmallEnchantText(item.temporaryEnchantText)`；图标回退为 五彩石 `stoneIconFrame` / 大附魔 44 / 小附魔 41。ID 为 0 的项不渲染。名称完整换行，不截断。
+- **④ 附魔列**（纵向堆叠三行，顺序固定）：`五彩石`（`item.feaEnchant`）→ `大附魔`（`item.temporaryEnchantItemId`）→ `小附魔`（`item.permanentEnchantItemId`）各一行 `FrameIcon h-4 w-4` + 名称 `break-words`（紫色，与截图里的附魔名颜色一致）。名称通过魔盒批量接口 `getEnchantPrimaryInfos(ids)`（`services/jx3BoxApi.ts`，`/enchant/primary?id=…&client=std`）按 ID 查询：`subtype` 3=五彩石、2=大附魔、1=小附魔，`Name` 用作名称。接口失败或未命中时回退为属性短词：五彩石 = `feaEnchantLines` 简化出的短词（「 · 」连接）、大附魔 = `simplifyBigEnchantText(getBigEnchantRawText(item))`、小附魔 = `simplifySmallEnchantText(item.temporaryEnchantText)`。**图标取值顺序**：① `/enchant/primary` 的 `icon`（实测大附魔恒为 `null`、小附魔约 1/3 有值）；② 按名称查 `/item/search?keyword=<Name>` 的 `IconID`（`getItemIconIdsByName`，仅接受 `Name` 完全一致的条目）；③ 五彩石再回退 `stoneIconFrame`。大附魔 / 小附魔查不到图标时**只显示名称、不显示图标**——44 / 41 是装备说明里附魔行前的通用贴图（`FEPanel.UITex`，游戏物品浮层里同样是这两个），不是附魔物品自身的图标，折叠态要显示的是附魔物品图标，因此不再回退到 44 / 41。ID 为 0 的项不渲染。名称完整换行，不截断。
 - **展开区**（点击整行后在该行下方出现，`border-t border-base px-3 pb-3 pt-2`）：按顺序显示折叠时被省去的完整数值：
   1. 装备分数行：`装备分数 {totalScore}（基础 {baseScore}，精炼 +{refineBonus}，镶嵌 +{gemBonus}）`；0 加成的括号项省略，`totalScore = baseScore + refineBonus + gemBonus`（`:1024`）。
-  2. 「属性」：`item.attributes` **全部**逐条「名称 基础值 (+加成)」，条间「 · 」并自动换行，不换算、不截断；无属性写「属性：无」。
-  3. 「五行石」：`gemSockets` 每个孔完整显示（图标 + 效果文本，空孔追加「（空孔）」），末尾「茗伊记录的五行石颗数：N」；无孔写「五行石：无」。
-  4. 「五彩石」：图标 + 名称（能查到名称时）+ 三个属性短词；`feaEnchantLines` 为空写「五彩石：无」。
-  5. 「小附魔：{小附魔短词}」「大附魔：{大附魔短词}」，无则分别写「小附魔：无」「大附魔：无」。
-  6. `ItemDetailCard variant="detail"`：套装、推荐心法、外观名称、耐久度、需要等级、获取途径、特效说明原文（含「无法生效」句 `text-ds-warning-strong`）、使用间隔、小 / 大附魔原文、特殊说明。
+  2. 「属性」：`item.attributes` **全部并排在同一行内流式排列**（`flex flex-wrap items-baseline gap-x-3`，单项 `whitespace-nowrap`），每项「名称 基础值 (+加成)」，宽度不够时整项换行、不在一个属性中间断开；不换算、不截断。无属性时整行不显示。弹窗内的 `ItemDetailCard` 属性区用同一套并排规则，两处表现一致。
+  3. 「五行石」：`gemSockets` 每个孔完整显示（图标 + 效果文本，空孔追加「（空孔）」）；颗数用图标已经一眼可见，**不显示**「茗伊记录的五行石颗数」；无孔时整行不显示。
+  4. 「五彩石」：图标 + 名称（能查到名称时）+ 三个属性短词；五彩石只有武器才有，`feaEnchantLines` 为空时整行不显示。
+  5. 「小附魔：{小附魔短词}」「大附魔：{大附魔短词}」；小附魔所有装备都有、大附魔只有部分装备才有，取不到时整行不显示，不写「无」占位。
+  6. `ItemDetailCard variant="detail"`：套装、推荐心法、外观名称、耐久度、需要等级、获取途径、特效效果（含「无法生效」句 `text-ds-warning-strong`）、使用间隔、小 / 大附魔效果、特殊说明——**后五项只在有内容时渲染**，装备本身没有这类描述时不出现空占位。
 - **特效装备的识别**：同前（见下）——`specialText` 以「使用：」行识别，识别到时折叠态加「特效」标签，展开区显示说明原文。
 - **点击交互**：整行 `role="button"` + `aria-expanded` / `aria-controls` 切换展开区，同一时间只展开一行，再次点击收起。折叠态四列已展示主要信息，完整数值与套装等详情在展开区。
 - 默认展开：无；切换套装时收起所有行。
@@ -292,8 +295,8 @@
 | 装备行 · 第二行「1280 破防、无双」 | 能（有差异） | 折叠态第二行 = `qualityLevel` + 绿色属性短词（`color === 'green'` 的 name 去「等级」、去重）；本地没有「关注属性」设定，完整属性值在展开区**全部**列出 |
 | **五行石**（截图「熔嵌孔：…提高26」） | 能（逐孔展示） | 折叠态只显示已镶嵌孔（`isEmpty === false`）的 `iconFrame` 图标，不显示文字；展开区逐孔显示 图标 + `text` 原文 + 空孔「（空孔）」，不显示等级。`diamondCount` 仅为颗数，只作文字补充 |
 | **五彩石**（名称「彩·见切·锐刃·痛击(陆)」+ 三个属性） | 能（名称需联网） | 折叠态显示 `item.stoneIconFrame` 图标 + 名称；名称按 `item.feaEnchant` 经 `/enchant/primary` 查（§7.1 补记），失败时回退 `item.feaEnchantLines[]` 简化出的三个属性短词；展开区显示图标 + 名称 + 三个属性短词 |
-| **小附魔**（蓝色图标数值行，如「外功攻击提高39」） | 能 | 折叠态显示 `/enchant/primary` 查到的名称（ID 为 `item.permanentEnchantItemId`，字段对应关系见 §7.2）；查不到时回退 `item.temporaryEnchantText` 的简化效果短词。图标回退 41 |
-| **大附魔**（橙色图标触发说明行） | 能（需改 Rust 才有独立字段） | ID 为 `item.temporaryEnchantItemId`；折叠态显示 `/enchant/primary` 查到的名称，查不到时回退 `item.specialText` 提取的属性短词（如「全破防」）；Rust 改动后改读独立字段。图标回退 44 |
+| **小附魔**（蓝色图标数值行，如「外功攻击提高39」） | 能 | 折叠态显示 `/enchant/primary` 查到的名称（ID 为 `item.permanentEnchantItemId`，字段对应关系见 §7.2）；查不到时回退 `item.temporaryEnchantText` 的简化效果短词。图标优先按名称反查物品图标，查不到不显示图标（旧的 41 贴图已废弃） |
+| **大附魔**（橙色图标触发说明行） | 能（需改 Rust 才有独立字段） | ID 为 `item.temporaryEnchantItemId`；折叠态显示 `/enchant/primary` 查到的名称，查不到时回退 `item.specialText` 提取的属性短词（如「全破防」）；Rust 改动后改读独立字段。图标优先按名称反查物品图标，查不到不显示图标（旧的 44 贴图已废弃） |
 | **特效装备特殊标记**（「使用：…」+「使用间隔」） | 能（需改 Rust） | 以说明文本中的「使用：」效果行识别，显示「特效」标签 + 展开区原文（§7.2）；Rust 改动前用 `specialText` 做不完整识别 |
 | 装备行 · 右侧部位名 | 能 | `utils/equipmentSlots.ts` 部位标签（由 `SLOT_ORDER` 抽出） |
 | 套装信息（套装名、件数、已激活档位效果） | 能 | `item.setName`、`item.setCount`、`item.setPieces`、`item.setActive`、`item.setEffects[{tier, text}]`；在展开区展示，`setActive >= tier` 的档位用 `text-ds-success-strong`，未激活用 `text-ds-fg-mute`（沿用 `RoleEquipmentModal.tsx:355-368` 规则） |
@@ -314,6 +317,7 @@
 | 收入小格 | `rounded-card border-ds-success-soft bg-ds-success-soft/60 p-3` | 正向 |
 | 支出小格 | `rounded-card border-ds-warning-soft bg-ds-warning-soft/60 p-3` | 支出 |
 | 标签（Tag） | `rounded-tag px-2 py-0.5 text-xs` | 见 3.3 色彩映射 |
+| 并排区块栅格 | `grid grid-cols-1 md:grid-cols-12 gap-5 items-start` | **必须带 `items-start`**：否则同一行内较矮的卡片（如「收支概览」）会被拉高到与相邻图表等高，卡片底部留出大片空白 |
 
 ### 3.2 间距与字号
 
@@ -327,7 +331,7 @@
 | 指标标签 | `text-xs font-medium` | 12px |
 | KPI 数字 | `text-2xl font-bold font-mono tabular-nums` | 24px，**金额一律经 `<MoneyBar />`** |
 | 明细表 | `text-sm`（主）/ `text-xs text-muted`（辅） | 14 / 12px |
-| 圆角 | `rounded-card`（卡片、输入）/ `rounded-tag`（Tag、周期按钮） | 4px / 2px |
+| 圆角 | `rounded-card`（卡片、输入）/ `rounded-tag`（按钮、Tag） | 4px / 2px |
 | 过渡 | `transition-colors duration-ds-fast ease-ds-ease` | 120ms |
 
 ### 3.3 颜色映射（全部为语义 class，单 class 同时覆盖光暗主题）
@@ -352,8 +356,8 @@
 | 装备名 / 装备品质星 | `text-ds-quality-1` … `text-ds-quality-5`（见 §3.5） | `Star`（仅表示品质星级，颜色跟随品质色） | — |
 | 装备图标边框（行内） | — | — | `border-ds-quality-{star}`（§3.5） |
 | 装备行默认 / 悬停 / 展开态 | — | — | 默认 `border-transparent`，悬停 `bg-base/60`，展开 `border-ds-success-soft bg-ds-success-soft/40` |
-| 行内标签「未强化(限时)」 | `text-ds-warning-strong` | `bg-ds-warning-soft` | `rounded-tag px-1.5 text-[11px]`；使用限制提示，用警示色 |
-| 行内标签「特效」 | `text-ds-success-strong` | `bg-ds-success-soft` | `rounded-tag px-1.5 text-[11px]`；装备的正面特性，用 `ds-success` 系（AGENTS.md §5.4） |
+| 行内标签「未强化(限时)」 | `text-ds-warning-strong` | `bg-ds-warning-soft` | `rounded-tag px-1.5 text-ds-xs`；使用限制提示，用警示色 |
+| 行内标签「特效」 | `text-ds-success-strong` | `bg-ds-success-soft` | `rounded-tag px-1.5 text-ds-xs`；装备的正面特性，用 `ds-success` 系（AGENTS.md §5.4） |
 | 特效说明中的限制句（含「无法生效」） | `text-ds-warning-strong` | — | 仅该句用警示色，其余说明 `text-xs text-ds-fg` |
 | 五行石孔图标与效果文本 | 效果 `text-xs text-ds-fg` | 图标地址取自 `iconFrame` | 紧跟图标显示；图标加载失败只留文本 |
 | 五行石空孔 | `text-ds-fg-mute` | 无 | 图标 `opacity-50`，文本保留原文「？」并追加「（空孔）」 |
@@ -476,7 +480,7 @@
 | `components/role-detail/RoleIncomeSummary.tsx` | 总收入 / 总支出 / 净收入三格 | `totalIncome` `totalExpense` `totalNet` `onSelectType` |
 | `components/role-detail/RoleIncomeTrendChart.tsx` | 按周聚合双柱（Recharts） | `records` `baizhanRecords` |
 | `components/role-detail/RoleIncomeSources.tsx` | 来源构成三行 | `sourceBreakdown` `onSelectSource` |
-| `components/role-detail/RoleRaidProgress.tsx` | 当前 CD 周期副本状态网格 | `role` `raids` `records` `onOpenRecords` `onAddRecord` |
+| `components/role-detail/RoleRaidProgress.tsx` | 副本状态网格：记录先按「本副本实例 + 角色 + 当前 CD 窗口」过滤，再判四态（待确认 → 未清 → 部分清 / 已清）；判定与 CD 概览同口径。**不接收统计周期参数**：进度回答「这一轮 CD 还剩什么没打」，切「本周 / 本赛季 / 全部」不改变任何卡片状态 | `roleId` `accountId` `raids` `records` `seasonId?` `onOpenRecords` `onAddRecord` |
 | `components/role-detail/RoleRareDrops.tsx` | 稀有掉落 Tag 组 | `records` |
 | `components/role-detail/RoleTrialSummary.tsx` | 试炼摘要 | `trialRecords` `equipments` `onOpenFlipStats` |
 | `components/role-detail/RoleRecordList.tsx` | 合并明细列表 + 类型筛选 + 展开行 + 加载更多 | `records` `baizhanRecords` `trialRecords` `initialType` `onEditRecord` `onDeleteRecord` |
@@ -565,7 +569,9 @@
 
 **结论（2026-12-18 初查）：五彩石名称可以按 `feaEnchant` 向魔盒查到；名称中的三个词与三个属性按顺序对应，但少数词不唯一，所以属性一律取自本地效果文本 `feaEnchantLines`，不用名称推算。**
 
-**2026-12-19 补记：后续实测魔盒 `https://node.jx3box.com/enchant/primary?id=<ID>&client=std` 可按 ID 返回附魔主表（裸数组：`ID`、`Name`、`subtype`、`icon`、`UIID`、`AttriName`），`subtype` 1=小附魔、2=大附魔、3=五彩石（`id` 可传多个、用 `&id=` 重复）。因此折叠态第四列改为显示 五彩石 / 大附魔 / 小附魔 的 `Name`（`icon` 有值时用作图标，否则回退 44 / 41 与 `stoneIconFrame`）；接口失败或未命中仍回退到效果短词。下方旧结论中「大附魔、小附魔没有名称可查」作废。**
+**2026-12-19 补记：后续实测魔盒 `https://node.jx3box.com/enchant/primary?id=<ID>&client=std` 可按 ID 返回附魔主表（裸数组：`ID`、`Name`、`subtype`、`icon`、`UIID`、`AttriName`），`subtype` 1=小附魔、2=大附魔、3=五彩石（`id` 可传多个、用 `&id=` 重复）。因此折叠态第四列改为显示 五彩石 / 大附魔 / 小附魔 的 `Name`；接口失败或未命中仍回退到效果短词。下方旧结论中「大附魔、小附魔没有名称可查」作废。**
+
+**2026-12-20 补记（图标）：`icon` 字段实测在附魔主表里不可靠——大附魔 29/29 全为 `null`，小附魔 69 条里仅 19 条有值。旧实现回退的 44 / 41 是茗伊界面贴图（`FEPanel.UITex`）而非附魔图标，即用户反馈「大附魔图标不正确」的根因。现改为按 `Name` 查 `https://node.jx3box.com/item/search?keyword=<Name>&client=std` 的 `IconID`（只认 `Name` 完全一致的条目）：本机数据实测大附魔 29/29 命中、小附魔 66/69 命中（未命中的是「昆仑玄石·戒指（内伤/外伤）」这类戒指附魔）。查不到时**不显示图标**，只留名称。五彩石仍优先用本地 `stoneIconFrame`。**
 
 - **数据对应**：武器「拨风弩」`feaEnchant = 843`，本地 `feaEnchantLines` 为「外功会心等级提高52 / 外功攻击提高104 / 外功会心效果等级提高208」，与用户截图中该装备的三行属性一致；魔盒 `https://node.jx3box.com/enchant/stone?id=843&client=std` 返回名称「彩·见切·锐刃·痛击(陆)」、`stone_level: 6`、三条属性「外功会心等级提高52，外功攻击提高104，外功会心效果等级提高208」，逐字一致。
 - **名称语法**：`彩·词1·词2·词3(阶数)`，阶数为中文数字，等于 `stone_level`（肆 = 4、伍 = 5、陆 = 6）。括号里的「陆」表示六级五彩石。
@@ -596,6 +602,7 @@
 
   - 原因：大附魔行含「无法生效」，在 `:436-441` 被当作小附魔区的结束条件跳过，最后由 `:597-607` 收进 `specialText`；`permanentEnchantText` 只在说明出现「耐久度」行之后才会赋值（`:450-481`），这 12 件装备的说明里都没有该行。
   - `equipment_library.rs:424`、`:450` 两处注释里「小附魔 / 大附魔」的叫法与 ID 字段的实际含义相反，实现时以本表为准，不要按字段名望文生义。
+  - 上表的 41 / 44 是装备说明里附魔行前的通用贴图编号（游戏物品浮层里同样是这两个），不是附魔物品自身的图标；前端折叠态改用附魔名称反查物品图标后，这两个编号不再作为图标回退值。
 - **当前显示错误**：精炼上限只从装备自身说明解析，而该腰坠的自身说明里没有「装备栏精炼」行（只有物品库说明里有），所以应用目前会把「斫崖转石」显示成「精炼 6/6」，实际是 6/8。本机 420 件已穿戴装备中只有 50 件的自身说明带该行。
 - **Rust 改动点**（`src-tauri/src/mingyi/equipment_library.rs`）：
   1. `parse_equipment_desc`（`:334`）：遇到以「使用：」开头且不是「右键点击装备」提示的行时写入新增的 `use_effect_text: Option<String>`；「使用间隔N分钟」行写入 `use_interval_text: Option<String>`。
