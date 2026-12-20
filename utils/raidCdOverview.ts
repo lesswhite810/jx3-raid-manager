@@ -445,11 +445,13 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
           .flatMap(group => group.raids)
       : [];
 
-    // 收藏列排除项：以实际展示的周常名单为准。关闭展示周常时周常名单为空，
-    // 被收藏的副本全部由收藏列展示（收藏列不受开关影响）。
-    const weeklyNames = new Set(weeklyRaidList.map(raid => raid.name));
+    // 收藏列排除项：以实际展示的周常难度为准，按「人数 + 难度 + 副本名」逐个排除。
+    // 不能用副本名整体排除：周常区对历史赛季副本只展示 10 人难度，
+    // 若按名字排除，收藏的该副本 25 人难度会被一起吞掉，只剩 10 人列。
+    // 关闭展示周常时周常名单为空，被收藏的副本全部由收藏列展示（收藏列不受开关影响）。
+    const weeklyKeys = new Set(weeklyRaidList.map(raid => getRaidKey(raid)));
     const favoriteRaidList = activeRaids
-      .filter(raid => favoriteRaids.has(raid.name) && !weeklyNames.has(raid.name))
+      .filter(raid => favoriteRaids.has(raid.name) && !weeklyKeys.has(getRaidKey(raid)))
       .sort(compareRaidInstance);
 
     // 当前赛季 25 人副本：与表头「显示列」菜单共用同一份候选清单。

@@ -569,6 +569,34 @@ describe('buildRaidCdOverview - 列来源', () => {
     expect(result.columns[0].source).toBe('favorite');
     expect(result.disabledColumnCount).toBe(1);
   });
+
+  it('收藏的历史赛季副本，周常区只展示 10 人时其余已启用难度仍由收藏列补齐', () => {
+    // 历史赛季副本（达摩洞）本周进了周常名单：周常区只展示 10 人难度，
+    // 收藏该副本后，本地已启用的 25 人难度不能跟着一起消失。
+    const raids = [
+      { ...makeRaid(10, '达摩洞'), version: '奉天证道', seasonId: undefined },
+      { ...makeRaid(25, '达摩洞'), version: '奉天证道', seasonId: undefined },
+      { ...makeRaid(25, '达摩洞', '英雄'), version: '奉天证道', seasonId: undefined },
+    ];
+    const account = makeAccount({ roles: [makeRole('role-1')] });
+
+    const result = buildRaidCdOverview({
+      raids,
+      accounts: [account],
+      records: [],
+      weeklyRaidNames: ['达摩洞'],
+      favoriteRaids: new Set<string>(['达摩洞']),
+      seasonContext: SEASON_CONTEXT,
+      now: NOW,
+    });
+
+    expect(result.columns.map(column => column.key)).toEqual([
+      '10人普通达摩洞',
+      '25人普通达摩洞',
+      '25人英雄达摩洞',
+    ]);
+    expect(result.columns.map(column => column.source)).toEqual(['weekly', 'favorite', 'favorite']);
+  });
 });
 
 describe('buildRaidCdOverview - 列顺序', () => {
