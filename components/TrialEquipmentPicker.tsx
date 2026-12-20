@@ -218,9 +218,9 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
             </div>
         </div>}
 
-        {/* 内外功是派系归属（互斥），和下方可叠加的绿字属性分开，避免被当成同一类条件。 */}
+        {/* 内外功是派系归属（互斥），和下方可叠加的绿字属性分开，避免被当成同一类条件。
+            组标题不写「内外功」：选项本身就叫「外功」「内功」，标题只是把同一句话说两遍。 */}
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按内外功筛选装备">
-            <span className="text-xs font-medium text-ds-fg-soft">内外功</span>
             {TRIAL_DRAW_SCHOOL_FILTERS.map(option => {
                 const selected = selectedSchool === option.key;
                 return <button key={option.key} type="button" onClick={() => setSelectedSchool(option.key)} aria-pressed={selected} className={`rounded-tag border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong ${selected ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong' : 'border-base bg-surface text-muted hover:bg-base'}`}>{option.label}</button>;
