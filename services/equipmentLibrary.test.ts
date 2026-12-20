@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { invokeMock, getEquipIconIdsMock } = vi.hoisted(() => ({
+const { invokeMock, getEquipIconIdsMock, getCacheMock, saveCacheMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
-  getEquipIconIdsMock: vi.fn()
+  getEquipIconIdsMock: vi.fn(),
+  getCacheMock: vi.fn(),
+  saveCacheMock: vi.fn()
 }));
 
 vi.mock('./invoke', () => ({
@@ -10,16 +12,35 @@ vi.mock('./invoke', () => ({
 }));
 
 vi.mock('./jx3BoxApi', () => ({
-  getEquipIconIds: getEquipIconIdsMock
+  getEquipIconIds: getEquipIconIdsMock,
+  getEnchantPrimaryInfos: vi.fn(),
+  getItemIconIdsByName: vi.fn()
+}));
+
+vi.mock('./db', () => ({
+  db: {
+    getCache: getCacheMock,
+    saveCache: saveCacheMock
+  }
 }));
 
 import { getRoleEquipment, getRoleEquipmentIconUrls } from './equipmentLibrary';
 import type { RoleEquipmentDetail } from './equipmentLibrary';
+import {
+  JX3BOX_CACHE_KEYS,
+  flushJx3boxCacheForTest,
+  resetJx3boxCacheForTest
+} from './jx3boxCache';
 
 describe('equipmentLibrary 服务层', () => {
   beforeEach(() => {
     invokeMock.mockReset();
     getEquipIconIdsMock.mockReset();
+    getCacheMock.mockReset();
+    saveCacheMock.mockReset();
+    getCacheMock.mockResolvedValue(null);
+    saveCacheMock.mockResolvedValue(undefined);
+    resetJx3boxCacheForTest();
   });
 
   it('读取角色装备时透传角色名与区服', async () => {
@@ -69,6 +90,11 @@ describe('equipmentLibrary 服务层', () => {
 describe('getRoleEquipmentIconUrls 图标反查', () => {
   beforeEach(() => {
     getEquipIconIdsMock.mockReset();
+    getCacheMock.mockReset();
+    saveCacheMock.mockReset();
+    getCacheMock.mockResolvedValue(null);
+    saveCacheMock.mockResolvedValue(undefined);
+    resetJx3boxCacheForTest();
   });
 
   const detailWith = (items: Array<{ jx3Id: number; itemType: string }>): RoleEquipmentDetail => ({
@@ -165,5 +191,28 @@ describe('getRoleEquipmentIconUrls 图标反查', () => {
     const urls = await getRoleEquipmentIconUrls(detailWith([{ jx3Id: 47529, itemType: 'weapon' }]));
 
     expect(urls).toEqual({});
+  });
+
+  it('第二次调用命中持久化缓存，不再联网反查', async () => {
+    getEquipIconIdsMock.mockResolvedValue(new Map([[47529, 10387]]));
+    const detail = detailWith([{ jx3Id: 47529, itemType: 'weapon' }]);
+
+    await getRoleEquipmentIconUrls(detail);
+    expect(getEquipIconIdsMock).toHaveBeenCalledTimes(1);
+    await flushJx3boxCacheForTest();
+
+    // 模拟应用重启：清空内存缓存，只保留库里写入的内容
+    const saved = saveCacheMock.mock.calls.at(-1);
+    expect(saved?.[0]).toBe(JX3BOX_CACHE_KEYS.equipIcon);
+    resetJx3boxCacheForTest();
+    getCacheMock.mockResolvedValue({ value: saved?.[1], updatedAt: '2026-12-20T00:00:00Z' });
+    getEquipIconIdsMock.mockResolvedValue(new Map());
+
+    const urls = await getRoleEquipmentIconUrls(detail);
+
+    // 已命中的武器图标不再请求；只有上次未命中的附魔物品（远端没有）会重试
+    expect(getEquipIconIdsMock).toHaveBeenCalledTimes(2);
+    expect(getEquipIconIdsMock).toHaveBeenLastCalledWith([{ id: 16234, type: 'armor' }]);
+    expect(urls).toEqual({ '47529': 'https://icon.jx3box.com/icon/10387.png' });
   });
 });

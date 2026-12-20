@@ -1,5 +1,7 @@
 import { invokeCommand } from './invoke';
-import { getEquipIconIds, EquipType } from './jx3BoxApi';
+import { EquipType, type EquipIconQuery } from './jx3BoxApi';
+import { ensureEquipIcons, readEquipIcon } from './jx3boxCache';
+import type { EnsureEquipIconOptions } from './jx3boxCache';
 
 /** 单条装备属性（基础值 + 精炼/镶嵌加成） */
 export interface EquipmentAttribute {
@@ -141,18 +143,10 @@ function toEquipType(itemType: string): EquipType | null {
   return EQUIP_TYPES.find(type => type === itemType) ?? null;
 }
 
-/**
- * 反查一套角色装备里全部物品的图标地址。
- *
- * 茗伊装备库不含图标 ID，这里按 `jx3Id + 类别` 向 jx3box 反查；
- * 大/小附魔物品 ID 走 armor 通道一并反查（附魔物品在 jx3box 归属装备表）。
- * 任一步失败都返回已拿到的部分结果，缺失图标的物品由调用方降级为纯文字。
- */
-export async function getRoleEquipmentIconUrls(
-  detail: RoleEquipmentDetail
-): Promise<Record<string, string>> {
+/** 把一套装备里需要反查图标的条目摊平成查询列表（含按 armor 通道的大/小附魔物品）。 */
+function buildIconQueries(detail: RoleEquipmentDetail): EquipIconQuery[] {
   const allItems = detail.suits.flatMap(suit => suit.items);
-  const queries = allItems
+  const queries: EquipIconQuery[] = allItems
     .map(item => ({ id: item.jx3Id, type: toEquipType(item.itemType) }))
     .filter((query): query is { id: number; type: EquipType } => query.type !== null && query.id > 0);
   // 大/小附魔物品按 armor 类别反查（实测 jx3box /equip/armor?id=16234 可返回附魔详情）
@@ -161,15 +155,45 @@ export async function getRoleEquipmentIconUrls(
       if (id > 0) queries.push({ id, type: 'armor' });
     });
   });
+  return queries;
+}
 
-  if (queries.length === 0) return {};
-
-  const iconIds = await getEquipIconIds(queries);
+/**
+ * 同步取一套装备的图标地址，只读缓存、不联网。
+ *
+ * 用于首帧直接渲染已缓存过的图标，避免每次进入都先空一帧再补图标；
+ * 未命中的条目交给 `getRoleEquipmentIconUrls` 后台补齐。
+ */
+export function getCachedRoleEquipmentIconUrls(
+  detail: RoleEquipmentDetail
+): Record<string, string> {
   const urls: Record<string, string> = {};
-  iconIds.forEach((iconId, jx3Id) => {
-    urls[String(jx3Id)] = `https://icon.jx3box.com/icon/${iconId}.png`;
+  buildIconQueries(detail).forEach(({ id, type }) => {
+    const key = String(id);
+    if (urls[key]) return;
+    const iconId = readEquipIcon(type, id);
+    if (iconId > 0) urls[key] = `https://icon.jx3box.com/icon/${iconId}.png`;
   });
   return urls;
+}
+
+/**
+ * 反查一套角色装备里全部物品的图标地址。
+ *
+ * 茗伊装备库不含图标 ID，这里按 `jx3Id + 类别` 向 jx3box 反查；
+ * 大/小附魔物品 ID 走 armor 通道一并反查（附魔物品在 jx3box 归属装备表）。
+ * 结果写入 `services/jx3boxCache` 的持久化缓存，二次进入不再联网；
+ * 任一步失败都返回已拿到的部分结果，缺失图标的物品由调用方降级为纯文字。
+ */
+export async function getRoleEquipmentIconUrls(
+  detail: RoleEquipmentDetail,
+  options: EnsureEquipIconOptions = {}
+): Promise<Record<string, string>> {
+  const queries = buildIconQueries(detail);
+  if (queries.length === 0) return {};
+
+  await ensureEquipIcons(queries, options);
+  return getCachedRoleEquipmentIconUrls(detail);
 }
 
 /**

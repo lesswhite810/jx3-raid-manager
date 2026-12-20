@@ -1,8 +1,17 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { EquipmentItem } from '../../services/equipmentLibrary';
-import { getEnchantPrimaryInfos, getItemIconIdsByName } from '../../services/jx3BoxApi';
 import type { JX3EnchantPrimary } from '../../services/jx3BoxApi';
+import {
+  ensureEnchantIcons,
+  ensureEnchantPrimary,
+  hasEnchantIcon,
+  readEnchantIcon,
+  readEnchantPrimary,
+  resetJx3boxCacheForTest,
+  seedEnchantIconForTest,
+  seedEnchantPrimaryForTest,
+} from '../../services/jx3boxCache';
 import { EquipmentIcon } from '../EquipmentIcon';
 import { ItemDetailCard } from '../RoleEquipmentModal';
 import {
@@ -18,78 +27,24 @@ import {
 import { qualityBorderColor, qualityColor } from '../../utils/equipmentQuality';
 
 /* -------------------------------------------------------------------------- */
-/* 附魔主表名称：会话内按 ID 缓存，同批请求复用，失败静默降级                      */
+/* 附魔名称与图标：读写 services/jx3boxCache 的持久化缓存                        */
 /* -------------------------------------------------------------------------- */
-
-const enchantPrimaryCache = new Map<number, JX3EnchantPrimary | null>();
-let pendingEnchantPrimaryRequest: Promise<void> | null = null;
-
-/**
- * 附魔图标：按名称反查，会话内缓存。
- *
- * `/enchant/primary` 的 `icon` 字段不可靠（大附魔全为 null、小附魔约三分之一有值），
- * 附魔图标主要靠名称查 `/item/search` 的 `IconID`（`getItemIconIdsByName`）。
- */
-const enchantIconCache = new Map<string, number>();
-let pendingEnchantIconRequest: Promise<void> | null = null;
-
-const ensureEnchantPrimaryLoaded = (ids: number[]): Promise<void> => {
-  const missing = ids.filter((id) => id > 0 && !enchantPrimaryCache.has(id));
-  if (missing.length === 0) return Promise.resolve();
-  if (pendingEnchantPrimaryRequest) {
-    return pendingEnchantPrimaryRequest.then(() => ensureEnchantPrimaryLoaded(missing));
-  }
-  pendingEnchantPrimaryRequest = getEnchantPrimaryInfos(missing)
-    .then((infos) => {
-      missing.forEach((id) => enchantPrimaryCache.set(id, infos.get(id) ?? null));
-    })
-    .catch(() => {
-      missing.forEach((id) => enchantPrimaryCache.set(id, null));
-    })
-    .finally(() => {
-      pendingEnchantPrimaryRequest = null;
-    });
-  return pendingEnchantPrimaryRequest;
-};
-
-/** 按名称批量补齐附魔图标；查不到的名称记为 0，不再重复请求。 */
-const ensureEnchantIconsLoaded = (names: string[]): Promise<void> => {
-  const missing = Array.from(new Set(names.filter((name) => name.length > 0 && !enchantIconCache.has(name))));
-  if (missing.length === 0) return Promise.resolve();
-  if (pendingEnchantIconRequest) {
-    return pendingEnchantIconRequest.then(() => ensureEnchantIconsLoaded(missing));
-  }
-  pendingEnchantIconRequest = getItemIconIdsByName(missing)
-    .then((iconIds) => {
-      missing.forEach((name) => enchantIconCache.set(name, iconIds.get(name) ?? 0));
-    })
-    .catch(() => {
-      missing.forEach((name) => enchantIconCache.set(name, 0));
-    })
-    .finally(() => {
-      pendingEnchantIconRequest = null;
-    });
-  return pendingEnchantIconRequest;
-};
 
 /** 仅测试用：预置附魔主表缓存（服务端渲染不触发 useEffect，可取到名称）。 */
 export const seedEnchantPrimaryCacheForTest = (
   entries: Array<[number, JX3EnchantPrimary | null]>,
 ): void => {
-  entries.forEach(([id, info]) => enchantPrimaryCache.set(id, info));
+  seedEnchantPrimaryForTest(entries);
 };
 
 /** 仅测试用：预置附魔图标缓存（服务端渲染不触发 useEffect，可取到图标）。 */
 export const seedEnchantIconCacheForTest = (entries: Array<[string, number]>): void => {
-  entries.forEach(([name, iconFrame]) => enchantIconCache.set(name, iconFrame));
+  seedEnchantIconForTest(entries);
 };
 
 /** 仅测试用：清空附魔主表与图标缓存（避免用例间互相影响）。 */
 export const resetEnchantPrimaryCacheForTest = (): void => {
-  enchantPrimaryCache.clear();
-  pendingEnchantPrimaryRequest = null;
-  enchantIconCache.clear();
-  pendingEnchantIconRequest = null;
+  resetJx3boxCacheForTest();
 };
 
 /** 游戏内小图标（五行石孔 / 附魔）：加载失败隐藏图片但保留文本。 */
@@ -192,7 +147,7 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
   useEffect(() => {
     if (enchantIds.length === 0) return;
     let cancelled = false;
-    void ensureEnchantPrimaryLoaded(enchantIds).then(() => {
+    void ensureEnchantPrimary(enchantIds).then(() => {
       if (!cancelled) setEnchantVersion((value) => value + 1);
     });
     return () => {
@@ -208,10 +163,10 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
     preferFallback = false,
   ): void => {
     if (!(id > 0)) return;
-    const info = enchantPrimaryCache.get(id) ?? null;
+    const info = readEnchantPrimary(id);
     const name = (info?.Name ?? '').trim() || fallbackName;
     const iconFromInfo = typeof info?.icon === 'number' && info.icon > 0 ? info.icon : 0;
-    const iconFromName = name.length > 0 ? enchantIconCache.get(name) ?? 0 : 0;
+    const iconFromName = name.length > 0 ? readEnchantIcon(name) : 0;
     if (name.length === 0 && iconFromInfo === 0 && fallbackIcon === 0) return;
     const iconFrame = preferFallback
       ? fallbackIcon || iconFromInfo || iconFromName
@@ -232,14 +187,14 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
     .join('\n');
   const hasEnchantNameWithoutIcon = enchantNamesKey
     .split('\n')
-    .some((name) => name.length > 0 && !enchantIconCache.has(name));
+    .some((name) => name.length > 0 && !hasEnchantIcon(name));
 
   useEffect(() => {
     if (!hasEnchantNameWithoutIcon) return;
     const names = enchantNamesKey.split('\n').filter((name) => name.length > 0);
     if (names.length === 0) return;
     let cancelled = false;
-    void ensureEnchantIconsLoaded(names).then(() => {
+    void ensureEnchantIcons(names).then(() => {
       if (!cancelled) setEnchantVersion((value) => value + 1);
     });
     return () => {
