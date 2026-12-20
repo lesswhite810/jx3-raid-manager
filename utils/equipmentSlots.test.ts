@@ -14,8 +14,8 @@ import {
   isActiveUseEffectText,
   isEquipmentSlot,
   isMountUseHintText,
+  isHiddenInSummaryWord,
   simplifyAttributeName,
-  simplifyAttributeNames,
   simplifyBigEnchantText,
   simplifyEnchantLine,
   simplifyFeaEnchantLines,
@@ -107,13 +107,12 @@ describe('属性名简化（去掉外功 / 内功前缀）', () => {
     expect(simplifyAttributeName('   ')).toBe('');
   });
 
-  it('简化后撞名时后一条回退原名，保证可区分', () => {
-    expect(simplifyAttributeNames(['外功攻击', '无双等级'])).toEqual(['攻击', '无双等级']);
-    expect(simplifyAttributeNames(['外功攻击', '内功攻击'])).toEqual(['攻击', '内功攻击']);
-    expect(simplifyAttributeNames(['外功防御等级', '内功防御等级'])).toEqual([
-      '外功防御等级',
-      '内功防御等级',
-    ]);
+  it('攻击类短词在装备行摘要里隐藏（详情区不受影响）', () => {
+    expect(isHiddenInSummaryWord('攻击')).toBe(true);
+    expect(isHiddenInSummaryWord('阴性内功攻击')).toBe(true);
+    expect(isHiddenInSummaryWord('破防')).toBe(false);
+    expect(isHiddenInSummaryWord('会心效果')).toBe(false);
+    expect(isHiddenInSummaryWord('外功防御')).toBe(false);
   });
 });
 

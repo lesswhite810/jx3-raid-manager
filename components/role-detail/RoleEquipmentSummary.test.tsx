@@ -163,10 +163,11 @@ describe('RoleEquipmentSummary', () => {
       ],
     });
     const markup = renderSummary(makeDetail(), suit);
-    expect(markup).toContain('>攻击<');
+    // 属性合计保留游戏内原始属性名
+    expect(markup).toContain('>外功攻击<');
     expect(markup).toContain('>1,234<');
     expect(markup).toContain('(+56)');
-    expect(markup).toContain('>会心<');
+    expect(markup).toContain('>外功会心<');
     expect(markup).toContain('>789<');
     expect(markup).not.toContain('(+0)');
     expect(markup).not.toContain('%');

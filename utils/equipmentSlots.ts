@@ -194,6 +194,10 @@ export const extractAttributeWords = (line: string): string[] => {
 /**
  * 展示用属性名简化：去掉「外功」「内功」前缀，只留「攻击」「会心」「破防等级」这类通用名。
  *
+ * 只用于装备行摘要里的属性短词（第二行那串「破防、无双」）。装备详情、属性合计、
+ * 物品卡与附魔原文一律显示游戏内原始属性名，不要在这些地方套用本函数——
+ * 详情里「外功攻击 +990」被简化成「攻击 +990」会丢掉派系信息。
+ *
  * 例外：防御系保留前缀。同一张列表里「外功防御等级」和「内功防御等级」会同时出现，
  * 去掉前缀会变成两个同名「防御等级」，反而更难区分，因此原样保留。
  *
@@ -208,31 +212,24 @@ export const simplifyAttributeName = (raw: string): string => {
 };
 
 /**
- * 批量简化属性名，并处理「简化后重名」的兜底。
+ * 装备行摘要短词里要隐藏的属性名：攻击类。
  *
- * 极少数装备会同时带「外功攻击」和「内功攻击」，简化后都是「攻击」，
- * 直接显示会变成两行同名、数值不同的属性。此时后出现的那条回退成原名，保证可区分。
+ * 实测 332 件有绿色属性的装备里 283 件（85%）带攻击类属性，完整配装方案内几乎逐件都有，
+ * 而摘要行只列属性名、不列数值，逐行重复「攻击」不提供任何区分信息，因此摘要行统一不显示。
+ * 去掉后每件装备至少还剩 1 个短词，不会出现空行（实测 0 件会变空）。
+ * 对比：「无双」只覆盖 61% 的装备，仍有区分度，因此不在这里剔除。
+ * 详情区（属性、五行石、附魔原文）仍然显示完整属性名，不受这里影响。
  */
-export const simplifyAttributeNames = (names: string[]): string[] => {
-  const used: string[] = [];
-  return names.map((name) => {
-    const simplified = simplifyAttributeName(name);
-    if (simplified.length === 0) return simplified;
-    if (!used.includes(simplified)) {
-      used.push(simplified);
-      return simplified;
-    }
-    const fallback = name.trim();
-    if (!used.includes(fallback)) used.push(fallback);
-    return fallback;
-  });
-};
+export const isHiddenInSummaryWord = (word: string): boolean => word.endsWith('攻击');
 
 /**
  * 简化单行附魔 / 五彩石属性文本：去掉「提高 N」「(+N)」和「等级」二字，
  * 再去掉「外功」「内功」前缀（防御系除外）。
  * 例：「外功攻击提高39」→「攻击」；「无双等级提高12」→「无双」。
  * 清理后为空时保留该行原文，不省略、不留空。
+ *
+ * 这是摘要用的短词，不用于附魔原文。附魔原文（展开区「小附魔：」「大附魔：」）由
+ * `getBigEnchantRawText` 等原样返回游戏文本，不会经过这里。
  */
 export const simplifyEnchantLine = (line: string): string => {
   const original = line.trim();

@@ -20,8 +20,8 @@ import {
   getBigEnchantRawText,
   getSlotLabel,
   hasActiveUseEffect,
+  isHiddenInSummaryWord,
   simplifyAttributeName,
-  simplifyAttributeNames,
   simplifyBigEnchantText,
   simplifyFeaEnchantLines,
   simplifySmallEnchantText,
@@ -85,7 +85,13 @@ const buildScoreLine = (item: EquipmentItem): string => {
   return segments.join(' · ');
 };
 
-/** 第二行属性短词：只取绿色（战斗）属性名，去掉「等级」二字与「外功/内功」前缀，按出现顺序去重。 */
+/**
+ * 第二行属性短词：只取绿色（战斗）属性名，去掉「等级」二字与「外功/内功」前缀，按出现顺序去重。
+ *
+ * 攻击类短词在这里剔除：实测 332 件装备里 283 件（85%）带攻击属性，配装方案内几乎逐件都有，
+ * 摘要行只列属性名不列数值，逐行重复「攻击」不提供区分信息。剔除后每行至少还剩一个短词，
+ * 不会出现空行。
+ */
 const getAttributeShortWords = (item: EquipmentItem): string[] => {
   const attributes = Array.isArray(item.attributes) ? item.attributes : [];
   const words: string[] = [];
@@ -94,7 +100,8 @@ const getAttributeShortWords = (item: EquipmentItem): string[] => {
     const word = simplifyAttributeName((attribute.name ?? '').replace(/等级$/, '').trim());
     if (word.length > 0 && !words.includes(word)) words.push(word);
   });
-  return words;
+  const withoutAttack = words.filter((word) => !isHiddenInSummaryWord(word));
+  return withoutAttack.length > 0 ? withoutAttack : words;
 };
 
 interface EnchantEntry {
@@ -148,11 +155,6 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
   const smallEnchantShort = simplifySmallEnchantText(item.temporaryEnchantText);
   const bigEnchantShort = simplifyBigEnchantText(getBigEnchantRawText(item));
   const attributeWords = getAttributeShortWords(item);
-  // 展开区属性行的展示名：批量简化，「外功攻击」「内功攻击」撞名时后一条回退原名。
-  const attributeDisplayNames = useMemo(
-    () => simplifyAttributeNames(attributes.map((attribute) => attribute.name ?? '')),
-    [attributes],
-  );
 
   const enchantIds = useMemo(
     () =>
@@ -337,7 +339,7 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
                 {attributes.map((attribute, index) => (
                   <span key={`${attribute.name}-${index}`} className="whitespace-nowrap">
                     <span className="text-ds-fg">
-                      {`${attributeDisplayNames[index] ?? simplifyAttributeName(attribute.name)} ${formatEquipmentNumber(attribute.base)}`}
+                      {`${attribute.name} ${formatEquipmentNumber(attribute.base)}`}
                     </span>
                     {attribute.bonus > 0 && (
                       <span className="font-mono tabular-nums text-ds-success-strong">
@@ -360,7 +362,6 @@ export const RoleEquipmentRow: React.FC<RoleEquipmentRowProps> = ({
                   } else if (displayText.length === 0) {
                     displayText = '无';
                   }
-                  displayText = simplifyAttributeName(displayText);
                   return (
                     <span
                       key={`${socket.iconFrame}-${index}`}
