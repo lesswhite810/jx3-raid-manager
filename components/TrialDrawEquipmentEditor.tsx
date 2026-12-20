@@ -30,14 +30,15 @@ const getKnownFlippedIndex = (draw: TrialDraw): number | null => (
 
 /**
  * 打开装备选择时默认选中的张数。
- * 只按「装备实际记在哪一张」推断：恰好一张已有装备时选它，其余情况不预选。
+ * 只按「装备实际记在哪一张」推断：恰好一张已有装备时选它，其余情况默认第 1 张。
  * 不能用 draw.flippedIndex 预选——牌位只说明本次翻开的是第几张，装备可能落在别的张上。
+ * 也不返回 null：永远有一个默认张数，用户进来就能直接挑装备，不必先点一次张数。
  */
-export const getDefaultCardIndex = (draw: TrialDraw): number | null => {
+export const getDefaultCardIndex = (draw: TrialDraw): number => {
     const recordedCards = CARD_KEYS
         .map((key, index) => (String(draw[key] || '').trim() ? index + 1 : null))
         .filter((cardIndex): cardIndex is number => cardIndex !== null);
-    return recordedCards.length === 1 ? recordedCards[0] : null;
+    return recordedCards.length === 1 ? recordedCards[0] : 1;
 };
 
 /** 弹窗内的草稿：cardIndex → 装备 ID（null 表示清空该张），只有点「完成」才落库。 */
@@ -69,8 +70,7 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
 }) => {
     const knownFlippedIndex = getKnownFlippedIndex(draw);
     const [isOpen, setIsOpen] = useState(false);
-    /** null 表示还没选张数：未选时不允许直接落装备。 */
-    const [selectedCard, setSelectedCard] = useState<number | null>(getDefaultCardIndex(draw));
+    const [selectedCard, setSelectedCard] = useState<number>(() => getDefaultCardIndex(draw));
     const [draft, setDraft] = useState<EquipmentDraft>({});
     const [isCommitting, setIsCommitting] = useState(false);
     const [saveError, setSaveError] = useState<string | null>(null);
@@ -100,7 +100,7 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
         return { cardIndex, equipId, label, tone, isFlipped: knownFlippedIndex === cardIndex };
     }), [catalogState, draft, draw, findEquipmentById, knownFlippedIndex]);
 
-    const selectedCardEntry = selectedCard === null ? null : cards[selectedCard - 1];
+    const selectedCardEntry = cards[selectedCard - 1];
     const pendingChanges = useMemo(() => getPendingEquipmentChanges(draw, draft), [draft, draw]);
     const isSaving = isCommitting;
     const hasEquipment = CARD_KEYS.some((_key, index) => Boolean(getEquipmentId(draw, index + 1)));
@@ -108,9 +108,7 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
 
     /** 只改草稿，不写库；写入发生在「完成」。 */
     const stageEquipment = (equipmentId: string | null) => {
-        if (selectedCard === null) return;
-        const cardIndex = selectedCard;
-        setDraft(current => ({ ...current, [cardIndex]: equipmentId }));
+        setDraft(current => ({ ...current, [selectedCard]: equipmentId }));
         setSaveError(null);
         setDiscardConfirm(false);
     };
@@ -234,14 +232,8 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                         </div>
                         <div className="shrink-0 border-b border-base bg-base/30 px-4 py-3">
                             <div className="rounded-card border border-base bg-surface p-2.5">
-                                {/* 一行说清两件事：没选时提示去点，选了以后只留「翻牌」徽标的含义。 */}
-                                <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-                                    <span className={`text-xs font-medium ${selectedCard === null ? 'text-ds-warning-strong' : 'text-ds-fg-soft'}`}>
-                                        {selectedCard === null ? '先点装备出现在第几张' : '装备在第几张'}
-                                    </span>
-                                    <span className="text-ds-xs text-muted">「翻牌」= 本次翻开的张数</span>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="选择装备所在的张数">
+                                {/* 不再用一行文字解释「点第几张」：五个按钮本身就是位置选择器。 */}
+                                <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="装备所在的张数">
                                     {cards.map(card => (
                                         <button key={`${draw.id}-card-${card.cardIndex}`} type="button" disabled={isSaving}
                                             onClick={() => { setSelectedCard(card.cardIndex); setSaveError(null); }}
@@ -249,7 +241,7 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                                             title={`第 ${card.cardIndex} 张：${card.label}`}
                                             className={`max-w-48 min-w-0 truncate rounded-tag border px-2 py-1 text-left text-ds-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong disabled:cursor-not-allowed disabled:opacity-60 ${selectedCard === card.cardIndex ? 'border-ds-success/40 bg-ds-success-soft text-ds-success-strong' : 'border-base bg-base/30 text-main hover:bg-base'}`}>
                                             <span className="font-medium">第 {card.cardIndex} 张</span>
-                                            {card.isFlipped && <span className="ml-1 rounded bg-ds-success-soft px-1 text-ds-xs text-ds-success-strong">翻牌</span>}
+                                            {card.isFlipped && <span className="ml-1 rounded bg-ds-success-soft px-1 text-ds-xs text-ds-success-strong" title="本次翻开的张数">翻牌</span>}
                                             {draft[card.cardIndex] !== undefined && <span className="ml-1 rounded bg-ds-warning-soft px-1 text-ds-xs text-ds-warning-strong">待保存</span>}
                                             {/* 只在真有装备或目录异常时补名称；「未记录」这种空态每张都写一遍纯属噪音。 */}
                                             {card.equipId ? <span className="ml-1 text-muted">{card.label}</span> : card.tone !== 'text-muted' && <span className={`ml-1 ${card.tone}`}>{card.label}</span>}
@@ -259,22 +251,15 @@ export const TrialDrawEquipmentEditor: React.FC<TrialDrawEquipmentEditorProps> =
                             </div>
                         </div>
                         <div className="min-h-0 flex-1 overflow-y-auto bg-base/30 p-4">
-                            {selectedCardEntry ? (
-                                <TrialEquipmentPicker
-                                    equipments={equipments}
-                                    catalogState={catalogState}
-                                    catalogMessage={catalogMessage}
-                                    selectedEquipmentId={selectedCardEntry.equipId}
-                                    onSelect={equipmentId => stageEquipment(equipmentId)}
-                                    onClear={() => stageEquipment(null)}
-                                    isSaving={isSaving}
-                                />
-                            ) : (
-                                <div className="flex h-full min-h-40 flex-col items-center justify-center gap-2 rounded-card border border-dashed border-base bg-surface/60 px-4 py-8 text-center">
-                                    <Package className="h-6 w-6 text-muted" />
-                                    <p className="text-xs text-main">先在上方点一张，再从这里挑装备</p>
-                                </div>
-                            )}
+                            <TrialEquipmentPicker
+                                equipments={equipments}
+                                catalogState={catalogState}
+                                catalogMessage={catalogMessage}
+                                selectedEquipmentId={selectedCardEntry.equipId}
+                                onSelect={equipmentId => stageEquipment(equipmentId)}
+                                onClear={() => stageEquipment(null)}
+                                isSaving={isSaving}
+                            />
                         </div>
                         <div className="shrink-0 border-t border-base bg-surface px-4 py-3">
                             {saveError && <div className="mb-2 rounded-card border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600 dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-300" role="alert">{saveError}</div>}

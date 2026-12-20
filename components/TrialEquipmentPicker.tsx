@@ -8,7 +8,10 @@ import {
     getTrialDrawEquipmentLevelBounds,
     getTrialDrawEquipmentSlot,
     TRIAL_DRAW_ATTRIBUTE_FILTERS,
+    TRIAL_DRAW_SCHOOL_FILTERS,
+    TrialDrawSchoolFilter,
 } from '../utils/trialDrawEquipmentFilters';
+import { LevelRange, TrialLevelRangeSlider } from './TrialLevelRangeSlider';
 
 export type TrialEquipmentCatalogState = 'loading' | 'ready' | 'empty' | 'error';
 
@@ -30,10 +33,39 @@ const getInitialLevelRange = (bounds: { min: number; max: number } | null): { mi
     bounds ? { min: bounds.min, max: bounds.max } : null
 );
 
+/**
+ * 清空当前这张的装备。
+ *
+ * 原来是夹在筛选区和结果列表之间的一条整行黄底按钮，位置既不在「当前记了什么」旁边，
+ * 也不在操作结果旁边，视觉上像一条提示而不是按钮。改为跟随当前装备信息条出现，
+ * 让「看到现在记的是哪件」和「把这件清掉」在同一处发生。
+ */
 const EquipmentClearAction: React.FC<{ disabled: boolean; onClear: () => Promise<void> | void }> = ({ disabled, onClear }) => (
-    <button type="button" disabled={disabled} onClick={onClear} className="flex w-full items-center justify-center gap-1.5 rounded-tag border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-xs font-medium text-ds-warning-strong transition-colors hover:bg-ds-warning-soft/70 disabled:cursor-not-allowed disabled:opacity-60">
+    <button type="button" disabled={disabled} onClick={onClear} className="inline-flex shrink-0 items-center gap-1 rounded-tag border border-ds-warning-soft bg-surface px-2 py-1 text-ds-xs font-medium text-ds-warning-strong transition-colors hover:bg-ds-warning-soft disabled:cursor-not-allowed disabled:opacity-60">
         {disabled ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}清空这张的装备
     </button>
+);
+
+/**
+ * 「当前这张记的是哪件」+「清空」。
+ *
+ * 清空按钮原来单独占一条整行黄底，夹在筛选区和结果列表中间：既不在被清对象旁边，
+ * 也不在结果旁边，读起来像一条提示条而不是可点的操作。现在把它绑到当前装备这一行，
+ * 看到记的是哪件的同时就能清掉它，位置和语义都对齐。
+ */
+const SelectedEquipmentBar: React.FC<{
+    equipment: JX3Equip | null;
+    equipmentId: string;
+    disabled: boolean;
+    onClear: () => Promise<void> | void;
+}> = ({ equipment, equipmentId, disabled, onClear }) => (
+    <div className="flex flex-wrap items-center gap-2 rounded-card border border-ds-success-soft bg-ds-success-soft/60 px-2.5 py-2 text-xs">
+        <span className="font-medium text-ds-success-strong">当前这张</span>
+        <span className="min-w-0 flex-1 truncate text-main">
+            {equipment ? `${equipment.Name} · ${getTrialDrawEquipmentSlot(equipment)} · ${equipment.Level} 品` : `装备 ID ${equipmentId}`}
+        </span>
+        <EquipmentClearAction disabled={disabled} onClear={onClear} />
+    </div>
 );
 
 /**
@@ -54,9 +86,10 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
 }) => {
     const [selectedType, setSelectedType] = useState('全部');
     const [selectedBindType, setSelectedBindType] = useState<number | null>(null);
+    const [selectedSchool, setSelectedSchool] = useState<TrialDrawSchoolFilter>('全部');
     const [attributeFilters, setAttributeFilters] = useState<Set<string>>(new Set());
     const levelBounds = useMemo(() => getTrialDrawEquipmentLevelBounds(equipments), [equipments]);
-    const [selectedLevels, setSelectedLevels] = useState<{ min: number; max: number } | null>(() => getInitialLevelRange(levelBounds));
+    const [selectedLevels, setSelectedLevels] = useState<LevelRange | null>(() => getInitialLevelRange(levelBounds));
     const [minLevelInput, setMinLevelInput] = useState('');
     const [maxLevelInput, setMaxLevelInput] = useState('');
     const levelRangeDescriptionId = useId();
@@ -95,8 +128,9 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
         maxLevel: appliedLevels?.max ?? Number.MAX_SAFE_INTEGER,
         slot: selectedType,
         bindType: selectedBindType,
+        school: selectedSchool,
         attributes: attributeFilters,
-    }), [appliedLevels?.max, appliedLevels?.min, attributeFilters, equipments, selectedBindType, selectedType]);
+    }), [appliedLevels?.max, appliedLevels?.min, attributeFilters, equipments, selectedBindType, selectedSchool, selectedType]);
     const filteredEquipments = matchingEquipments.slice(0, maxResults);
 
     const updateLevelRange = (next: { min: number; max: number }) => {
@@ -124,11 +158,17 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
     const clearFilters = () => {
         setSelectedType('全部');
         setSelectedBindType(null);
+        setSelectedSchool('全部');
         setAttributeFilters(new Set());
         if (levelBounds) updateLevelRange({ min: levelBounds.min, max: levelBounds.max });
     };
 
-    const clearAction = selectedEquipmentId ? <EquipmentClearAction disabled={isSaving} onClear={onClear} /> : null;
+    const selectedEquipment = useMemo(() => (
+        selectedEquipmentId ? equipments.find(item => item.ID.toString() === selectedEquipmentId) ?? null : null
+    ), [equipments, selectedEquipmentId]);
+    const selectedBar = selectedEquipmentId ? (
+        <SelectedEquipmentBar equipment={selectedEquipment} equipmentId={selectedEquipmentId} disabled={isSaving} onClear={onClear} />
+    ) : null;
 
     if (catalogState !== 'ready') {
         const unavailableContent = catalogState === 'loading'
@@ -136,11 +176,13 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
             : catalogState === 'error'
                 ? <div className="rounded-card border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-600 dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-300">{catalogMessage || '装备目录读取失败，请关闭后重新打开记录窗口重试。'}</div>
                 : <div className="rounded-card border border-ds-warning-soft bg-ds-warning-soft px-3 py-2.5 text-sm text-ds-warning-strong">{catalogMessage || '当前赛季装备目录为空，暂时无法选择装备。'}</div>;
-        return <div className="space-y-3">{unavailableContent}{clearAction}</div>;
+        // 目录不可用时仍然要能清空已记错的装备，所以清空入口跟着当前装备条一起保留。
+        return <div className="space-y-3">{selectedBar}{unavailableContent}</div>;
     }
 
     return <div className="space-y-3">
-        {/* 品级用两个输入框直接写值，不再额外放一根滑块：同一数值不需要两套控件，滑块也无法用键盘操作。 */}
+        {selectedBar}
+        {/* 品级：滑块负责快速框选区间，两个输入框负责精确写值，两者双向同步。 */}
         {levelBounds && appliedLevels && <div className="rounded-card border border-base bg-base/30 px-2.5 py-2">
             <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-medium text-ds-fg-soft">品级</span>
@@ -171,7 +213,19 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
                     重置
                 </button>
             </div>
+            <div className="mt-2">
+                <TrialLevelRangeSlider bounds={levelBounds} value={appliedLevels} onChange={updateLevelRange} disabled={isSaving} />
+            </div>
         </div>}
+
+        {/* 内外功是派系归属（互斥），和下方可叠加的绿字属性分开，避免被当成同一类条件。 */}
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按内外功筛选装备">
+            <span className="text-xs font-medium text-ds-fg-soft">内外功</span>
+            {TRIAL_DRAW_SCHOOL_FILTERS.map(option => {
+                const selected = selectedSchool === option.key;
+                return <button key={option.key} type="button" onClick={() => setSelectedSchool(option.key)} aria-pressed={selected} className={`rounded-tag border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong ${selected ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong' : 'border-base bg-surface text-muted hover:bg-base'}`}>{option.label}</button>;
+            })}
+        </div>
 
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="按部位筛选装备">
             {types.map(type => {
@@ -201,8 +255,6 @@ export const TrialEquipmentPicker: React.FC<TrialEquipmentPickerProps> = ({
                 })} aria-pressed={selected} className={`rounded-tag border px-2 py-1 text-ds-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-success-strong ${selected ? 'border-ds-success/40 bg-ds-success-soft text-ds-success-strong' : 'border-base bg-surface text-muted hover:bg-base'}`}>{filter.label}</button>;
             })}
         </div>
-
-        {clearAction}
 
         {filteredEquipments.length > 0 ? <div className="grid grid-cols-1 gap-2 pr-1 sm:grid-cols-2 lg:grid-cols-3">
             {filteredEquipments.map(item => {

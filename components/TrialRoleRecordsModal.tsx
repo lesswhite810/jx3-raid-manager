@@ -462,8 +462,10 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                 const hasUnmatchedManualDraws = manualDrawCount > 0 && autoDrawCount > 0;
                                 const canEditManualDraws = hasDraws && record.source === 'manual' && !record.sourceKey && autoDrawCount === 0;
                                 const needsReview = trialRecordNeedsReview(record);
-                                const hasAutomaticDraws = record.source === 'auto' || autoDrawCount > 0;
-                                const isDrawsExpanded = expandedRecords[record.id] ?? (!hasAutomaticDraws || needsReview);
+                                // 有翻牌记录就默认展开，且只由用户手动折叠。
+                                // 之前默认值掺了 needsReview，把牌位确认完后 needsReview 变 false，
+                                // 面板会在用户没操作的情况下自己收起来，想补装备还得重新点开。
+                                const isDrawsExpanded = expandedRecords[record.id] ?? hasDraws;
                                 const hasKnownFlipPosition = record.flippedIndex >= 1 && record.flippedIndex <= 5;
                                 // 已确认但仍有翻牌没选牌位时，这里直接告诉用户还差几笔，
                                 // 不用逐行展开翻牌记录去数。
