@@ -82,7 +82,10 @@ fn default_catalog_version() -> u32 {
 impl MapCatalogEntry {
     /// `records.data.raidName` / `raids.id` 使用的完整副本名（如 "10人普通洛阳之战"）
     pub fn raid_full_name(&self) -> String {
-        format!("{}人{}{}", self.player_count, self.difficulty, self.raid_name)
+        format!(
+            "{}人{}{}",
+            self.player_count, self.difficulty, self.raid_name
+        )
     }
 
     /// 10 人本使用半周窗口口径
@@ -303,9 +306,10 @@ fn local_boss_details(
         .map_err(|e| format!("查询本机记录覆盖失败: {}", e))?;
 
     let rows = stmt
-        .query_map(params![account_id, window_start, window_end, role_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
+        .query_map(
+            params![account_id, window_start, window_end, role_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
         .map_err(|e| format!("读取本机记录覆盖失败: {}", e))?;
 
     for (status, data) in rows.flatten() {
@@ -442,11 +446,7 @@ fn reconcile_scope(
     );
     let existing = load_ledger_row(conn, &scope_id)?;
     let now = chrono::Local::now().to_rfc3339();
-    let fingerprint = format!(
-        "{}|{}",
-        scope.observed_at_sec,
-        scope.claimed_new.join(",")
-    );
+    let fingerprint = format!("{}|{}", scope.observed_at_sec, scope.claimed_new.join(","));
 
     let (claimed, handled_base, confirmed, revision) = match &existing {
         Some(row) => (
@@ -455,12 +455,7 @@ fn reconcile_scope(
             row.confirmed.clone(),
             row.revision,
         ),
-        None => (
-            scope.claimed_new.clone(),
-            Vec::new(),
-            Vec::new(),
-            0,
-        ),
+        None => (scope.claimed_new.clone(), Vec::new(), Vec::new(), 0),
     };
     let handled = union_ids(&handled_base, local.handled.iter().cloned());
 
@@ -583,7 +578,8 @@ fn reconcile_scope(
                     if row.state != STATE_ACTIVE {
                         diagnostic = Some(format!(
                             "角色「{}」{}：本周期裁定后出现新增已清首领，重新生成候选",
-                            scope.role_name, scope.entry.raid_full_name()
+                            scope.role_name,
+                            scope.entry.raid_full_name()
                         ));
                     }
                     outcome = ScopeOutcome::Updated;
@@ -653,9 +649,9 @@ pub(crate) fn scan_progress_with_conn(
         }
         // 设计稿 §3.1：guid 必须唯一匹配一个应用角色；未匹配/多匹配/已删除一律跳过
         let roles: Vec<(String, String, String)> = {
-            let mut stmt = match conn.prepare(
-                "SELECT id, account_id, name FROM roles WHERE mingyi_uid = ?1",
-            ) {
+            let mut stmt = match conn
+                .prepare("SELECT id, account_id, name FROM roles WHERE mingyi_uid = ?1")
+            {
                 Ok(stmt) => stmt,
                 Err(e) => return Err(format!("查询应用角色失败: {}", e)),
             };
@@ -672,9 +668,21 @@ pub(crate) fn scan_progress_with_conn(
         };
         if roles.len() != 1 {
             if roles.is_empty() {
-                push_diagnostic(&mut result, format!("茗伊角色 {}（{}）未绑定应用角色，跳过", progress.name, progress.guid));
+                push_diagnostic(
+                    &mut result,
+                    format!(
+                        "茗伊角色 {}（{}）未绑定应用角色，跳过",
+                        progress.name, progress.guid
+                    ),
+                );
             } else {
-                push_diagnostic(&mut result, format!("茗伊角色 {}（{}）匹配到多个应用角色，跳过", progress.name, progress.guid));
+                push_diagnostic(
+                    &mut result,
+                    format!(
+                        "茗伊角色 {}（{}）匹配到多个应用角色，跳过",
+                        progress.name, progress.guid
+                    ),
+                );
             }
             continue;
         }
@@ -685,7 +693,10 @@ pub(crate) fn scan_progress_with_conn(
             let entry = match by_map_id.get(map_id) {
                 Some(entry) => *entry,
                 None => {
-                    push_diagnostic(&mut result, format!("角色「{}」的 mapId {} 不在目录中，跳过", role_name, map_id));
+                    push_diagnostic(
+                        &mut result,
+                        format!("角色「{}」的 mapId {} 不在目录中，跳过", role_name, map_id),
+                    );
                     continue;
                 }
             };
@@ -705,7 +716,10 @@ pub(crate) fn scan_progress_with_conn(
 
             let observed_at_ms = progress.observed_at_sec.saturating_mul(1000);
             if observed_at_ms > now_ms + SNAPSHOT_FUTURE_TOLERANCE_MS {
-                push_diagnostic(&mut result, format!("角色「{}」快照时间异常（晚于当前时间），跳过", role_name));
+                push_diagnostic(
+                    &mut result,
+                    format!("角色「{}」快照时间异常（晚于当前时间），跳过", role_name),
+                );
                 continue;
             }
             // 窗口按快照时间推导；只处理当前活动周期，不追溯历史周期
@@ -748,7 +762,8 @@ pub(crate) fn scan_progress_with_conn(
                     return Err(e);
                 }
             };
-            tx.commit().map_err(|e| format!("提交茗伊进度候选失败: {}", e))?;
+            tx.commit()
+                .map_err(|e| format!("提交茗伊进度候选失败: {}", e))?;
 
             if outcome == ScopeOutcome::Withdrawn {
                 result.withdrawn += 1;
@@ -798,8 +813,8 @@ pub async fn scan_mingyi_progress() -> Result<MingyiProgressScanResult, String> 
                 return Ok(result);
             }
         };
-        let db_path = std::path::PathBuf::from(&game_dir)
-            .join(crate::game_directory::MINGYI_DUNGEON_STAT_DB);
+        let db_path =
+            std::path::PathBuf::from(&game_dir).join(crate::game_directory::MINGYI_DUNGEON_STAT_DB);
         let progress_list = match read_all_progress(&db_path) {
             Ok(list) => list,
             Err(_) => {
@@ -914,9 +929,24 @@ fn enrich_candidates(
         .map_err(|e| format!("查询茗伊进度候选失败: {}", e))?;
 
     let mut candidates = Vec::new();
-    for (id, role_id, role_name, account, map_id, _canonical, raid_full_name,
-         player_count, difficulty, window_start, window_end, observed_at_sec,
-         revision, pending_json, claimed_json, confirmed_json) in rows.flatten()
+    for (
+        id,
+        role_id,
+        role_name,
+        account,
+        map_id,
+        _canonical,
+        raid_full_name,
+        player_count,
+        difficulty,
+        window_start,
+        window_end,
+        observed_at_sec,
+        revision,
+        pending_json,
+        claimed_json,
+        confirmed_json,
+    ) in rows.flatten()
     {
         let pending_ids = parse_id_list(&pending_json);
         if pending_ids.is_empty() {
@@ -1001,102 +1031,108 @@ fn coverage_with_conn(
     conn: &Connection,
     account_id: Option<&str>,
 ) -> Result<Vec<ProgressCoverage>, String> {
-        let now_ms = chrono::Local::now().timestamp_millis();
-        let catalog = load_map_catalog();
-        // 完整副本名在目录内唯一（人数+难度+副本名），用它直接定位条目，
-        // 再按目录顺序把 confirmed boss_id 还原为显示名
-        let entry_by_raid_name: HashMap<String, &MapCatalogEntry> = catalog
-            .iter()
-            .map(|entry| (entry.raid_full_name(), entry))
-            .collect();
+    let now_ms = chrono::Local::now().timestamp_millis();
+    let catalog = load_map_catalog();
+    // 完整副本名在目录内唯一（人数+难度+副本名），用它直接定位条目，
+    // 再按目录顺序把 confirmed boss_id 还原为显示名
+    let entry_by_raid_name: HashMap<String, &MapCatalogEntry> = catalog
+        .iter()
+        .map(|entry| (entry.raid_full_name(), entry))
+        .collect();
 
-        // CD 概览需要一次拿到全部账号的覆盖，避免按账号逐个 IPC；
-        // 传入具体账号时仍只返回该账号，保持原有按账号过滤语义。
-        const COLUMNS: &str =
-            "SELECT role_id, role_name, account_id, canonical_raid_key, raid_full_name,
+    // CD 概览需要一次拿到全部账号的覆盖，避免按账号逐个 IPC；
+    // 传入具体账号时仍只返回该账号，保持原有按账号过滤语义。
+    const COLUMNS: &str =
+        "SELECT role_id, role_name, account_id, canonical_raid_key, raid_full_name,
                     player_count, window_start, window_end, confirmed_boss_ids_json
              FROM mingyi_progress_ledger";
-        let mut stmt = match account_id {
-            Some(_) => conn.prepare(&format!(
-                "{} WHERE account_id = ?1
+    let mut stmt = match account_id {
+        Some(_) => conn.prepare(&format!(
+            "{} WHERE account_id = ?1
                        AND window_start <= ?2 AND window_end > ?2
                        AND confirmed_boss_ids_json != '[]'
                        AND state IN (?3, ?4)",
-                COLUMNS
-            )),
-            None => conn.prepare(&format!(
-                "{} WHERE window_start <= ?1 AND window_end > ?1
+            COLUMNS
+        )),
+        None => conn.prepare(&format!(
+            "{} WHERE window_start <= ?1 AND window_end > ?1
                        AND confirmed_boss_ids_json != '[]'
                        AND state IN (?2, ?3)",
-                COLUMNS
-            )),
-        }
-        .map_err(|e| format!("查询茗伊进度覆盖失败: {}", e))?;
+            COLUMNS
+        )),
+    }
+    .map_err(|e| format!("查询茗伊进度覆盖失败: {}", e))?;
 
-        let map_row = |row: &rusqlite::Row<'_>| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, i64>(5)?,
-                        row.get::<_, i64>(6)?,
-                        row.get::<_, i64>(7)?,
-                        row.get::<_, String>(8)?,
-                    ))
-        };
-        let rows = match account_id {
-            Some(account_id) => stmt.query_map(
-                params![account_id, now_ms, STATE_CONFIRMED, STATE_ACTIVE],
-                map_row,
-            ),
-            None => stmt.query_map(
-                params![now_ms, STATE_CONFIRMED, STATE_ACTIVE],
-                map_row,
-            ),
-        }
-        .map_err(|e| format!("查询茗伊进度覆盖失败: {}", e))?;
+    let map_row = |row: &rusqlite::Row<'_>| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, i64>(6)?,
+            row.get::<_, i64>(7)?,
+            row.get::<_, String>(8)?,
+        ))
+    };
+    let rows = match account_id {
+        Some(account_id) => stmt.query_map(
+            params![account_id, now_ms, STATE_CONFIRMED, STATE_ACTIVE],
+            map_row,
+        ),
+        None => stmt.query_map(params![now_ms, STATE_CONFIRMED, STATE_ACTIVE], map_row),
+    }
+    .map_err(|e| format!("查询茗伊进度覆盖失败: {}", e))?;
 
-        let mut out = Vec::new();
-        for (role_id, role_name, account, canonical_raid_key, raid_full_name, player_count,
-             window_start, window_end, confirmed_json) in rows.flatten()
-        {
-            let ids = parse_id_list(&confirmed_json);
-            if ids.is_empty() {
-                continue;
+    let mut out = Vec::new();
+    for (
+        role_id,
+        role_name,
+        account,
+        canonical_raid_key,
+        raid_full_name,
+        player_count,
+        window_start,
+        window_end,
+        confirmed_json,
+    ) in rows.flatten()
+    {
+        let ids = parse_id_list(&confirmed_json);
+        if ids.is_empty() {
+            continue;
+        }
+        // 按目录顺序还原显示名；目录未知的 id 保留原样便于诊断
+        let entry = entry_by_raid_name.get(&raid_full_name);
+        let names: Vec<String> = match entry {
+            Some(entry) => {
+                let name_map = entry.boss_name_map();
+                entry
+                    .order_boss_ids(ids.iter().cloned())
+                    .into_iter()
+                    .map(|id| {
+                        name_map
+                            .get(id.as_str())
+                            .map(|name| name.to_string())
+                            .unwrap_or(id)
+                    })
+                    .collect()
             }
-            // 按目录顺序还原显示名；目录未知的 id 保留原样便于诊断
-            let entry = entry_by_raid_name.get(&raid_full_name);
-            let names: Vec<String> = match entry {
-                Some(entry) => {
-                    let name_map = entry.boss_name_map();
-                    entry
-                        .order_boss_ids(ids.iter().cloned())
-                        .into_iter()
-                        .map(|id| {
-                            name_map
-                                .get(id.as_str())
-                                .map(|name| name.to_string())
-                                .unwrap_or(id)
-                        })
-                        .collect()
-                }
-                None => ids,
-            };
-            out.push(ProgressCoverage {
-                role_id,
-                role_name,
-                account_id: account,
-                canonical_raid_key,
-                raid_full_name,
-                player_count,
-                window_start,
-                window_end,
-                confirmed_boss_names: names,
-            });
-        }
-        Ok(out)
+            None => ids,
+        };
+        out.push(ProgressCoverage {
+            role_id,
+            role_name,
+            account_id: account,
+            canonical_raid_key,
+            raid_full_name,
+            player_count,
+            window_start,
+            window_end,
+            confirmed_boss_names: names,
+        });
+    }
+    Ok(out)
 }
 
 /// Tauri 命令：本周期已确认的茗伊进度覆盖
@@ -1212,7 +1248,13 @@ pub(crate) fn reject_candidate_with_conn(
          SET pending_boss_ids_json = '[]', state = ?2, revision = revision + 1,
              handled_boss_ids_json = ?3, updated_at = ?4
          WHERE id = ?1 AND revision = ?5",
-        params![candidate_id, STATE_REJECTED, serialize_id_list(&handled), now, expected_revision],
+        params![
+            candidate_id,
+            STATE_REJECTED,
+            serialize_id_list(&handled),
+            now,
+            expected_revision
+        ],
     )
     .map_err(|e| format!("忽略茗伊进度候选失败: {}", e))?;
     tx.commit().map_err(|e| format!("提交忽略失败: {}", e))?;
@@ -1333,7 +1375,9 @@ mod tests {
     }
 
     fn ledger_row(conn: &Connection, scope_id: &str) -> LedgerRow {
-        load_ledger_row(conn, scope_id).expect("读取账本应成功").expect("账本行应存在")
+        load_ledger_row(conn, scope_id)
+            .expect("读取账本应成功")
+            .expect("账本行应存在")
     }
 
     fn scope_id_of(entry_map_id: i64) -> String {
@@ -1441,7 +1485,9 @@ mod tests {
         assert_eq!(result.evaluated_scopes, 1);
         assert_eq!(result.active_candidates, 0);
         assert!(
-            enrich_candidates(&conn, None).expect("候选查询应成功").is_empty(),
+            enrich_candidates(&conn, None)
+                .expect("候选查询应成功")
+                .is_empty(),
             "缺 BOSS 明细时不应生成候选"
         );
     }
@@ -1452,12 +1498,13 @@ mod tests {
         let (conn, _dir) = create_progress_test_db();
         seed_role(&conn);
 
-        scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])]).expect("首次扫描应成功");
+        scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])])
+            .expect("首次扫描应成功");
         let scope_id = scope_id_of(MAP_25H);
         let first = ledger_row(&conn, &scope_id);
 
-        let second_result =
-            scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])]).expect("二次扫描应成功");
+        let second_result = scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])])
+            .expect("二次扫描应成功");
         let second = ledger_row(&conn, &scope_id);
 
         assert_eq!(second_result.active_candidates, 1);
@@ -1471,7 +1518,8 @@ mod tests {
     fn withdraws_candidate_when_local_coverage_completes() {
         let (conn, _dir) = create_progress_test_db();
         seed_role(&conn);
-        scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])]).expect("首次扫描应成功");
+        scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])])
+            .expect("首次扫描应成功");
 
         let now_ms = chrono::Local::now().timestamp_millis();
         seed_record(
@@ -1482,8 +1530,8 @@ mod tests {
             now_ms,
         );
 
-        let result =
-            scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])]).expect("二次扫描应成功");
+        let result = scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])])
+            .expect("二次扫描应成功");
         assert_eq!(result.withdrawn, 1);
         assert_eq!(result.active_candidates, 0);
 
@@ -1491,7 +1539,9 @@ mod tests {
         assert_eq!(row.state, STATE_WITHDRAWN);
         assert!(row.pending.is_empty(), "撤回后不应残留待确认首领");
         assert!(
-            enrich_candidates(&conn, None).expect("候选查询应成功").is_empty(),
+            enrich_candidates(&conn, None)
+                .expect("候选查询应成功")
+                .is_empty(),
             "撤回的候选不应出现在待确认列表"
         );
     }
@@ -1509,7 +1559,8 @@ mod tests {
             r#"{"raidName":"25人英雄洛阳之战","bossNames":["突利和顺","田承嗣","伊曼·寂夜"]}"#,
             now_ms,
         );
-        scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])]).expect("首次扫描应成功");
+        scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])])
+            .expect("首次扫描应成功");
 
         let candidate = enrich_candidates(&conn, None)
             .expect("候选查询应成功")
@@ -1523,8 +1574,10 @@ mod tests {
 
         // 本机记录消失（例如误删），茗伊仍报告 1–5：已忽略的 4–5 不复活，
         // 但 1–3 此时不再被本机覆盖，属于「新增缺口」，应重新提示
-        conn.execute("DELETE FROM records", []).expect("清空本机记录应成功");
-        scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])]).expect("二次扫描应成功");
+        conn.execute("DELETE FROM records", [])
+            .expect("清空本机记录应成功");
+        scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])])
+            .expect("二次扫描应成功");
 
         let candidates = enrich_candidates(&conn, None).expect("候选查询应成功");
         assert_eq!(candidates.len(), 1);
@@ -1594,10 +1647,7 @@ mod tests {
         // 覆盖视图按目录顺序还原显示名，且只返回当前账号
         let coverage = coverage_with_conn(&conn, Some(ACCOUNT)).expect("覆盖查询应成功");
         assert_eq!(coverage.len(), 1);
-        assert_eq!(
-            coverage[0].confirmed_boss_names,
-            vec!["突利和顺", "田承嗣"]
-        );
+        assert_eq!(coverage[0].confirmed_boss_names, vec!["突利和顺", "田承嗣"]);
         assert!(
             coverage_with_conn(&conn, Some("other-account"))
                 .expect("覆盖查询应成功")
@@ -1615,11 +1665,16 @@ mod tests {
         let candidate = enrich_candidates(&conn, None)
             .expect("候选查询应成功")
             .remove(0);
-        confirm_candidate_with_conn(&conn, &candidate.id, &[BOSS_1.to_string()], candidate.revision)
-            .expect("确认应成功");
+        confirm_candidate_with_conn(
+            &conn,
+            &candidate.id,
+            &[BOSS_1.to_string()],
+            candidate.revision,
+        )
+        .expect("确认应成功");
 
-        let result =
-            scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])]).expect("二次扫描应成功");
+        let result = scan_progress_with_conn(&conn, &[snapshot(MAP_25H, vec![true; 5])])
+            .expect("二次扫描应成功");
         assert_eq!(result.active_candidates, 0, "已确认的候选不应重回待确认");
         let row = ledger_row(&conn, &scope_id_of(MAP_25H));
         assert_eq!(row.state, STATE_CONFIRMED);
@@ -1743,7 +1798,10 @@ mod tests {
         let result = scan_progress_with_conn(&conn, &[bad_bits]).expect("扫描应成功");
         assert_eq!(result.evaluated_scopes, 0);
         assert!(
-            result.diagnostics.iter().any(|msg| msg.contains("进度位数")),
+            result
+                .diagnostics
+                .iter()
+                .any(|msg| msg.contains("进度位数")),
             "位数不符应产生诊断：{:?}",
             result.diagnostics
         );
@@ -1752,11 +1810,16 @@ mod tests {
         let result = scan_progress_with_conn(&conn, &[unknown_map]).expect("扫描应成功");
         assert_eq!(result.evaluated_scopes, 0);
         assert!(
-            result.diagnostics.iter().any(|msg| msg.contains("不在目录中")),
+            result
+                .diagnostics
+                .iter()
+                .any(|msg| msg.contains("不在目录中")),
             "未知 mapId 应产生诊断：{:?}",
             result.diagnostics
         );
-        assert!(enrich_candidates(&conn, None).expect("候选查询应成功").is_empty());
+        assert!(enrich_candidates(&conn, None)
+            .expect("候选查询应成功")
+            .is_empty());
     }
 
     /// 同一角色多条快照取最新一条
@@ -1777,7 +1840,11 @@ mod tests {
         let candidate = enrich_candidates(&conn, None)
             .expect("候选查询应成功")
             .remove(0);
-        assert_eq!(candidate.pending_bosses.len(), 2, "应采用较新快照的两位已清");
+        assert_eq!(
+            candidate.pending_bosses.len(),
+            2,
+            "应采用较新快照的两位已清"
+        );
     }
 
     /// 10 人本走半周窗口：当前快照必须落在同一半周才能生成候选
@@ -1818,7 +1885,12 @@ mod tests {
             let orders: Vec<i64> = entry.bosses.iter().map(|boss| boss.order).collect();
             let mut sorted = orders.clone();
             sorted.sort_unstable();
-            assert_eq!(orders, sorted, "{} 的 BOSS 顺序应递增", entry.raid_full_name());
+            assert_eq!(
+                orders,
+                sorted,
+                "{} 的 BOSS 顺序应递增",
+                entry.raid_full_name()
+            );
             for boss in &entry.bosses {
                 assert!(!boss.boss_id.is_empty() && !boss.name.is_empty());
             }
@@ -1892,18 +1964,10 @@ mod tests {
         let candidates = enrich_candidates(&conn, None).expect("候选查询应成功");
         println!("[影子] 活动候选 {} 条", candidates.len());
         for c in &candidates {
-            let bosses: Vec<&str> = c
-                .pending_bosses
-                .iter()
-                .map(|b| b.name.as_str())
-                .collect();
+            let bosses: Vec<&str> = c.pending_bosses.iter().map(|b| b.name.as_str()).collect();
             println!(
                 "[影子] {} | {} | 待确认={:?} | 茗伊已清={} 已确认={}",
-                c.role_name,
-                c.raid_full_name,
-                bosses,
-                c.claimed_count,
-                c.confirmed_count
+                c.role_name, c.raid_full_name, bosses, c.claimed_count, c.confirmed_count
             );
         }
 

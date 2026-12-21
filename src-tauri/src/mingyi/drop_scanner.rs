@@ -838,7 +838,11 @@ fn resolve_db_role_identity(
         .unwrap_or_else(|| {
             account_dir
                 .file_name()
-                .map(|name| name.to_string_lossy().trim_end_matches("@zhcn_hd").to_string())
+                .map(|name| {
+                    name.to_string_lossy()
+                        .trim_end_matches("@zhcn_hd")
+                        .to_string()
+                })
                 .unwrap_or_default()
         });
 
@@ -2270,7 +2274,10 @@ fn set_jcl_cache_roster(
         ],
     ) {
         Ok(0) => {
-            log::debug!("[DropScanner] JCL 名单缓存写入跳过（缓存行不存在或 mtime 已变）: {}", file_path);
+            log::debug!(
+                "[DropScanner] JCL 名单缓存写入跳过（缓存行不存在或 mtime 已变）: {}",
+                file_path
+            );
         }
         Ok(_) => {}
         Err(e) => {
@@ -3277,9 +3284,7 @@ fn scan_completion_evidence(
                                     // 治疗职业误加血），不能据此把整份 JCL 判为不可信。
                                     // 只有数值缺失或为负才是畸形数据。
                                     match (damage, heal) {
-                                        (Some(damage), Some(heal))
-                                            if damage >= 0 && heal >= 0 =>
-                                        {
+                                        (Some(damage), Some(heal)) if damage >= 0 && heal >= 0 => {
                                             effects.push((
                                                 timestamp_sec,
                                                 client_ms,
@@ -3768,7 +3773,8 @@ fn read_role_verified_completion_reward_times(
             }
         };
         let rows = statement.query_map(params![first_sec, last_sec], |row| {
-            let qualifies = row.get::<_, Option<String>>(2)?
+            let qualifies = row
+                .get::<_, Option<String>>(2)?
                 .as_deref()
                 .is_some_and(is_exact_boss_kill_reward_msg);
             Ok((qualifies, row.get::<_, i64>(3)?))
@@ -4275,9 +4281,7 @@ fn extract_drops_from_records(
             // 支出消息（直接购买格式）：[角色名]花费[金额]购买了[物品名]
             // 这是唯一确认的支出格式，"记录给了"只是团长分配记录不代表实际购买。
             // 只认房间/密语频道，团队频道的闲聊不能当成支出。
-            if record.identity_verified
-                && (msg_type == "MSG_ROOM" || msg_type == "MSG_WHISPER")
-            {
+            if record.identity_verified && (msg_type == "MSG_ROOM" || msg_type == "MSG_WHISPER") {
                 if let Some(caps) = EXPENSE_MSG_RE.captures(text) {
                     let buyer_name = normalize_role_name(&caps[1]);
                     // 匹配角色名（buyer_name 格式为"角色名·服务器"，检查前缀）
@@ -4541,7 +4545,9 @@ fn resolve_income_amount(
                 .find(|candidate| candidate.gold >= salary)
                 .or_else(|| {
                     subsidized_salary.and_then(|expected| {
-                        candidates.iter().find(|candidate| candidate.gold == expected)
+                        candidates
+                            .iter()
+                            .find(|candidate| candidate.gold == expected)
                     })
                 });
             match matched {
@@ -4660,24 +4666,21 @@ fn find_salary_announcement(
     let end_sec = end_time_ms / 1000;
     let start_idx = records.partition_point(|r| r.time_sec < start_sec);
     let end_idx = records.partition_point(|r| r.time_sec <= end_sec);
-    records[start_idx..end_idx]
-        .iter()
-        .rev()
-        .find_map(|record| {
-            if !record.identity_verified || !is_salary_channel(&record.msg_type) {
+    records[start_idx..end_idx].iter().rev().find_map(|record| {
+        if !record.identity_verified || !is_salary_channel(&record.msg_type) {
+            return None;
+        }
+        let captures = SALARY_RE.captures(&record.text)?;
+        if let (Some(leader), Some(speaker)) = (leader, chat_speaker(&record.text)) {
+            if speaker != leader {
                 return None;
             }
-            let captures = SALARY_RE.captures(&record.text)?;
-            if let (Some(leader), Some(speaker)) = (leader, chat_speaker(&record.text)) {
-                if speaker != leader {
-                    return None;
-                }
-            }
-            Some(SalaryAnnouncement {
-                salary: captures.get(1)?.as_str().parse::<i64>().ok()?,
-                time_sec: record.time_sec,
-            })
+        }
+        Some(SalaryAnnouncement {
+            salary: captures.get(1)?.as_str().parse::<i64>().ok()?,
+            time_sec: record.time_sec,
         })
+    })
 }
 
 /// 窗口内最后一条拍卖活动（物品分配 / 购买 / 分配播报）的时间（秒）。
@@ -5072,8 +5075,7 @@ fn estimate_raid_income_from_purchases(
     let relevant = &records[start_idx..end_idx];
 
     // 第一遍：收集合格分配记录的物品名（分配者与接收者都是 JCL 参战角色）
-    let mut allocated_items: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
+    let mut allocated_items: std::collections::HashSet<String> = std::collections::HashSet::new();
     for record in relevant {
         if record.msg_type != "MSG_ROOM" || !record.identity_verified {
             continue;
@@ -6367,7 +6369,8 @@ fn upsert_raid_drop_record(
                 }
                 if let Some(income_time) = json["incomeTime"].as_i64() {
                     confirmed_income_time_sec = Some(
-                        confirmed_income_time_sec.map_or(income_time, |kept: i64| kept.max(income_time)),
+                        confirmed_income_time_sec
+                            .map_or(income_time, |kept: i64| kept.max(income_time)),
                     );
                 }
                 if manual_date > 0 {
@@ -6500,9 +6503,9 @@ fn upsert_raid_drop_record(
                     None => return true,
                 };
                 // 独立段（不含任何已覆盖 JCL）→ 真正的新一场
-                let in_covered_segment = segments
-                    .iter()
-                    .any(|(start, end, covered)| covered > &0 && info.timestamp >= *start && info.timestamp <= *end);
+                let in_covered_segment = segments.iter().any(|(start, end, covered)| {
+                    covered > &0 && info.timestamp >= *start && info.timestamp <= *end
+                });
                 if !in_covered_segment {
                     return true;
                 }
@@ -6519,7 +6522,9 @@ fn upsert_raid_drop_record(
                 // 否则第二次工资会丢。旧首领的同段 JCL（ wiping、补扫）仍是历史证据。
                 confirmed_bosses_known
                     && !confirmed_bosses.iter().any(|kept| kept == &info.boss_name)
-                    && covered_max_time.map(|max| info.timestamp > max).unwrap_or(false)
+                    && covered_max_time
+                        .map(|max| info.timestamp > max)
+                        .unwrap_or(false)
             })
         };
         let old_only_fragment = if confirmed_bosses_known {
@@ -6939,9 +6944,7 @@ fn upsert_raid_drop_record(
                     record[key] = value.clone();
                 }
             }
-            log::info!(
-                "[DropScanner] 合并更新保留旧记录掉落与备注（本实例窗口内无掉落证据）"
-            );
+            log::info!("[DropScanner] 合并更新保留旧记录掉落与备注（本实例窗口内无掉落证据）");
         }
     }
 
@@ -8021,8 +8024,8 @@ pub fn scan_raid_drops_with_raids(
                 None => instance.last_jcl_time + BID_ALLOC_HARD_CAP_MS,
             };
             let lo = preloaded_records.partition_point(|r| r.time_sec < chatlog_start / 1000);
-            let hi = preloaded_records
-                .partition_point(|r| r.time_sec <= auction_hard_cap_ms / 1000);
+            let hi =
+                preloaded_records.partition_point(|r| r.time_sec <= auction_hard_cap_ms / 1000);
             let has_bid = preloaded_records[lo..hi.max(lo)]
                 .iter()
                 .any(|r| r.msg_type == "MSG_ROOM" && BID_RE.is_match(&r.text));
@@ -8145,12 +8148,8 @@ pub fn scan_raid_drops_with_raids(
         // 识别不到主持人（单人开团、插件转发等）时退回原有的全量播报口径。
         let auction_leader = detect_auction_leader(&preloaded_records, chatlog_start, chatlog_end);
         let leader_name = auction_leader.as_ref().map(|leader| leader.name.as_str());
-        let salary_announcement = find_salary_announcement(
-            &preloaded_records,
-            chatlog_start,
-            chatlog_end,
-            leader_name,
-        );
+        let salary_announcement =
+            find_salary_announcement(&preloaded_records, chatlog_start, chatlog_end, leader_name);
         let salary_announce_sec = salary_announcement.as_ref().map(|a| a.time_sec);
         let base_salary = match (&salary_announcement, leader_name) {
             (Some(announcement), _) => {
@@ -8260,15 +8259,17 @@ pub fn scan_raid_drops_with_raids(
             // 二分定位估算窗 [chatlog_start, estimate_window_end_ms]，避免全量
             // 遍历预加载记录（全账号范围，一次遍历对每实例都是 O(N) 正则）。
             let est_lo = preloaded_records.partition_point(|r| r.time_sec < chatlog_start / 1000);
-            let est_hi = preloaded_records
-                .partition_point(|r| r.time_sec <= estimate_window_end_ms / 1000);
+            let est_hi =
+                preloaded_records.partition_point(|r| r.time_sec <= estimate_window_end_ms / 1000);
             let has_purchase_record = pre_raid_append_gold > 0
-                || preloaded_records[est_lo..est_hi.max(est_lo)].iter().any(|record| {
-                    record.identity_verified
-                        && record.msg_type == "MSG_ROOM"
-                        && (EXPENSE_MSG_RE.is_match(&record.text)
-                            || APPEND_GOLD_RE.is_match(&record.text))
-                });
+                || preloaded_records[est_lo..est_hi.max(est_lo)]
+                    .iter()
+                    .any(|record| {
+                        record.identity_verified
+                            && record.msg_type == "MSG_ROOM"
+                            && (EXPENSE_MSG_RE.is_match(&record.text)
+                                || APPEND_GOLD_RE.is_match(&record.text))
+                    });
             if !has_purchase_record {
                 None
             } else {
@@ -11881,10 +11882,7 @@ mod tests {
             boss_id: 0,
         };
         let covered = covered_raid_bosses(&conn, &account_id, &[jcl], &raids, &role_id);
-        assert!(
-            covered.is_empty(),
-            "无首领信息的手工记录不应产生任何覆盖"
-        );
+        assert!(covered.is_empty(), "无首领信息的手工记录不应产生任何覆盖");
     }
 
     /// 验证复核兜底：无法定位账号目录时直接标记扫描完成，保留原 data/drops
@@ -13244,7 +13242,10 @@ mod tests {
                 .iter()
                 .find(|(_, pairs)| pairs.iter().any(|(id, _)| id == owner_id));
             let (raid_name, pairs) = owner_raid.unwrap_or_else(|| {
-                panic!("宝箱别名 {}「{}」的归属首领 {} 未在任何副本配置中", template_id, prefix, owner_id)
+                panic!(
+                    "宝箱别名 {}「{}」的归属首领 {} 未在任何副本配置中",
+                    template_id, prefix, owner_id
+                )
             });
 
             let owner_name = pairs
@@ -13797,7 +13798,8 @@ mod tests {
     /// 叫价后无分配 → 顶到硬上限持续等待；叫价者不在 JCL 名单 → 不扩窗。
     #[test]
     fn resolve_auction_extended_end_follows_bid_then_alloc() {
-        let roster: std::collections::HashSet<String> = ["麦碗·梦江南".to_string()].into_iter().collect();
+        let roster: std::collections::HashSet<String> =
+            ["麦碗·梦江南".to_string()].into_iter().collect();
         let start = 1_000_000i64;
         let base_end = start + CHATLOG_TAIL_WINDOW_MS; // last_jcl + 30min
         let hard_cap = start + BID_ALLOC_HARD_CAP_MS; // last_jcl + 2h
@@ -13855,7 +13857,8 @@ mod tests {
         );
 
         // 叫价者不在 JCL 名单（场外/转发）→ 不触发扩窗
-        let outsider: std::collections::HashSet<String> = ["甲·梦江南".to_string()].into_iter().collect();
+        let outsider: std::collections::HashSet<String> =
+            ["甲·梦江南".to_string()].into_iter().collect();
         let records = vec![
             room_rec(
                 "[房间][路人甲·天鹅坪]：[路人甲·天鹅坪]以[4金砖]叫价[淬心护腰·尊]",
@@ -13872,13 +13875,18 @@ mod tests {
         );
 
         // MSG_ITEM 分配也算分配完成信号；叫价者按裸名（剥服务器后缀）匹配名单
-        let bare_roster: std::collections::HashSet<String> = ["麦碗".to_string()].into_iter().collect();
+        let bare_roster: std::collections::HashSet<String> =
+            ["麦碗".to_string()].into_iter().collect();
         let records = vec![
             room_rec(
                 "[房间][麦碗·梦江南]：[麦碗·梦江南]以[4金砖]叫价[淬心护腰·尊]",
                 1500,
             ),
-            chat_rec("MSG_ITEM", "分配者将：[淬心护腰·尊]分配给麦碗·梦江南。", 2000),
+            chat_rec(
+                "MSG_ITEM",
+                "分配者将：[淬心护腰·尊]分配给麦碗·梦江南。",
+                2000,
+            ),
         ];
         assert_eq!(
             resolve_auction_extended_end_ms(&records, start, base_end, hard_cap, &bare_roster),
@@ -13935,8 +13943,7 @@ mod tests {
         // 时间窗 [0, 300s]：窗内合格购买 = 泽天陨铁(1000) + 镇渊石(10500)，
         // 追加 = 1金砖5000金(15000) + 3000；武狱黑牢的追加（9900）副本名不匹配不计入
         assert_eq!(
-            total,
-            29_500,
+            total, 29_500,
             "购买合计（1000+10500）+ 拍团追加（15000+3000，追加者不要求在名单内）"
         );
         assert_eq!(last_sec, Some(209), "最后一条合格进账为窗内追加消息");
@@ -13964,7 +13971,8 @@ mod tests {
         ];
 
         // 实例全名 = raid_id（{人数}人{难度}{family 名}），family 名为裸副本名
-        let total = estimate_pre_raid_appends(&records, 200_000, 100, "25人英雄洛阳之战", "洛阳之战");
+        let total =
+            estimate_pre_raid_appends(&records, 200_000, 100, "25人英雄洛阳之战", "洛阳之战");
         assert_eq!(
             total,
             146_000 + 500,
@@ -14048,7 +14056,10 @@ mod tests {
         let status_line = |ts: i64, dwid: u32, hp: i64| {
             format!(
                 "0\t0\t{}\t0\t5\t{{{},true,{},{},9000,9000}}",
-                ts, dwid, hp, 60000 + dwid as i64
+                ts,
+                dwid,
+                hp,
+                60000 + dwid as i64
             )
         };
         // 文件 A（起始 1796794703）：P0~P9 共 10 人；P0 开局即死（老板特征）
@@ -14058,9 +14069,12 @@ mod tests {
         // 文件 B：P0~P7 + S1、S2（换人 2 名，仍 10 人）；P0 再次开局 5 秒内死亡
         let mut b: Vec<String> = (0..8)
             .map(player_line)
-            .chain(["S1", "S2"].iter().enumerate().map(|(i, n)| {
-                format!("0\t0\t1796794703\t0\t4\t{{{},\"{}\"}}", 200 + i, n)
-            }))
+            .chain(
+                ["S1", "S2"]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| format!("0\t0\t1796794703\t0\t4\t{{{},\"{}\"}}", 200 + i, n)),
+            )
             .collect();
         b.push(status_line(1796794708, 100, 0)); // P0 开场 5 秒死亡
         b.push(status_line(1796794712, 201, 0)); // S1 开场 9 秒死亡（仅此一份）
@@ -14068,7 +14082,7 @@ mod tests {
         // 文件 C：P0~P6 共 7 人；P0 开局 30 秒才死亡（超出 10 秒窗口，不算老板证据）
         let mut c: Vec<String> = (0..7).map(player_line).collect();
         c.push(status_line(1796794733, 100, 0)); // +30s，超出窗口
-        // 未加载哨兵行：HP=255/最大HP=1073741823，不能当死亡
+                                                 // 未加载哨兵行：HP=255/最大HP=1073741823，不能当死亡
         c.push("0\t0\t1796794704\t0\t5\t{103,true,255,1073741823,9000,9000}".to_string());
         let file_c = write_jcl("c.jcl", &c.join("\n"));
         // 文件 D（团灭重开）：4 人在场、3 人开场即死 → HP=0 人数过半，
@@ -14085,7 +14099,10 @@ mod tests {
 
         let roster = extract_jcl_player_names(&[file_a, file_b, file_c, file_d, missing]);
 
-        assert_eq!(roster.max_single_file_players, 10, "单文件最大去重人数 = 10");
+        assert_eq!(
+            roster.max_single_file_players, 10,
+            "单文件最大去重人数 = 10"
+        );
         assert_eq!(
             roster.players.len(),
             16,
@@ -14126,7 +14143,13 @@ mod tests {
         let path = dir.join("roster.jcl");
         // 10 名玩家，P0 开局前已死（单份文件不足以确认老板）
         let mut lines: Vec<String> = (0..10)
-            .map(|n| format!("0\t0\t1796794703\t0\t4\t{{{},\"Player{}\"}}", n + 100, n + 100))
+            .map(|n| {
+                format!(
+                    "0\t0\t1796794703\t0\t4\t{{{},\"Player{}\"}}",
+                    n + 100,
+                    n + 100
+                )
+            })
             .collect();
         lines.push("0\t0\t1796794703\t0\t5\t{100,true,0,60000,9000,9000}".to_string());
         std::fs::write(&path, lines.join("\n")).unwrap();
@@ -14188,7 +14211,10 @@ mod tests {
             .unwrap();
         assert!(players_json.contains("Player1"), "名单列应写回缓存");
         // early_dead 存文件级早期死亡证据（≥2 份确认老板在聚合层进行）
-        assert!(early_dead_json.contains("Player100"), "文件级老板证据应写回缓存");
+        assert!(
+            early_dead_json.contains("Player100"),
+            "文件级老板证据应写回缓存"
+        );
 
         // 场景 3：同键同 mtime 预写伪造名单 → 命中缓存返回伪造值（证明未读文件）
         let fake = JclFileRoster {
@@ -14198,7 +14224,9 @@ mod tests {
         set_jcl_cache_roster(&conn, &cache_key, mtime, &fake);
         let hit = extract_jcl_player_names_cached(&conn, &[path.clone()]);
         let expected_fake: std::collections::HashSet<String> =
-            ["FakeA".to_string(), "FakeB".to_string()].into_iter().collect();
+            ["FakeA".to_string(), "FakeB".to_string()]
+                .into_iter()
+                .collect();
         assert_eq!(hit.players, expected_fake, "命中缓存时不应读取文件内容");
 
         // 场景 4：解析写入（同 mtime）不得覆盖名单列
@@ -14306,11 +14334,7 @@ mod tests {
         );
 
         cleanup_stale_jcl_caches(&conn);
-        assert_eq!(
-            count_cache_rows(&conn),
-            1,
-            "仅剩当前版本且赛季内的一条"
-        );
+        assert_eq!(count_cache_rows(&conn), 1, "仅剩当前版本且赛季内的一条");
         let remaining: String = conn
             .query_row("SELECT file_path FROM jcl_cache", [], |r| r.get(0))
             .unwrap();
@@ -14333,11 +14357,7 @@ mod tests {
         let conn = create_jcl_cache_cleanup_db(false);
         insert_jcl_cache_rows(&conn, &[("jcl-analysis-v8|old.jcl", after_season_ms)]);
         cleanup_stale_jcl_caches(&conn);
-        assert_eq!(
-            count_cache_rows(&conn),
-            0,
-            "无赛季配置时版本清理仍应生效"
-        );
+        assert_eq!(count_cache_rows(&conn), 0, "无赛季配置时版本清理仍应生效");
     }
 
     /// 无底薪时用购买汇总估算平均工资过滤候选：全部候选小于估算工资时，
@@ -14449,14 +14469,8 @@ mod tests {
                 amount_copper: 15_400_000,
             },
         ];
-        let (filtered, resolution) = filter_and_resolve_income(
-            &candidates,
-            100,
-            Some(1290),
-            None,
-            None,
-            None,
-        );
+        let (filtered, resolution) =
+            filter_and_resolve_income(&candidates, 100, Some(1290), None, None, None);
         assert_eq!(filtered.len(), 1, "小于底薪的候选被过滤");
         assert_eq!(resolution.total_gold, 1540);
         assert!(resolution.income_matched);
@@ -14488,7 +14502,10 @@ mod tests {
             }),
             None,
         );
-        assert_eq!(resolution.total_gold, 290, "无战后整金候选时预填拍卖估算工资");
+        assert_eq!(
+            resolution.total_gold, 290,
+            "无战后整金候选时预填拍卖估算工资"
+        );
         assert!(
             resolution.income_review_required,
             "估算值是推算值，必须强制用户核对"
@@ -14537,10 +14554,12 @@ mod tests {
             amount_copper: 1_000_000,
         }];
         // 底薪 1290，唯一候选 100 < 1290 → 回退并注入伪候选
-        let resolution =
-            resolve_income_amount(&candidates, 100, Some(1290), Some(2_000), None);
+        let resolution = resolve_income_amount(&candidates, 100, Some(1290), Some(2_000), None);
         assert_eq!(resolution.total_gold, 1290, "收入应回退为公告底薪值");
-        assert!(!resolution.income_matched, "回退不是真实命中，不能作为收入命中信号");
+        assert!(
+            !resolution.income_matched,
+            "回退不是真实命中，不能作为收入命中信号"
+        );
         assert!(
             resolution.income_review_required,
             "回退场景必须标记待核对，让用户在确认弹窗里核对"
@@ -14552,7 +14571,10 @@ mod tests {
         assert_eq!(pseudo.id, "salary-announce-2000");
         assert_eq!(pseudo.time_sec, 2_000);
         assert_eq!(pseudo.gold, 1290);
-        assert_eq!(pseudo.amount_copper, 12_900_000, "伪候选必须是整金，保证 UI 可勾选");
+        assert_eq!(
+            pseudo.amount_copper, 12_900_000,
+            "伪候选必须是整金，保证 UI 可勾选"
+        );
     }
 
     /// 拍团补贴造成的「实际到账小于公告底薪」：按补贴公告推算出的到手额精确命中。
@@ -14568,8 +14590,12 @@ mod tests {
             copper: 0,
             amount_copper: 293_620_000,
         }];
-        let resolution = resolve_income_amount(&candidates, 100, Some(30908), Some(2_000), Some(29362));
-        assert_eq!(resolution.total_gold, 29362, "应采用真实到账而不是公告推算值");
+        let resolution =
+            resolve_income_amount(&candidates, 100, Some(30908), Some(2_000), Some(29362));
+        assert_eq!(
+            resolution.total_gold, 29362,
+            "应采用真实到账而不是公告推算值"
+        );
         assert!(resolution.income_matched, "补贴推算值命中视为真实到账");
         assert!(!resolution.income_review_required, "真实命中不需要再核对");
         assert_eq!(resolution.income_time_sec, Some(102));
@@ -14662,7 +14688,6 @@ mod tests {
             "团队频道的底薪公告也应作为播报时间"
         );
     }
-
 
     /// 补贴在公告前已确认（公告已扣除补贴）：直接按公告的「实际可用分配金额」平分，
     /// 与图片实证一致——887100 金、补贴 23500 金、25 人 → 每人 34544 金。
@@ -14770,7 +14795,11 @@ mod tests {
     fn last_salary_announce_sec_takes_latest_verified_announcement() {
         let mut early = chat_rec("MSG_ROOM", "【团队】每人底薪：500金，都有都有", 100);
         early.identity_verified = true;
-        let mut late = chat_rec("MSG_ROOM", "拍团目前总收入为：7100金，每人底薪：710金。", 200);
+        let mut late = chat_rec(
+            "MSG_ROOM",
+            "拍团目前总收入为：7100金，每人底薪：710金。",
+            200,
+        );
         late.identity_verified = true;
         let mut unverified = chat_rec("MSG_ROOM", "【团队】每人底薪：999金", 300);
         unverified.identity_verified = false;
@@ -14794,11 +14823,7 @@ mod tests {
                 "[团队][开怪手·梦江南]：【团队倒计时】战斗开始！",
                 100,
             ),
-            chat_rec(
-                "MSG_ROOM",
-                "[房间][拍卖助手·梦江南]：[抱火衣]开始拍卖",
-                110,
-            ),
+            chat_rec("MSG_ROOM", "[房间][拍卖助手·梦江南]：[抱火衣]开始拍卖", 110),
             chat_rec(
                 "MSG_ROOM",
                 "[房间][拍卖助手·梦江南]：[清暮腰带]开始拍卖",
@@ -14819,9 +14844,21 @@ mod tests {
     #[test]
     fn auction_leader_breaks_ties_by_count_then_latest() {
         let records = vec![
-            chat_rec("MSG_TEAM", "[团队][甲·梦江南]：【团队倒计时】战斗开始！", 100),
-            chat_rec("MSG_TEAM", "[团队][乙·梦江南]：【团队倒计时】战斗开始！", 101),
-            chat_rec("MSG_TEAM", "[团队][乙·梦江南]：【团队倒计时】战斗开始！", 102),
+            chat_rec(
+                "MSG_TEAM",
+                "[团队][甲·梦江南]：【团队倒计时】战斗开始！",
+                100,
+            ),
+            chat_rec(
+                "MSG_TEAM",
+                "[团队][乙·梦江南]：【团队倒计时】战斗开始！",
+                101,
+            ),
+            chat_rec(
+                "MSG_TEAM",
+                "[团队][乙·梦江南]：【团队倒计时】战斗开始！",
+                102,
+            ),
         ];
         let leader = detect_auction_leader(&records, 0, 600_000).expect("应识别出倒计时发起人");
         assert_eq!(leader.name, "乙·梦江南");
@@ -15808,15 +15845,18 @@ mod tests {
         purchased.insert("《惊羽诀·秘卷》".to_string(), make_purchase(1, 5000));
         purchased.insert("飒野指环".to_string(), make_purchase(1, 2000));
 
-        let note = purchases_note(&purchased)
-            .expect("有购买记录时 notes 应包含购买段");
+        let note = purchases_note(&purchased).expect("有购买记录时 notes 应包含购买段");
         assert!(
             note.contains("《惊羽诀·秘卷》"),
             "分类失败的物品也必须出现在购买记录: {}",
             note
         );
         assert!(note.contains("飒野指环"), "全部购买物品都应列出: {}", note);
-        assert!(note.starts_with("购买: "), "购买段前缀应为「购买:」: {}", note);
+        assert!(
+            note.starts_with("购买: "),
+            "购买段前缀应为「购买:」: {}",
+            note
+        );
         // 名称排序稳定
         let idx_book = note.find("《惊羽诀·秘卷》").unwrap();
         let idx_ring = note.find("飒野指环").unwrap();
@@ -19757,10 +19797,9 @@ mod tests {
             "bossNames": bosses,
         })
         .to_string();
-        let jcl_json = serde_json::to_string(
-            &jcl_files.iter().map(|f| f.to_string()).collect::<Vec<_>>(),
-        )
-        .expect("jcl_files 应可序列化");
+        let jcl_json =
+            serde_json::to_string(&jcl_files.iter().map(|f| f.to_string()).collect::<Vec<_>>())
+                .expect("jcl_files 应可序列化");
         conn.execute(
             "INSERT INTO records (id, data, raid_name, account_id, role_id, record_date, record_type, source, status, drops, jcl_files, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'raid', 'manual', 'confirmed', '[]', ?7, ?8, ?8)",
@@ -19875,10 +19914,9 @@ mod tests {
             "incomeTime": income_time_sec,
         })
         .to_string();
-        let jcl_json = serde_json::to_string(
-            &jcl_files.iter().map(|f| f.to_string()).collect::<Vec<_>>(),
-        )
-        .expect("jcl_files 应可序列化");
+        let jcl_json =
+            serde_json::to_string(&jcl_files.iter().map(|f| f.to_string()).collect::<Vec<_>>())
+                .expect("jcl_files 应可序列化");
         conn.execute(
             "INSERT INTO records (id, data, raid_name, account_id, role_id, record_date, record_type, source, status, drops, jcl_files, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'raid', 'manual', 'confirmed', '[]', ?7, ?8, ?8)",
@@ -19897,7 +19935,15 @@ mod tests {
         gold_income: i64,
         boss_names: &[String],
     ) {
-        run_upsert_with_income_time(conn, instance, role_id, jcl_files, gold_income, None, boss_names);
+        run_upsert_with_income_time(
+            conn,
+            instance,
+            role_id,
+            jcl_files,
+            gold_income,
+            None,
+            boss_names,
+        );
     }
 
     fn run_upsert_with_income_time(
@@ -20057,7 +20103,14 @@ mod tests {
         let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", start_time);
         let jcl_files = vec!["boss-1.jcl".to_string()];
 
-        run_upsert_with(&conn, &instance, &role_id, &jcl_files, 0, &["史朝义".to_string()]);
+        run_upsert_with(
+            &conn,
+            &instance,
+            &role_id,
+            &jcl_files,
+            0,
+            &["史朝义".to_string()],
+        );
 
         let notes: String = conn
             .query_row(
@@ -20118,11 +20171,7 @@ mod tests {
             2,
             "重复击杀但有收入时应单独建档，否则这笔收入会跟着被合并掉"
         );
-        assert_eq!(
-            pending_count(&conn),
-            1,
-            "单独建档的记录应为 pending 状态"
-        );
+        assert_eq!(pending_count(&conn), 1, "单独建档的记录应为 pending 状态");
     }
 
     /// 同场景但无收入 → 合并跳过，不建多余待确认。
@@ -20143,7 +20192,14 @@ mod tests {
         let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", start_time);
         let jcl_files = vec!["boss-1-again.jcl".to_string()];
 
-        run_upsert_with(&conn, &instance, &role_id, &jcl_files, 0, &["史朝义".to_string()]);
+        run_upsert_with(
+            &conn,
+            &instance,
+            &role_id,
+            &jcl_files,
+            0,
+            &["史朝义".to_string()],
+        );
 
         assert_eq!(
             record_count(&conn),
@@ -20201,7 +20257,14 @@ mod tests {
 
         // live 扫描以更晚的战斗为起点重建实例：JCL 列表只剩新文件、首领只剩田承嗣。
         let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", second_start);
-        run_upsert_with(&conn, &instance, &role_id, &[new_jcl.to_string()], 0, &["田承嗣".to_string()]);
+        run_upsert_with(
+            &conn,
+            &instance,
+            &role_id,
+            &[new_jcl.to_string()],
+            0,
+            &["田承嗣".to_string()],
+        );
 
         assert_eq!(record_count(&conn), 1, "更新不应新建记录");
         assert_eq!(pending_count(&conn), 1, "记录应保持 pending");
@@ -20424,7 +20487,14 @@ mod tests {
         let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", start_time);
         let jcl_files = vec!["repeat-kill.jcl".to_string()];
 
-        run_upsert_with(&conn, &instance, &role_id, &jcl_files, 0, &["突利和顺".to_string()]);
+        run_upsert_with(
+            &conn,
+            &instance,
+            &role_id,
+            &jcl_files,
+            0,
+            &["突利和顺".to_string()],
+        );
 
         assert_eq!(record_count(&conn), 1, "无收入的单 JCL 段应合并进手工记录");
     }
@@ -20447,7 +20517,10 @@ mod tests {
             "10人普通洛阳之战",
             start_time,
             Some(&["突利和顺", "田承嗣", "伊曼·寂夜", "阿史那承庆", "史朝义"]),
-            &["2026-11-27-20-07-38-boss-1.jcl", "2026-11-27-20-32-30-boss-2.jcl"],
+            &[
+                "2026-11-27-20-07-38-boss-1.jcl",
+                "2026-11-27-20-32-30-boss-2.jcl",
+            ],
         );
         let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", start_time);
         // 本段 JCL 是手工记录已覆盖的老证据（扫描本周重扫）
@@ -20470,11 +20543,7 @@ mod tests {
             1,
             "本段 JCL 全部已被手工记录覆盖时不应重复建档"
         );
-        assert_eq!(
-            pending_count(&conn),
-            0,
-            "不应产生多余的待确认记录"
-        );
+        assert_eq!(pending_count(&conn), 0, "不应产生多余的待确认记录");
     }
 
     /// 同服同名角色分属不同账号时，必须按账号目录名精确消歧。
@@ -20515,12 +20584,8 @@ mod tests {
         );
 
         // 账号名对不上时退回按名字 + 区服匹配，并标记为非精确命中
-        let (fallback, exact) = crate::game_directory::find_registered_role_row(
-            &conn,
-            "戏鲤",
-            "绝代天骄",
-            "unknown",
-        );
+        let (fallback, exact) =
+            crate::game_directory::find_registered_role_row(&conn, "戏鲤", "绝代天骄", "unknown");
         assert!(fallback.is_some(), "应退回按名字 + 区服匹配");
         assert!(!exact, "退回匹配不得标记为账号精确命中");
     }
@@ -20561,9 +20626,11 @@ mod tests {
         assert_eq!(result.account_id, "acc-a");
 
         let (name, server): (String, String) = conn
-            .query_row("SELECT name, server FROM roles WHERE id = 'role-a'", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+            .query_row(
+                "SELECT name, server FROM roles WHERE id = 'role-a'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .expect("读取角色记录失败");
         assert_eq!(name, "新名字", "应按 uid 跟随改名");
         assert_eq!(server, "梦江南", "应按 uid 跟随转服");
@@ -20584,11 +20651,10 @@ mod tests {
             .expect("fixture 文件名应可解析")
             .timestamp;
         // 手工新增记录：无 jclFiles，date 取自首场 JCL，创建于 23:42（工资之后）
-        let created_at =
-            chrono::DateTime::from_timestamp(record_date / 1000 + 2_100, 0)
-                .unwrap()
-                .with_timezone(&chrono::Local)
-                .to_rfc3339();
+        let created_at = chrono::DateTime::from_timestamp(record_date / 1000 + 2_100, 0)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .to_rfc3339();
         insert_confirmed_manual_record_with_created_at(
             &conn,
             &account_id,
@@ -20737,10 +20803,7 @@ mod tests {
             )
             .expect("旧记录应仍存在");
         assert_eq!(old_income, 210, "旧记录的工资收入不能被老六的 0 收入覆盖");
-        assert!(
-            !old_jcl.contains("史朝义"),
-            "老六的 JCL 应从旧记录中剥离"
-        );
+        assert!(!old_jcl.contains("史朝义"), "老六的 JCL 应从旧记录中剥离");
         assert!(old_drops.contains("玄晶"), "旧记录的掉落不能被清空");
 
         let (new_jcl, new_income): (String, i64) = conn
@@ -20795,7 +20858,11 @@ mod tests {
             )
             .expect("记录应仍存在");
         assert_eq!(income, 210, "无收入证据的重扫不能把已有工资清零");
-        assert_eq!(income_time, Some((start + 60_000) / 1000), "incomeTime 不能被清空");
+        assert_eq!(
+            income_time,
+            Some((start + 60_000) / 1000),
+            "incomeTime 不能被清空"
+        );
         assert!(drops.contains("玄晶"), "无掉落证据的重扫不能把已有掉落清空");
     }
 
@@ -20809,11 +20876,10 @@ mod tests {
         let record_date = parse_jcl_filename(first_jcl)
             .expect("fixture 文件名应可解析")
             .timestamp;
-        let created_at =
-            chrono::DateTime::from_timestamp(record_date / 1000 + 2_100, 0)
-                .unwrap()
-                .with_timezone(&chrono::Local)
-                .to_rfc3339();
+        let created_at = chrono::DateTime::from_timestamp(record_date / 1000 + 2_100, 0)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .to_rfc3339();
         insert_confirmed_manual_record_with_created_at(
             &conn,
             &account_id,
@@ -20825,9 +20891,8 @@ mod tests {
             &created_at,
         );
         let instance = build_upsert_test_instance(&account_id, "25人普通洛阳之战", record_date);
-        let jcl_files = vec![
-            "2026-11-29-21-10-33-25人普通洛阳之战(835)-突利和顺(139306).jcl".to_string(),
-        ];
+        let jcl_files =
+            vec!["2026-11-29-21-10-33-25人普通洛阳之战(835)-突利和顺(139306).jcl".to_string()];
 
         run_upsert_with_income_time(
             &conn,
@@ -20839,11 +20904,7 @@ mod tests {
             &["突利和顺".to_string()],
         );
 
-        assert_eq!(
-            record_count(&conn),
-            2,
-            "窗口外的新一场 + 分金应单独建档"
-        );
+        assert_eq!(record_count(&conn), 2, "窗口外的新一场 + 分金应单独建档");
         assert_eq!(pending_count(&conn), 1);
     }
 
@@ -20857,11 +20918,10 @@ mod tests {
         let record_date = parse_jcl_filename(first_jcl)
             .expect("fixture 文件名应可解析")
             .timestamp;
-        let created_at =
-            chrono::DateTime::from_timestamp(record_date / 1000 + 2_100, 0)
-                .unwrap()
-                .with_timezone(&chrono::Local)
-                .to_rfc3339();
+        let created_at = chrono::DateTime::from_timestamp(record_date / 1000 + 2_100, 0)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .to_rfc3339();
         insert_confirmed_manual_record_with_created_at(
             &conn,
             &account_id,
@@ -20873,9 +20933,8 @@ mod tests {
             &created_at,
         );
         let instance = build_upsert_test_instance(&account_id, "25人普通洛阳之战", record_date);
-        let jcl_files = vec![
-            "2026-11-25-00-30-22-25人普通洛阳之战(835)-史朝义(139312).jcl".to_string(),
-        ];
+        let jcl_files =
+            vec!["2026-11-25-00-30-22-25人普通洛阳之战(835)-史朝义(139312).jcl".to_string()];
 
         run_upsert_with_income_time(
             &conn,
@@ -20906,12 +20965,11 @@ mod tests {
         let (account_id, role_id) = create_test_account_role(&conn);
         let start_time = 1_700_000_000_000_i64;
         let salary_sec = 1_700_003_600_i64; // 23:20 工资发放
-        // 手工新增记录：无 jclFiles，创建于 23:42（工资之后）
-        let created_at =
-            chrono::DateTime::from_timestamp(1_700_004_920, 0)
-                .unwrap()
-                .with_timezone(&chrono::Local)
-                .to_rfc3339();
+                                            // 手工新增记录：无 jclFiles，创建于 23:42（工资之后）
+        let created_at = chrono::DateTime::from_timestamp(1_700_004_920, 0)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .to_rfc3339();
         insert_confirmed_manual_record_with_created_at(
             &conn,
             &account_id,
@@ -20959,12 +21017,11 @@ mod tests {
         let (account_id, role_id) = create_test_account_role(&conn);
         let start_time = 1_700_000_000_000_i64;
         let salary_sec = 1_700_004_600_i64; // 23:30 补发工资
-        // 手工新增记录：创建于 23:10（工资之前）
-        let created_at =
-            chrono::DateTime::from_timestamp(1_700_002_200, 0)
-                .unwrap()
-                .with_timezone(&chrono::Local)
-                .to_rfc3339();
+                                            // 手工新增记录：创建于 23:10（工资之前）
+        let created_at = chrono::DateTime::from_timestamp(1_700_002_200, 0)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .to_rfc3339();
         insert_confirmed_manual_record_with_created_at(
             &conn,
             &account_id,
@@ -20976,9 +21033,8 @@ mod tests {
             &created_at,
         );
         let instance = build_upsert_test_instance(&account_id, "25人普通洛阳之战", start_time);
-        let jcl_files = vec![
-            "2026-11-24-23-07-41-25人普通洛阳之战(835)-突利和顺(139306).jcl".to_string(),
-        ];
+        let jcl_files =
+            vec!["2026-11-24-23-07-41-25人普通洛阳之战(835)-突利和顺(139306).jcl".to_string()];
 
         run_upsert_with_income_time(
             &conn,
@@ -20990,11 +21046,7 @@ mod tests {
             &["突利和顺".to_string()],
         );
 
-        assert_eq!(
-            record_count(&conn),
-            2,
-            "手工记录之后到账的新工资应单独建档"
-        );
+        assert_eq!(record_count(&conn), 2, "手工记录之后到账的新工资应单独建档");
         assert_eq!(pending_count(&conn), 1);
     }
 
@@ -21155,7 +21207,8 @@ mod tests {
             "【团队】每人底薪：500金，都有都有",
             base_ms / 1000 + 600, // 23:10 发底薪公告
         )];
-        let instances = cluster_raid_instances("test_account", make_files(), &analyses, &salary_between);
+        let instances =
+            cluster_raid_instances("test_account", make_files(), &analyses, &salary_between);
         assert_eq!(
             instances.len(),
             2,
@@ -21178,7 +21231,8 @@ mod tests {
             "你获得：10金。",
             base_ms / 1000 + 600,
         )];
-        let instances = cluster_raid_instances("test_account", make_files(), &analyses, &ten_gold_only);
+        let instances =
+            cluster_raid_instances("test_account", make_files(), &analyses, &ten_gold_only);
         assert_eq!(
             instances.len(),
             1,
@@ -21340,12 +21394,15 @@ mod tests {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
             })
             .expect("应能读取记录行");
-        let first = rows.next().expect("应存在第一条记录").expect("第一条应可读");
-        let second = rows.next().expect("应存在第二条记录").expect("第二条应可读");
-        assert!(
-            rows.next().is_none(),
-            "不应存在第三条记录"
-        );
+        let first = rows
+            .next()
+            .expect("应存在第一条记录")
+            .expect("第一条应可读");
+        let second = rows
+            .next()
+            .expect("应存在第二条记录")
+            .expect("第二条应可读");
+        assert!(rows.next().is_none(), "不应存在第三条记录");
 
         let parse = |(data, record_date): (String, i64)| -> (
             Vec<String>,
@@ -21448,11 +21505,7 @@ mod tests {
             1,
             "未覆盖 JCL 落在含已覆盖 JCL 的连续段内时应合并跳过"
         );
-        assert_eq!(
-            pending_count(&conn),
-            0,
-            "不应产生多余的待确认记录"
-        );
+        assert_eq!(pending_count(&conn), 0, "不应产生多余的待确认记录");
     }
 
     /// 分段重进的副本：手工确认记录只带后一段的 jcl_files，扫描重新识别出的
@@ -21495,7 +21548,11 @@ mod tests {
             &role_id,
             &jcl_files,
             7_120,
-            &["突利和顺".to_string(), "田承嗣".to_string(), "阿史那承庆".to_string()],
+            &[
+                "突利和顺".to_string(),
+                "田承嗣".to_string(),
+                "阿史那承庆".to_string(),
+            ],
         );
 
         assert_eq!(
@@ -21503,11 +21560,7 @@ mod tests {
             1,
             "前一分段的 JCL 早于已确认记录覆盖的最晚 JCL，应合并跳过不重复建档"
         );
-        assert_eq!(
-            pending_count(&conn),
-            0,
-            "不应产生多余的待确认记录"
-        );
+        assert_eq!(pending_count(&conn), 0, "不应产生多余的待确认记录");
     }
 
     /// 手工记录带 jcl_files 但本段存在未覆盖的新 JCL（新的一场 + 分金）→ 仍单独建档。
@@ -21569,18 +21622,21 @@ mod tests {
         let instance = build_upsert_test_instance(&account_id, "10人普通洛阳之战", start_time);
         let jcl_files = vec!["new-raid.jcl".to_string()];
 
-        run_upsert_with(&conn, &instance, &role_id, &jcl_files, 0, &["突利和顺".to_string()]);
+        run_upsert_with(
+            &conn,
+            &instance,
+            &role_id,
+            &jcl_files,
+            0,
+            &["突利和顺".to_string()],
+        );
 
         assert_eq!(
             record_count(&conn),
             2,
             "不同 CD 周期的新一场应正常建档，与手工记录并存"
         );
-        assert_eq!(
-            pending_count(&conn),
-            1,
-            "新周期的自动记录应为 pending 状态"
-        );
+        assert_eq!(pending_count(&conn), 1, "新周期的自动记录应为 pending 状态");
     }
 
     /// 全量真实验证：遍历所有角色（账号目录）的全部 JCL 与聊天记录，按最新
@@ -21596,7 +21652,11 @@ mod tests {
         let raids = load_raids_with_bosses(&conn).expect("load_raids_with_bosses 失败");
         let game_dir = crate::mingyi::drop_scanner::get_game_directory().expect("获取游戏目录失败");
         let accounts_base = std::path::PathBuf::from(&game_dir).join(MINGYI_ACCOUNTS_BASE_PATH);
-        println!("[配置] 副本 {} 个 | 账号目录: {}", raids.len(), accounts_base.display());
+        println!(
+            "[配置] 副本 {} 个 | 账号目录: {}",
+            raids.len(),
+            accounts_base.display()
+        );
 
         let account_dirs = std::fs::read_dir(&accounts_base)
             .expect("读取账号目录失败")
@@ -21607,7 +21667,10 @@ mod tests {
         let mut totals = (0usize, 0usize, 0usize, 0usize, 0usize); // 强证据/伤害/10金/未确认/其他
         for acc_dir in account_dirs {
             let dir_name = acc_dir.file_name().to_string_lossy().to_string();
-            let uid = dir_name.strip_suffix("@zhcn_hd").unwrap_or(&dir_name).to_string();
+            let uid = dir_name
+                .strip_suffix("@zhcn_hd")
+                .unwrap_or(&dir_name)
+                .to_string();
             let combat_logs_dir = acc_dir.path().join("userdata").join("combat_logs");
             if !combat_logs_dir.exists() {
                 continue;
@@ -21675,8 +21738,7 @@ mod tests {
             let reward_times = if candidates.is_empty() {
                 Vec::new()
             } else {
-                let values: Vec<DamageCompletionCandidate> =
-                    candidates.values().cloned().collect();
+                let values: Vec<DamageCompletionCandidate> = candidates.values().cloned().collect();
                 read_role_verified_completion_reward_times(&chatlog_metas, &uid, &values)
             };
             let gold_promoted = if candidates.is_empty() || !anchors_complete {
@@ -21689,10 +21751,7 @@ mod tests {
                 let candidate = &candidates[file_name];
                 lines.push(format!(
                     "  [10金兜底→击杀] {} | {} | 脱战={} | 奖励时间={:?}",
-                    file_name,
-                    candidate.boss_name,
-                    candidate.fight_end_ms,
-                    reward_times
+                    file_name, candidate.boss_name, candidate.fight_end_ms, reward_times
                 ));
             }
             counts.3 = jcl_files.len() - counts.0 - counts.2 - counts.4;
@@ -21885,7 +21944,11 @@ mod tests {
                     uid,
                     entry.raid_id,
                     analysis.boss_name.as_deref().unwrap_or(&jcl.boss_name),
-                    if in_config { "配置内" } else { "小怪路径" },
+                    if in_config {
+                        "配置内"
+                    } else {
+                        "小怪路径"
+                    },
                     analysis.is_kill,
                     if chest_note.is_empty() {
                         "无".to_string()

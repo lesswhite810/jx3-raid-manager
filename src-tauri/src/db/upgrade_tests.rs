@@ -827,7 +827,10 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
-        assert_eq!(role_id, "role-old", "应保留已有角色 id，历史副本记录仍挂在它上面");
+        assert_eq!(
+            role_id, "role-old",
+            "应保留已有角色 id，历史副本记录仍挂在它上面"
+        );
         assert_eq!(
             martial.as_deref(),
             Some("云裳心经"),

@@ -246,7 +246,10 @@ pub fn sync_character_settings(
             .map(|(source_uid_dir, _)| source_uid_dir.join(MINGYI_TARGET_MON_REL).is_file())
             .unwrap_or(false);
         if !has_mingyi_source {
-            return Err(format!("源角色没有{}数据，未执行同步", MINGYI_TARGET_MON_LABEL));
+            return Err(format!(
+                "源角色没有{}数据，未执行同步",
+                MINGYI_TARGET_MON_LABEL
+            ));
         }
     }
 
@@ -809,14 +812,19 @@ fn resolve_mingyi_role_dir(game_dir: &Path, role: &RoleDirInfo) -> Result<PathBu
         // 旧账号迁移残留目录的目录名不等于快照 guid（同一角色会残留两份同名目录），
         // 目录名与快照 guid 自洽的一份才是游戏真正在用的目录，优先选它
         let uid = dir_name.trim_end_matches("@zhcn_hd");
-        let self_consistent = crate::mingyi::role_snapshot::read_role_snapshot_from_dir(&entry.path())
-            .map(|snapshot| snapshot.guid.trim() == uid)
-            .unwrap_or(false);
+        let self_consistent =
+            crate::mingyi::role_snapshot::read_role_snapshot_from_dir(&entry.path())
+                .map(|snapshot| snapshot.guid.trim() == uid)
+                .unwrap_or(false);
         let mtime = fs::metadata(&info_path)
             .and_then(|m| m.modified())
             .unwrap_or(std::time::UNIX_EPOCH);
         let score = (if self_consistent { 1 } else { 0 }, mtime);
-        if best.as_ref().map(|(best_score, _)| score > *best_score).unwrap_or(true) {
+        if best
+            .as_ref()
+            .map(|(best_score, _)| score > *best_score)
+            .unwrap_or(true)
+        {
             best = Some((score, entry.path()));
         }
     }
@@ -926,7 +934,10 @@ mod tests {
             region: "电信区".to_string(),
             server: server.to_string(),
             role_name: role_name.to_string(),
-            role_dir: format!(r"D:\game\userdata\test-account\电信区\{}\{}", server, role_name),
+            role_dir: format!(
+                r"D:\game\userdata\test-account\电信区\{}\{}",
+                server, role_name
+            ),
             uid: None,
         }
     }
@@ -939,7 +950,10 @@ mod tests {
 
     #[test]
     fn test_normalize_mingyi_role_name_strips_suffix_and_space() {
-        assert_eq!(normalize_mingyi_role_name(" 七星海棠@千古风流 "), "七星海棠");
+        assert_eq!(
+            normalize_mingyi_role_name(" 七星海棠@千古风流 "),
+            "七星海棠"
+        );
         assert_eq!(normalize_mingyi_role_name("梦江南"), "梦江南");
     }
 
@@ -963,7 +977,8 @@ mod tests {
             r#"return {region="双线区",uid="654321",name="测试角色",server="天鹅坪"}"#,
         );
 
-        let resolved = resolve_mingyi_role_dir(tmp.path(), &test_role("测试角色", "梦江南")).unwrap();
+        let resolved =
+            resolve_mingyi_role_dir(tmp.path(), &test_role("测试角色", "梦江南")).unwrap();
         assert_eq!(resolved, uid_dir);
     }
 
@@ -986,7 +1001,8 @@ mod tests {
     #[test]
     fn test_resolve_mingyi_role_dir_missing_base_returns_error() {
         let tmp = tempfile::tempdir().unwrap();
-        let err = resolve_mingyi_role_dir(tmp.path(), &test_role("测试角色", "梦江南")).unwrap_err();
+        let err =
+            resolve_mingyi_role_dir(tmp.path(), &test_role("测试角色", "梦江南")).unwrap_err();
         assert!(err.contains("未找到茗伊插件数据目录"));
     }
 }

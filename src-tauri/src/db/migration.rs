@@ -556,13 +556,19 @@ mod tests {
         init_static_raids(&conn).expect("再次静态同步应成功");
 
         let names: Vec<String> = conn
-            .prepare("SELECT name FROM raid_bosses WHERE raid_name = '洛阳之战' ORDER BY boss_order")
+            .prepare(
+                "SELECT name FROM raid_bosses WHERE raid_name = '洛阳之战' ORDER BY boss_order",
+            )
             .expect("应准备查询")
             .query_map([], |row| row.get(0))
             .expect("应查询公告首领")
             .collect::<Result<_, _>>()
             .expect("应收集首领名称");
-        assert_eq!(names, vec!["公告首领"], "公告来源副本的静态首领不应被重新补回");
+        assert_eq!(
+            names,
+            vec!["公告首领"],
+            "公告来源副本的静态首领不应被重新补回"
+        );
     }
 
     #[test]

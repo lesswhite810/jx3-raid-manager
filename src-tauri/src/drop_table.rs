@@ -1304,10 +1304,7 @@ async fn fetch_item_by_search(keyword: &str) -> Result<Option<ItemMerged>, DropT
         .await?;
 
     if !resp.status().is_success() {
-        warn!(
-            "[DropTable] item/search 接口返回非 2xx: {}",
-            resp.status()
-        );
+        warn!("[DropTable] item/search 接口返回非 2xx: {}", resp.status());
         return Err(DropTableError::Database(format!(
             "JX3Box item/search 接口返回状态码: {}",
             resp.status()
@@ -1315,11 +1312,7 @@ async fn fetch_item_by_search(keyword: &str) -> Result<Option<ItemMerged>, DropT
     }
 
     let body: ItemSearchResponse = resp.json().await?;
-    Ok(body
-        .data
-        .items
-        .into_iter()
-        .find(|it| it.name == keyword))
+    Ok(body.data.items.into_iter().find(|it| it.name == keyword))
 }
 
 /// 解析 "ItemType_ItemID" 形式的物品键（如 "5_45800"）
@@ -2267,7 +2260,8 @@ mod tests {
 
         let _temp_guard = setup_isolated_test_db();
         let conn = crate::db::init_db().expect("init_db 失败");
-        conn.execute("DELETE FROM drop_items", []).expect("清空 drop_items 失败");
+        conn.execute("DELETE FROM drop_items", [])
+            .expect("清空 drop_items 失败");
         drop(conn);
 
         let result = classify_drops_sync(map_id, Some(raid_name), &drop_names)

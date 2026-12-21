@@ -23,8 +23,7 @@ use std::path::Path;
 use crate::game_directory::MINGYI_DUNGEON_STAT_DB;
 
 /// dungeon_stat 库期望的列（缺失任一关键列即停用本轮）
-const EXPECTED_COLUMNS: [&str; 6] =
-    ["guid", "name", "server", "region", "progress_info", "time"];
+const EXPECTED_COLUMNS: [&str; 6] = ["guid", "name", "server", "region", "progress_info", "time"];
 
 /// progress_info / 单个 Lua 文本的最大长度（超过即拒绝，防脏数据）
 const MAX_LUA_TEXT_LEN: usize = 16 * 1024;
@@ -76,7 +75,11 @@ pub struct LuaParseError {
 
 impl std::fmt::Display for LuaParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Lua 解析失败（位置 {}）：{}", self.position, self.message)
+        write!(
+            f,
+            "Lua 解析失败（位置 {}）：{}",
+            self.position, self.message
+        )
     }
 }
 
@@ -169,9 +172,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, LuaParseError> {
                     return Err(err(start, "包含非整数数字"));
                 }
                 let text = &input[start..pos];
-                let value: i64 = text
-                    .parse()
-                    .map_err(|_| err(start, "整数超出范围"))?;
+                let value: i64 = text.parse().map_err(|_| err(start, "整数超出范围"))?;
                 tokens.push(Token::Int(value));
             }
             _ => {
@@ -285,7 +286,10 @@ pub fn parse_progress_info(text: &str) -> Result<BTreeMap<i64, Vec<bool>>, LuaPa
         // 空文本（如 NULL/空串）按空表处理：无任何进度
         return Ok(BTreeMap::new());
     }
-    let mut parser = Parser { tokens: &tokens, pos: 0 };
+    let mut parser = Parser {
+        tokens: &tokens,
+        pos: 0,
+    };
     let maps = parser.parse_top()?;
     if parser.pos != tokens.len() {
         return Err(err(parser.pos, "表结束后存在多余内容"));
@@ -324,9 +328,7 @@ pub fn read_all_progress_from_conn(
 ) -> Result<Vec<DungeonProgress>, String> {
     validate_schema(conn)?;
     let mut stmt = conn
-        .prepare(
-            "SELECT guid, name, server, region, time, progress_info FROM DungeonInfo",
-        )
+        .prepare("SELECT guid, name, server, region, time, progress_info FROM DungeonInfo")
         .map_err(|e| format!("查询 DungeonInfo 失败: {e}"))?;
     let rows = stmt
         .query_map([], |row| {
@@ -390,11 +392,9 @@ pub fn read_all_progress(game_runtime_dir: &Path) -> Result<Vec<DungeonProgress>
     if !db_path.is_file() {
         return Err(format!("茗伊秘境统计库不存在: {}", db_path.display()));
     }
-    let conn = rusqlite::Connection::open_with_flags(
-        &db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(|e| format!("只读打开茗伊秘境统计库失败: {e}"))?;
+    let conn =
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("只读打开茗伊秘境统计库失败: {e}"))?;
     conn.busy_timeout(std::time::Duration::from_millis(1500))
         .map_err(|e| format!("设置 busy_timeout 失败: {e}"))?;
     read_all_progress_from_conn(&conn)
@@ -423,18 +423,27 @@ mod tests {
 
     #[test]
     fn 解析真实形态的进度表() {
-        let maps = parse_ok(
-            "{[793]={false,false,false,false,false},[836]={true,true,true,true,true}}",
+        let maps =
+            parse_ok("{[793]={false,false,false,false,false},[836]={true,true,true,true,true}}");
+        assert_eq!(
+            maps.get(&793).unwrap(),
+            &vec![false, false, false, false, false]
         );
-        assert_eq!(maps.get(&793).unwrap(), &vec![false, false, false, false, false]);
         assert_eq!(maps.get(&836).unwrap(), &vec![true, true, true, true, true]);
     }
 
     #[test]
     fn 解析部分清除与紧凑空白() {
-        let maps = parse_ok("{[828]={true,true,true,true,false},[835]={true,true,false,true,true}}");
-        assert_eq!(maps.get(&828).unwrap(), &vec![true, true, true, true, false]);
-        assert_eq!(maps.get(&835).unwrap(), &vec![true, true, false, true, true]);
+        let maps =
+            parse_ok("{[828]={true,true,true,true,false},[835]={true,true,false,true,true}}");
+        assert_eq!(
+            maps.get(&828).unwrap(),
+            &vec![true, true, true, true, false]
+        );
+        assert_eq!(
+            maps.get(&835).unwrap(),
+            &vec![true, true, false, true, true]
+        );
     }
 
     #[test]
@@ -460,8 +469,7 @@ mod tests {
 
     #[test]
     fn 拒绝嵌套表() {
-        let e = parse_progress_info("{[828]={true,{false}}}")
-            .expect_err("嵌套表应被拒绝");
+        let e = parse_progress_info("{[828]={true,{false}}}").expect_err("嵌套表应被拒绝");
         assert!(e.message.contains("true/false"));
     }
 
@@ -480,8 +488,8 @@ mod tests {
 
     #[test]
     fn 拒绝重复键() {
-        let e = parse_progress_info("{[828]={true},[828]={false}}")
-            .expect_err("重复 mapId 应被拒绝");
+        let e =
+            parse_progress_info("{[828]={true},[828]={false}}").expect_err("重复 mapId 应被拒绝");
         assert!(e.message.contains("重复"));
     }
 
@@ -513,8 +521,7 @@ mod tests {
     #[test]
     fn 超出BOSS位数上限拒绝() {
         let bits = vec!["true"; 33].join(",");
-        let e = parse_progress_info(&format!("{{[1]={{{bits}}}}}"))
-            .expect_err("超过 32 位应拒绝");
+        let e = parse_progress_info(&format!("{{[1]={{{bits}}}}}")).expect_err("超过 32 位应拒绝");
         assert!(e.message.contains("上限"));
     }
 

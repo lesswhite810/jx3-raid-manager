@@ -224,7 +224,8 @@ fn read_snapshot_from_db(db_path: &Path) -> Result<Option<RoleSnapshot>, String>
         )
         .optional()
         .map_err(|e| format!("查询角色统计快照失败: {e}"))?;
-    blob.map(|bytes| parse_role_snapshot_blob(&bytes)).transpose()
+    blob.map(|bytes| parse_role_snapshot_blob(&bytes))
+        .transpose()
 }
 
 /// 遍历游戏运行时目录下的全部账号，读取各自的角色统计快照。
@@ -260,7 +261,10 @@ pub fn read_all_role_snapshots(runtime_dir: &Path) -> Result<Vec<RoleSnapshot>, 
             Ok(Some(snapshot)) => snapshots.push(snapshot),
             Ok(None) => {}
             Err(error) => {
-                log::warn!("解析角色统计快照失败（已跳过）: {} ({error})", db_path.display());
+                log::warn!(
+                    "解析角色统计快照失败（已跳过）: {} ({error})",
+                    db_path.display()
+                );
             }
         }
     }
@@ -399,7 +403,10 @@ mod tests {
         assert_eq!(snapshot.region, "电信区");
         assert_eq!(snapshot.account, "大老婆");
         assert_eq!(snapshot.guid, "0x1234");
-        assert_eq!((snapshot.gold, snapshot.silver, snapshot.copper), (44313, 1, 58));
+        assert_eq!(
+            (snapshot.gold, snapshot.silver, snapshot.copper),
+            (44313, 1, 58)
+        );
         assert!((snapshot.justice - 6150.0).abs() < 1e-9);
         assert!((snapshot.justice_remain - 4900.0).abs() < 1e-9);
         assert!((snapshot.equip_score - 20903.0).abs() < 1e-9);
@@ -476,7 +483,8 @@ mod tests {
         std::fs::create_dir_all(uid_dir.join("userdata")).unwrap();
         let conn =
             rusqlite::Connection::open(uid_dir.join("userdata").join("userdata.db")).unwrap();
-        conn.execute("CREATE TABLE data (key NVARCHAR, value BLOB)", []).unwrap();
+        conn.execute("CREATE TABLE data (key NVARCHAR, value BLOB)", [])
+            .unwrap();
         conn.execute(
             "INSERT INTO data (key, value) VALUES (?1, ?2)",
             rusqlite::params![SNAPSHOT_KEY, build_snapshot_blob(sample_data_pairs())],
@@ -488,7 +496,9 @@ mod tests {
         std::fs::create_dir_all(cache_dir.join("userdata")).unwrap();
         let conn2 =
             rusqlite::Connection::open(cache_dir.join("userdata").join("userdata.db")).unwrap();
-        conn2.execute("CREATE TABLE data (key NVARCHAR, value BLOB)", []).unwrap();
+        conn2
+            .execute("CREATE TABLE data (key NVARCHAR, value BLOB)", [])
+            .unwrap();
         conn2
             .execute(
                 "INSERT INTO data (key, value) VALUES (?1, ?2)",
@@ -501,7 +511,9 @@ mod tests {
         std::fs::create_dir_all(empty_dir.join("userdata")).unwrap();
         let conn3 =
             rusqlite::Connection::open(empty_dir.join("userdata").join("userdata.db")).unwrap();
-        conn3.execute("CREATE TABLE data (key NVARCHAR, value BLOB)", []).unwrap();
+        conn3
+            .execute("CREATE TABLE data (key NVARCHAR, value BLOB)", [])
+            .unwrap();
 
         let snapshots = read_all_role_snapshots(&temp_dir).expect("读取应成功");
         assert_eq!(snapshots.len(), 1);

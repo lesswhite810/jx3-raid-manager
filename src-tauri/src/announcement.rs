@@ -158,7 +158,8 @@ fn heading_regex() -> &'static regex::Regex {
 fn block_boundary_regex() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        regex::Regex::new(r"^\s*(?:\d+|[一二三四五六七八九十]+)\s*[、.．]").expect("公告分块正则无效")
+        regex::Regex::new(r"^\s*(?:\d+|[一二三四五六七八九十]+)\s*[、.．]")
+            .expect("公告分块正则无效")
     })
 }
 
@@ -200,7 +201,10 @@ fn extract_boss_names(rest: &str) -> Vec<String> {
     rest.split('、')
         .map(|part| {
             part.trim()
-                .trim_start_matches(['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+                .trim_start_matches([
+                    '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '0', '1', '2', '3',
+                    '4', '5', '6', '7', '8', '9',
+                ])
                 .trim_start_matches('号')
                 .trim_start_matches("首领")
                 .trim()
@@ -225,28 +229,48 @@ pub fn parse_new_raids(content: &str) -> Vec<ParsedRaid> {
     let mut i = 0;
     while i < lines.len() {
         if let Some(caps) = heading_regex().captures(lines[i]) {
-            let player_count: i64 = caps.get(1).map(|m| m.as_str()).unwrap_or("0").parse().unwrap_or(0);
+            let player_count: i64 = caps
+                .get(1)
+                .map(|m| m.as_str())
+                .unwrap_or("0")
+                .parse()
+                .unwrap_or(0);
             let difficulty_raw = caps.get(2).map(|m| m.as_str()).unwrap_or("");
             let difficulty = difficulty_raw
                 .trim()
                 .trim_end_matches("模式")
                 .trim()
                 .to_string();
-            let name = caps.get(3).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
+            let name = caps
+                .get(3)
+                .map(|m| m.as_str().trim().to_string())
+                .unwrap_or_default();
             let mut bosses: Vec<String> = Vec::new();
             let mut entrance = String::new();
             let mut j = i + 1;
             while j < lines.len() && !block_boundary_regex().is_match(lines[j]) {
                 let line = lines[j].trim();
-                if let Some(rest) = line.strip_prefix("·秘境首领：").or_else(|| line.strip_prefix("秘境首领：")) {
+                if let Some(rest) = line
+                    .strip_prefix("·秘境首领：")
+                    .or_else(|| line.strip_prefix("秘境首领："))
+                {
                     bosses = extract_boss_names(rest);
-                } else if let Some(rest) = line.strip_prefix("·秘境入口：").or_else(|| line.strip_prefix("秘境入口：")) {
+                } else if let Some(rest) = line
+                    .strip_prefix("·秘境入口：")
+                    .or_else(|| line.strip_prefix("秘境入口："))
+                {
                     entrance = rest.trim().to_string();
                 }
                 j += 1;
             }
             if !name.is_empty() && player_count > 0 {
-                out.push(ParsedRaid { name, player_count, difficulty, bosses, entrance });
+                out.push(ParsedRaid {
+                    name,
+                    player_count,
+                    difficulty,
+                    bosses,
+                    entrance,
+                });
             }
             i = j;
         } else {
@@ -291,7 +315,11 @@ pub fn ingest_parsed_raids(
     for raid in parsed {
         let raid_id = format!("{}人{}{}", raid.player_count, raid.difficulty, raid.name);
         let exists: Option<String> = tx
-            .query_row("SELECT id FROM raids WHERE id = ?1", params![raid_id], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM raids WHERE id = ?1",
+                params![raid_id],
+                |r| r.get(0),
+            )
             .optional()
             .map_err(|e| e.to_string())?;
         if exists.is_some() {
@@ -389,7 +417,9 @@ fn article_scanned(conn: &Connection, article_id: &str) -> Result<bool, String> 
 }
 
 /// 拉取公告列表并返回 (id, title, asktime) 列表
-fn fetch_article_list(client: &reqwest::blocking::Client) -> Result<Vec<(String, String, String)>, String> {
+fn fetch_article_list(
+    client: &reqwest::blocking::Client,
+) -> Result<Vec<(String, String, String)>, String> {
     let body = client
         .get(LIST_API)
         .send()
@@ -418,7 +448,10 @@ fn fetch_article_list(client: &reqwest::blocking::Client) -> Result<Vec<(String,
     Ok(out)
 }
 
-fn fetch_article_content(client: &reqwest::blocking::Client, article_id: &str) -> Result<String, String> {
+fn fetch_article_content(
+    client: &reqwest::blocking::Client,
+    article_id: &str,
+) -> Result<String, String> {
     let url = format!("{}{}", DETAIL_API_PREFIX, article_id);
     let body = client
         .get(&url)
@@ -517,9 +550,16 @@ pub fn announcement_get_status() -> Result<AnnouncementStatus, String> {
         .query_row("SELECT COUNT(*) FROM announcement_ingest", [], |r| r.get(0))
         .unwrap_or(0);
     let scanned_article_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM announcement_articles", [], |r| r.get(0))
+        .query_row("SELECT COUNT(*) FROM announcement_articles", [], |r| {
+            r.get(0)
+        })
         .unwrap_or(0);
-    Ok(AnnouncementStatus { last_scan_at, last_message, ingested_count, scanned_article_count })
+    Ok(AnnouncementStatus {
+        last_scan_at,
+        last_message,
+        ingested_count,
+        scanned_article_count,
+    })
 }
 
 #[tauri::command]
@@ -588,11 +628,18 @@ pub fn announcement_delete_ingested(article_id: String, raid_id: String) -> Resu
     tx.execute("DELETE FROM raids WHERE id = ?1", params![raid_id])
         .map_err(|e| e.to_string())?;
     let remaining: i64 = tx
-        .query_row("SELECT COUNT(*) FROM raids WHERE name = ?1", params![raid_name], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM raids WHERE name = ?1",
+            params![raid_name],
+            |r| r.get(0),
+        )
         .map_err(|e| e.to_string())?;
     if remaining == 0 {
-        tx.execute("DELETE FROM raid_bosses WHERE raid_name = ?1", params![raid_name])
-            .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM raid_bosses WHERE raid_name = ?1",
+            params![raid_name],
+        )
+        .map_err(|e| e.to_string())?;
     }
     tx.execute(
         "DELETE FROM announcement_ingest WHERE article_id = ?1 AND raid_id = ?2",
@@ -681,7 +728,9 @@ pub fn update_ingested_with_conn(
         let new_id = format!("{}人{}{}", player_count, difficulty, name);
         if &new_id != raid_id && !args.raid_ids.iter().any(|id| id == &new_id) {
             let clash: Option<String> = tx
-                .query_row("SELECT id FROM raids WHERE id = ?1", params![new_id], |r| r.get(0))
+                .query_row("SELECT id FROM raids WHERE id = ?1", params![new_id], |r| {
+                    r.get(0)
+                })
                 .optional()
                 .map_err(|e| e.to_string())?;
             if clash.is_some() {
@@ -738,15 +787,25 @@ pub fn update_ingested_with_conn(
     // 旧名称不再被任何副本引用时清掉它的首领行，避免留下孤儿数据
     if old_name != name {
         let still_used: i64 = tx
-            .query_row("SELECT COUNT(*) FROM raids WHERE name = ?1", params![old_name], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM raids WHERE name = ?1",
+                params![old_name],
+                |r| r.get(0),
+            )
             .map_err(|e| e.to_string())?;
         if still_used == 0 {
-            tx.execute("DELETE FROM raid_bosses WHERE raid_name = ?1", params![old_name])
-                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM raid_bosses WHERE raid_name = ?1",
+                params![old_name],
+            )
+            .map_err(|e| e.to_string())?;
         }
     }
-    tx.execute("DELETE FROM raid_bosses WHERE raid_name = ?1", params![name])
-        .map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM raid_bosses WHERE raid_name = ?1",
+        params![name],
+    )
+    .map_err(|e| e.to_string())?;
     // 首领名可能从历史重复数据里带回重复项：写入前按名称去重并连续重排，避免
     // 同一个名字被多条 boss_id 不同的行放大。
     let mut seen_bosses: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -814,10 +873,17 @@ pub fn add_difficulty_with_conn(
     }
     let new_id = format!("{}人{}{}", args.player_count, args.difficulty, name);
     let exists: i64 = tx
-        .query_row("SELECT COUNT(*) FROM raids WHERE id = ?1", params![new_id], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM raids WHERE id = ?1",
+            params![new_id],
+            |r| r.get(0),
+        )
         .map_err(|e| e.to_string())?;
     if exists > 0 {
-        return Err(format!("该难度已存在：{}人{}", args.player_count, args.difficulty));
+        return Err(format!(
+            "该难度已存在：{}人{}",
+            args.player_count, args.difficulty
+        ));
     }
     let source: Option<(String, String, String)> = tx
         .query_row(
@@ -882,7 +948,10 @@ pub fn start_weekly_scan() {
                     } else {
                         chrono::NaiveDateTime::parse_from_str(&last, "%Y-%m-%d %H:%M:%S")
                             .map(|t| {
-                                chrono::Local::now().naive_local().signed_duration_since(t).num_seconds()
+                                chrono::Local::now()
+                                    .naive_local()
+                                    .signed_duration_since(t)
+                                    .num_seconds()
                                     >= SCAN_INTERVAL_SECONDS
                             })
                             .unwrap_or(true)
@@ -975,14 +1044,42 @@ mod tests {
     fn ingest_twice_does_not_duplicate() {
         let mut conn = setup_conn();
         let parsed = parse_new_raids(FUTU_BLOCK);
-        assert_eq!(ingest_parsed_raids(&mut conn, "1335992", "测试公告", "2026-12-12 10:00:00", &parsed).unwrap(), 1);
-        assert_eq!(ingest_parsed_raids(&mut conn, "1335992", "测试公告", "2026-12-12 10:00:00", &parsed).unwrap(), 0);
-        let n: i64 = conn.query_row("SELECT COUNT(*) FROM raids", [], |r| r.get(0)).unwrap();
+        assert_eq!(
+            ingest_parsed_raids(
+                &mut conn,
+                "1335992",
+                "测试公告",
+                "2026-12-12 10:00:00",
+                &parsed
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            ingest_parsed_raids(
+                &mut conn,
+                "1335992",
+                "测试公告",
+                "2026-12-12 10:00:00",
+                &parsed
+            )
+            .unwrap(),
+            0
+        );
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM raids", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 1);
-        let boss_n: i64 = conn.query_row("SELECT COUNT(*) FROM raid_bosses", [], |r| r.get(0)).unwrap();
+        let boss_n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM raid_bosses", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(boss_n, 2);
         let (is_static, version): (i64, String) = conn
-            .query_row("SELECT is_static, version FROM raids WHERE id = '25人挑战浮屠寂庐'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT is_static, version FROM raids WHERE id = '25人挑战浮屠寂庐'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!(is_static, 0);
         assert_eq!(version, "苍生铸世");
@@ -1003,7 +1100,14 @@ mod tests {
             entrance: "洛阳城".to_string(),
         }];
         assert_eq!(
-            ingest_parsed_raids(&mut conn, "1335993", "测试公告", "2026-12-12 10:00:00", &parsed).unwrap(),
+            ingest_parsed_raids(
+                &mut conn,
+                "1335993",
+                "测试公告",
+                "2026-12-12 10:00:00",
+                &parsed
+            )
+            .unwrap(),
             1
         );
         let rows: Vec<(String, i64)> = conn
@@ -1013,7 +1117,10 @@ mod tests {
             .unwrap()
             .map(|r| r.unwrap())
             .collect();
-        assert_eq!(rows, vec![("突利和顺".to_string(), 1), ("田承嗣".to_string(), 2)]);
+        assert_eq!(
+            rows,
+            vec![("突利和顺".to_string(), 1), ("田承嗣".to_string(), 2)]
+        );
     }
 
     #[test]
@@ -1035,7 +1142,9 @@ mod tests {
         let mut conn = setup_conn();
         let raid_id = ingest_futu(&mut conn);
         let rowid_before: i64 = conn
-            .query_row("SELECT rowid FROM raids WHERE id = ?1", [&raid_id], |r| r.get(0))
+            .query_row("SELECT rowid FROM raids WHERE id = ?1", [&raid_id], |r| {
+                r.get(0)
+            })
             .unwrap();
         update_ingested_with_conn(
             &mut conn,
@@ -1043,7 +1152,11 @@ mod tests {
                 raid_ids: vec![raid_id],
                 name: "浮屠寂庐·改".to_string(),
                 notes: "秘境入口：陕州".to_string(),
-                boss_names: vec!["东方未暝".to_string(), "安婉儿".to_string(), "三号首领".to_string()],
+                boss_names: vec![
+                    "东方未暝".to_string(),
+                    "安婉儿".to_string(),
+                    "三号首领".to_string(),
+                ],
             },
         )
         .unwrap();
@@ -1060,11 +1173,17 @@ mod tests {
         assert_eq!(version, "苍生铸世");
         assert_eq!(is_active, 1);
         let old: i64 = conn
-            .query_row("SELECT COUNT(*) FROM raids WHERE id = '25人挑战浮屠寂庐'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM raids WHERE id = '25人挑战浮屠寂庐'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(old, 0);
         let bosses: Vec<String> = conn
-            .prepare("SELECT name FROM raid_bosses WHERE raid_name = '浮屠寂庐·改' ORDER BY boss_order")
+            .prepare(
+                "SELECT name FROM raid_bosses WHERE raid_name = '浮屠寂庐·改' ORDER BY boss_order",
+            )
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()
@@ -1081,9 +1200,16 @@ mod tests {
         assert_eq!(ingest_raid_id, "25人挑战浮屠寂庐·改");
         assert_eq!(ingest_name, "浮屠寂庐·改");
         let rowid_after: i64 = conn
-            .query_row("SELECT rowid FROM raids WHERE id = '25人挑战浮屠寂庐·改'", [], |r| r.get(0))
+            .query_row(
+                "SELECT rowid FROM raids WHERE id = '25人挑战浮屠寂庐·改'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!(rowid_after, rowid_before, "改名应原地更新主键，rowid 不变，副本排序不会跳");
+        assert_eq!(
+            rowid_after, rowid_before,
+            "改名应原地更新主键，rowid 不变，副本排序不会跳"
+        );
     }
 
     #[test]
@@ -1158,7 +1284,10 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(rows, vec![("东方未暝".to_string(), 1), ("安婉儿".to_string(), 2)]);
+        assert_eq!(
+            rows,
+            vec![("东方未暝".to_string(), 1), ("安婉儿".to_string(), 2)]
+        );
     }
 
     #[test]
@@ -1181,7 +1310,10 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(rows, vec![("突利和顺".to_string(), 1), ("田承嗣".to_string(), 2)]);
+        assert_eq!(
+            rows,
+            vec![("突利和顺".to_string(), 1), ("田承嗣".to_string(), 2)]
+        );
         assert_eq!(dedupe_raid_bosses(&conn).unwrap(), 0, "再次调用应为空操作");
     }
 
@@ -1229,7 +1361,10 @@ mod tests {
         let mixed = update_ingested_with_conn(
             &mut conn2,
             &UpdateIngestedRaidArgs {
-                raid_ids: vec!["25人挑战浮屠寂庐".to_string(), "25人英雄洛阳之战".to_string()],
+                raid_ids: vec![
+                    "25人挑战浮屠寂庐".to_string(),
+                    "25人英雄洛阳之战".to_string(),
+                ],
                 name: "混搭".to_string(),
                 notes: String::new(),
                 boss_names: vec![],
@@ -1278,7 +1413,11 @@ mod tests {
 
         let dup = add_difficulty_with_conn(
             &mut conn,
-            &AddIngestedDifficultyArgs { raid_id, difficulty: "普通".to_string(), player_count: 25 },
+            &AddIngestedDifficultyArgs {
+                raid_id,
+                difficulty: "普通".to_string(),
+                player_count: 25,
+            },
         )
         .unwrap_err();
         assert!(dup.contains("已存在"));
@@ -1306,7 +1445,11 @@ mod tests {
         let raid_id = ingest_futu(&mut conn);
         let bad_difficulty = add_difficulty_with_conn(
             &mut conn,
-            &AddIngestedDifficultyArgs { raid_id: raid_id.clone(), difficulty: "炼狱".to_string(), player_count: 25 },
+            &AddIngestedDifficultyArgs {
+                raid_id: raid_id.clone(),
+                difficulty: "炼狱".to_string(),
+                player_count: 25,
+            },
         )
         .unwrap_err();
         assert!(bad_difficulty.contains("难度"));

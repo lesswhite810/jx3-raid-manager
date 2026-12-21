@@ -938,7 +938,8 @@ mod tests {
     }
 
     #[test]
-    fn cards_area_contains_the_vision_bounds_with_padding() {        let area = capture_area(CaptureMode::Cards, 2560, 1369).unwrap();
+    fn cards_area_contains_the_vision_bounds_with_padding() {
+        let area = capture_area(CaptureMode::Cards, 2560, 1369).unwrap();
         assert_eq!(
             (area.left, area.top, area.right, area.bottom),
             (433, 244, 2126, 1028)

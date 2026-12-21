@@ -22,8 +22,19 @@ use crate::kungfu_data;
 /// boxindex 1 在游戏里是藏剑的第二把武器（轻剑），与 boxindex 0 的重剑成对出现，
 /// 并不是「副手」；其它门派该槽位永远为空。前端只在藏剑或该槽有装备时展示它。
 const SLOT_NAMES: [&str; 13] = [
-    "武器", "轻剑", "暗器", "上衣", "帽子", "项链", "戒指一", "戒指二", "腰带", "腰坠", "下装",
-    "鞋子", "护腕",
+    "武器",
+    "轻剑",
+    "暗器",
+    "上衣",
+    "帽子",
+    "项链",
+    "戒指一",
+    "戒指二",
+    "腰带",
+    "腰坠",
+    "下装",
+    "鞋子",
+    "护腕",
 ];
 
 /// 装备栏最多 13 个槽位（boxindex 0..=12），之后是包裹与马具，不计入装分
@@ -44,21 +55,17 @@ static SCORE_BONUS_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"装备分数\d+\s*\(([^)]*)\)").unwrap());
 static BONUS_NUMBER_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)").unwrap());
 /// 纯括号加成节点，如 " (+150+189)" / " (+83)"
-static PAREN_BONUS_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\(([^)]*)\)$").unwrap());
-static QUALITY_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"品质等级(\d+)").unwrap());
-static ATTRIBUTE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^([^0-9:：]+?)(提高|增加)(\d+)$").unwrap()
-});
+static PAREN_BONUS_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\(([^)]*)\)$").unwrap());
+static QUALITY_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"品质等级(\d+)").unwrap());
+static ATTRIBUTE_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([^0-9:：]+?)(提高|增加)(\d+)$").unwrap());
 static ATTRIBUTE_BONUS_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\(\+(\d+)\)$").unwrap());
 /// 需要等级 50 / 需要等级50
 static REQUIRE_LEVEL_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"需要等级\s*(\d+)").unwrap());
 /// 套装档位前缀，如 "[2]"
-static SET_TIER_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\[(\d+)\]$").unwrap());
+static SET_TIER_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[(\d+)\]$").unwrap());
 /// 套装名 + 件数，如 "元元·掠隐(4/5)"
 static SET_TITLE_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.+?)\((\d+)/(\d+)\)$").unwrap());
@@ -456,7 +463,8 @@ fn parse_equipment_desc(desc: &str) -> ParsedDesc {
             parsed.in_temporary_enchant_zone = true;
             continue;
         }
-        if trimmed.starts_with("能激活套装属性") || trimmed.starts_with("套装属性效果") {
+        if trimmed.starts_with("能激活套装属性") || trimmed.starts_with("套装属性效果")
+        {
             parsed.attribute_zone_closed = true;
             parsed.in_set_zone = true;
             parsed.in_temporary_enchant_zone = false;
@@ -628,9 +636,7 @@ fn parse_equipment_desc(desc: &str) -> ParsedDesc {
         if parsed.attribute_zone_closed {
             // 属性区之后的红字说明：既不是套装文本，也不是属性行。
             // 只认「名剑大会中无法生效」这类效果说明，避免把诗句/菜单提示当成说明。
-            if parsed.special_text.is_none()
-                && !parsed.in_set_zone
-                && trimmed.contains("无法生效")
+            if parsed.special_text.is_none() && !parsed.in_set_zone && trimmed.contains("无法生效")
             {
                 parsed.special_text = Some(trimmed.to_string());
             }
@@ -711,7 +717,10 @@ struct ParsedDesc {
 fn merge_attributes(items: impl Iterator<Item = EquipmentAttribute>) -> Vec<EquipmentAttribute> {
     let mut merged: Vec<EquipmentAttribute> = Vec::new();
     for attr in items {
-        match merged.iter_mut().find(|existing| existing.name == attr.name) {
+        match merged
+            .iter_mut()
+            .find(|existing| existing.name == attr.name)
+        {
             Some(existing) => {
                 existing.base += attr.base;
                 existing.bonus += attr.bonus;
@@ -912,7 +921,10 @@ fn extract_node_stream(desc: &str) -> Vec<DescNode> {
                 return frame.as_str().parse::<u32>().ok().map(DescNode::Image);
             }
             let text = caps.get(3)?.as_str().to_string();
-            let font = caps.get(4).and_then(|m| m.as_str().parse::<u32>().ok()).unwrap_or(0);
+            let font = caps
+                .get(4)
+                .and_then(|m| m.as_str().parse::<u32>().ok())
+                .unwrap_or(0);
             Some(DescNode::Text(text, font))
         })
         .collect()
@@ -1058,7 +1070,13 @@ pub fn read_role_equipment(
             normalize_role_name(&o.role_name) == normalize_role_name(role_name)
                 && server_short_name(&o.server_name) == server_short_name(server_name)
         })
-        .ok_or_else(|| format!("装备库中没有「{}·{}」的装备记录", role_name, server_short_name(server_name)))?;
+        .ok_or_else(|| {
+            format!(
+                "装备库中没有「{}·{}」的装备记录",
+                role_name,
+                server_short_name(server_name)
+            )
+        })?;
     let owner_key = owner.owner_key.clone();
     let owner = owner.clone();
 
@@ -1179,10 +1197,7 @@ pub fn read_role_equipment(
             appearance_name: extra.appearance_name.or(parsed.appearance_name),
             source_entries: parsed.source_entries,
             // 自身说明缺「装备栏精炼 N / M」时从物品库说明取上限，仍取不到才回退 6
-            max_strength: parsed
-                .max_strength
-                .or(extra.max_strength)
-                .unwrap_or(6),
+            max_strength: parsed.max_strength.or(extra.max_strength).unwrap_or(6),
             special_text: parsed.special_text.clone(),
         });
     }
@@ -1241,10 +1256,7 @@ mod tests {
 
     #[test]
     fn 解析稀疏套装分() {
-        assert_eq!(
-            parse_ownerscore("{[2]=20914}"),
-            vec![0, 20914, 0, 0]
-        );
+        assert_eq!(parse_ownerscore("{[2]=20914}"), vec![0, 20914, 0, 0]);
         assert_eq!(parse_ownerscore("{733990}"), vec![733990, 0, 0, 0]);
         assert_eq!(
             parse_ownerscore("{21065,[3]=520351,[7]=4608}"),
@@ -1354,7 +1366,10 @@ mod tests {
         let desc = r#"<Text>text="体质提高579" </Text><Text>text="需要等级50" </Text><Text>text="耐久度：2221/2221" </Text><Text>text="内功攻击提高849" </Text><image> w=24 h=24 path="ui/Image/UICommon/FEPanel.UITex" frame=42</image><text>text="未强化(限时)\\\n" font=161</text>"#;
         let parsed = parse_equipment_desc(desc);
         assert!(parsed.not_strengthened);
-        assert_eq!(parsed.permanent_enchant_text.as_deref(), Some("内功攻击提高849"));
+        assert_eq!(
+            parsed.permanent_enchant_text.as_deref(),
+            Some("内功攻击提高849")
+        );
     }
 
     #[test]
@@ -1386,8 +1401,14 @@ mod tests {
         // 临时附魔：需要等级之后的属性行；大附魔：耐久度之后、未强化之前的属性行
         let desc = r#"<Text>text="体质提高579" </Text><Text>text="需要等级50" </Text><Text>text="外功攻击提高39" </Text><Text>text="耐久度：2221/2221" </Text><Text>text="内功攻击提高849" </Text><Text>text="未强化(限时)" </Text><Text>text="品质等级1110" </Text>"#;
         let parsed = parse_equipment_desc(desc);
-        assert_eq!(parsed.temporary_enchant_text.as_deref(), Some("外功攻击提高39"));
-        assert_eq!(parsed.permanent_enchant_text.as_deref(), Some("内功攻击提高849"));
+        assert_eq!(
+            parsed.temporary_enchant_text.as_deref(),
+            Some("外功攻击提高39")
+        );
+        assert_eq!(
+            parsed.permanent_enchant_text.as_deref(),
+            Some("内功攻击提高849")
+        );
         assert_eq!(parsed.durability, Some(2221));
         // 附魔文本不能混进普通属性
         assert_eq!(parsed.attributes.len(), 1);
@@ -1401,7 +1422,11 @@ mod tests {
         assert_eq!(parsed.max_strength, Some(8));
         assert_eq!(
             parsed.source_entries,
-            vec!["商店".to_string(), "装备物资(侠行·兑换牌)".to_string(), "秘境掉落".to_string()]
+            vec![
+                "商店".to_string(),
+                "装备物资(侠行·兑换牌)".to_string(),
+                "秘境掉落".to_string()
+            ]
         );
         // 提示节点与品质行不算获取途径
         assert!(!parsed
@@ -1498,7 +1523,10 @@ mod tests {
         let desc = r#"<Text>text="体质提高405" font=106</Text><Text>text="需要等级50" font=106</Text><image>w=24 h=24 path="ui/Image/UICommon/FEPanel.UITex" frame=41</image><text>text="无双等级提高12" font=113</text><image>w=24 h=24 path="ui/Image/UICommon/FEPanel.UITex" frame=44</image><Text>text="释放伤害招式命中目标有20%几率使自身伤害获得不稳定的增益：有30%几率使最终伤害提高1%，有70%几率使最终伤害提高5%，持续8秒。该效果每30秒最多触发一次。名剑大会中无法生效。" font=113</Text><text>text="能激活套装属性的内功：唐门内功" font=100</text>"#;
         let parsed = parse_equipment_desc(desc);
         // 小附魔保持原解析位置；橙色触发说明单独保存，不再混入 special_text
-        assert_eq!(parsed.temporary_enchant_text.as_deref(), Some("无双等级提高12"));
+        assert_eq!(
+            parsed.temporary_enchant_text.as_deref(),
+            Some("无双等级提高12")
+        );
         assert_eq!(parsed.big_enchant_text.as_deref(), Some(big));
         assert!(parsed.special_text.is_none());
         assert!(parsed.use_effect_text.is_none());
@@ -1521,20 +1549,34 @@ mod tests {
     #[test]
     fn 精炼上限在物品库说明中时回退() {
         // 自身装备说明没有「装备栏精炼」行
-        let own = parse_equipment_desc(r#"<Text>text="体质提高340" font=106</Text><Text>text="需要等级50" font=106</Text>"#);
+        let own = parse_equipment_desc(
+            r#"<Text>text="体质提高340" font=106</Text><Text>text="需要等级50" font=106</Text>"#,
+        );
         assert!(own.max_strength.is_none());
-        let item_info = parse_item_info_desc("斫崖转石\t装备栏精炼 6 / 8\n腰坠\n体质提高340(+26)\n需要等级50\n");
+        let item_info = parse_item_info_desc(
+            "斫崖转石\t装备栏精炼 6 / 8\n腰坠\n体质提高340(+26)\n需要等级50\n",
+        );
         assert_eq!(item_info.max_strength, Some(8));
         assert_eq!(own.max_strength.or(item_info.max_strength).unwrap_or(6), 8);
 
         // 自身说明有精炼行时优先自身，不被物品库说明覆盖
-        let own_with_refine = parse_equipment_desc(r#"<Text>text="装备栏精炼 4 / 6" font=192</Text><Text>text="体质提高340" font=106</Text>"#);
-        assert_eq!(own_with_refine.max_strength.or(item_info.max_strength), Some(6));
+        let own_with_refine = parse_equipment_desc(
+            r#"<Text>text="装备栏精炼 4 / 6" font=192</Text><Text>text="体质提高340" font=106</Text>"#,
+        );
+        assert_eq!(
+            own_with_refine.max_strength.or(item_info.max_strength),
+            Some(6)
+        );
 
         // 两处都取不到时才回退 6
         let item_info_without = parse_item_info_desc("普通装备\t品质等级1110\n");
         assert!(item_info_without.max_strength.is_none());
-        assert_eq!(own.max_strength.or(item_info_without.max_strength).unwrap_or(6), 6);
+        assert_eq!(
+            own.max_strength
+                .or(item_info_without.max_strength)
+                .unwrap_or(6),
+            6
+        );
     }
 
     #[test]
@@ -1546,7 +1588,8 @@ mod tests {
         assert!(parsed.big_enchant_text.is_none());
         assert!(parsed.special_text.is_none());
 
-        let extra = parse_item_info_desc("厚皮鞍饰\t装备栏精炼 6 / 6\n马具\n使用：右键点击装备该马具\n");
+        let extra =
+            parse_item_info_desc("厚皮鞍饰\t装备栏精炼 6 / 6\n马具\n使用：右键点击装备该马具\n");
         assert!(extra.use_effect_text.is_none());
         assert!(extra.use_interval_text.is_none());
         assert!(extra.big_enchant_text.is_none());
@@ -1640,8 +1683,9 @@ mod tests {
 
         let mut checked = 0;
         for summary in &summaries {
-            let detail = read_role_equipment(game_directory, &summary.role_name, &summary.server_name)
-                .expect("读取角色装备失败");
+            let detail =
+                read_role_equipment(game_directory, &summary.role_name, &summary.server_name)
+                    .expect("读取角色装备失败");
             for suit in &detail.suits {
                 // 该套在装备库里没有装备行（插件未落盘），无法复算，仅记录
                 if suit.items.is_empty() {
@@ -1682,8 +1726,16 @@ mod tests {
                 .iter()
                 .find(|suit| suit.suit_index == detail.worn_suit)
             {
-                let unnamed = worn.items.iter().filter(|item| item.name.is_empty()).count();
-                assert_eq!(unnamed, 0, "{} 当前穿戴存在未解析名称的装备", detail.role_name);
+                let unnamed = worn
+                    .items
+                    .iter()
+                    .filter(|item| item.name.is_empty())
+                    .count();
+                assert_eq!(
+                    unnamed, 0,
+                    "{} 当前穿戴存在未解析名称的装备",
+                    detail.role_name
+                );
             }
         }
         assert!(checked > 0, "未校验到任何套装");
@@ -1699,15 +1751,15 @@ mod tests {
         if !std::path::Path::new(seasun_root).exists() {
             return;
         }
-        let runtime_directory =
-            crate::game_directory::resolve_game_runtime_directory(seasun_root);
+        let runtime_directory = crate::game_directory::resolve_game_runtime_directory(seasun_root);
         assert!(
             runtime_directory.ends_with(r"Game\JX3\bin\zhcn_hd"),
             "归一化结果不符合预期: {}",
             runtime_directory
         );
         assert!(
-            equipment_db_path(std::path::Path::new(&runtime_directory), "equip_stat.v4.db").exists(),
+            equipment_db_path(std::path::Path::new(&runtime_directory), "equip_stat.v4.db")
+                .exists(),
             "归一化后仍未找到装备库: {}",
             runtime_directory
         );
@@ -1723,7 +1775,11 @@ mod tests {
             "配置根目录定位成功: {} 当前穿戴第 {} 套，权威装分 {}",
             detail.role_name,
             detail.worn_suit,
-            detail.scores.get((detail.worn_suit - 1) as usize).copied().unwrap_or(0)
+            detail
+                .scores
+                .get((detail.worn_suit - 1) as usize)
+                .copied()
+                .unwrap_or(0)
         );
     }
 }

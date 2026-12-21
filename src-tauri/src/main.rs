@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app_config;
 mod announcement;
+mod app_config;
 mod background_work;
 mod char_sync;
 mod char_sync_rollback_marks;

@@ -138,7 +138,11 @@ pub fn apply_test_seed(conn: &Connection) -> Result<(), String> {
         if is_removed(conn, &raid_id)? {
             // 用户删过：把 init_static_raids 刚刚补回来的行再删掉
             let name: Option<String> = conn
-                .query_row("SELECT name FROM raids WHERE id = ?1", params![raid_id], |r| r.get(0))
+                .query_row(
+                    "SELECT name FROM raids WHERE id = ?1",
+                    params![raid_id],
+                    |r| r.get(0),
+                )
                 .optional()
                 .map_err(|e| e.to_string())?;
             let deleted = conn
@@ -154,8 +158,11 @@ pub fn apply_test_seed(conn: &Connection) -> Result<(), String> {
                     )
                     .map_err(|e| e.to_string())?;
                 if still_used == 0 {
-                    conn.execute("DELETE FROM raid_bosses WHERE raid_name = ?1", params![name])
-                        .map_err(|e| e.to_string())?;
+                    conn.execute(
+                        "DELETE FROM raid_bosses WHERE raid_name = ?1",
+                        params![name],
+                    )
+                    .map_err(|e| e.to_string())?;
                 }
             }
             continue;
@@ -294,8 +301,11 @@ mod tests {
         apply_test_seed(&conn).expect("预置");
 
         record_removed(&conn, "25人挑战浮屠寂庐").expect("墓碑");
-        conn.execute("DELETE FROM raids WHERE id = ?1", params!["25人挑战浮屠寂庐"])
-            .expect("删除");
+        conn.execute(
+            "DELETE FROM raids WHERE id = ?1",
+            params!["25人挑战浮屠寂庐"],
+        )
+        .expect("删除");
 
         // 模拟下次启动：init_static_raids 用 INSERT OR IGNORE 把它补回来
         insert_static(&conn, "25人挑战浮屠寂庐", "浮屠寂庐", "挑战", 25);
@@ -366,11 +376,9 @@ mod tests {
         assert_eq!(ingested, 4, "四条预置副本都应有公告来源记录");
 
         let other_static: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM raids WHERE is_static = 1",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT COUNT(*) FROM raids WHERE is_static = 1", [], |r| {
+                r.get(0)
+            })
             .expect("计数");
         assert!(other_static > 0, "其他赛季的预制副本应保持原样（不可编辑）");
     }

@@ -1063,7 +1063,10 @@ fn init_db_inner() -> Result<Connection, String> {
     // 启动自检：同一版本启动时不会走升级校验，断电/异常关机留下的损坏页
     // 会以「读配置失败」「表不存在」的形式暴露，用户侧看到的是引导页或空数据。
     // 仅在文件原本存在时自检：文件缺失走全新安装，避免把旧快照套到新库上。
-    let DatabaseHealthOutcome { conn, recovery_notice } = if db_exists {
+    let DatabaseHealthOutcome {
+        conn,
+        recovery_notice,
+    } = if db_exists {
         ensure_database_healthy(conn, &path)?
     } else {
         DatabaseHealthOutcome {
@@ -1852,7 +1855,10 @@ fn ensure_jcl_cache_table(conn: &Connection) -> Result<(), String> {
     };
     for (column, ddl) in [
         ("players", "ALTER TABLE jcl_cache ADD COLUMN players TEXT"),
-        ("early_dead", "ALTER TABLE jcl_cache ADD COLUMN early_dead TEXT"),
+        (
+            "early_dead",
+            "ALTER TABLE jcl_cache ADD COLUMN early_dead TEXT",
+        ),
     ] {
         if !existing.iter().any(|c| c.eq_ignore_ascii_case(column)) {
             conn.execute_batch(ddl)

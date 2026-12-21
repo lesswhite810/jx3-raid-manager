@@ -122,9 +122,7 @@ fn fix_static_seasons(conn: &Connection) -> Result<(), String> {
             "UPDATE seasons
              SET start_date = ?1, end_date = ?2, sort_order = ?3
              WHERE name = ?4 AND start_date = ?5 AND end_date = ?6",
-            params![
-                new_start, new_end, new_sort, name, old_start, old_end
-            ],
+            params![new_start, new_end, new_sort, name, old_start, old_end],
         )
         .map_err(error_to_string)?;
     }

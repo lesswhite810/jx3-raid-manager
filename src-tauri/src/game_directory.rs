@@ -3635,7 +3635,9 @@ mod tests {
             let mut stmt = conn
                 .prepare("SELECT id, name FROM roles ORDER BY id")
                 .unwrap();
-            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap();
             rows.filter_map(|row| row.ok()).collect()
         };
         assert_eq!(
