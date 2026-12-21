@@ -680,8 +680,8 @@ describe('buildRaidCdOverview - 列顺序', () => {
   });
 });
 
-describe('buildRaidCdOverview - 当前赛季 25 人本列', () => {
-  it('未进本周名单的当前赛季 25 人本也补成列，来源标记为 season', () => {
+describe('buildRaidCdOverview - 当前赛季副本列', () => {
+  it('未进本周名单的当前赛季副本也补成列，来源标记为 season', () => {
     const weeklyRaid = makeRaid(25, RAID_NAME);
     const futu = makeRaid(25, '浮屠寂庐', '挑战');
     const account = makeAccount({ roles: [makeRole('role-1')] });
@@ -703,7 +703,7 @@ describe('buildRaidCdOverview - 当前赛季 25 人本列', () => {
     expect(result.columns.map(column => column.source)).toEqual(['weekly', 'season']);
   });
 
-  it('当前赛季 10 人与历史赛季副本不会补成列', () => {
+  it('当前赛季的 10 人难度同样补成列，历史赛季副本不补', () => {
     const weeklyRaid = makeRaid(25, RAID_NAME);
     const tenPlayer = makeRaid(10, '浮屠寂庐');
     const historyRaid = { ...makeRaid(25, '会战弓月城'), version: '横刀断浪', seasonId: undefined };
@@ -719,7 +719,13 @@ describe('buildRaidCdOverview - 当前赛季 25 人本列', () => {
       now: NOW,
     });
 
-    expect(result.columns.map(column => column.key)).toEqual(['25人普通洛阳之战']);
+    // 10 人难度也成列（在周常区按原顺序排列），历史赛季副本仍不补
+    expect(result.columns.map(column => column.key)).toEqual([
+      '25人普通洛阳之战',
+      '10人普通浮屠寂庐',
+    ]);
+    // 10 人难度留在周常区（source=weekly），25 人本由赛季列补上
+    expect(result.columns.map(column => column.source)).toEqual(['weekly', 'season']);
   });
 
   it('隐藏某个赛季列后该列消失，统计不再包含它', () => {
@@ -807,7 +813,7 @@ describe('buildRaidCdOverview - 当前赛季 25 人本列', () => {
 });
 
 describe('listCurrentSeasonRaidColumns', () => {
-  it('只收当前赛季已启用的 25 人难度，按人数与难度排序', () => {
+  it('收当前赛季已启用的全部难度（含 10 人），按人数与难度排序', () => {
     const raids = [
       makeRaid(25, '浮屠寂庐', '挑战'),
       makeRaid(25, RAID_NAME, '英雄'),
@@ -817,12 +823,30 @@ describe('listCurrentSeasonRaidColumns', () => {
     ];
 
     expect(listCurrentSeasonRaidColumns(raids, SEASON_CONTEXT).map(raid => `${raid.playerCount}人${raid.difficulty}${raid.name}`))
-      .toEqual(['25人英雄洛阳之战', '25人挑战浮屠寂庐']);
+      .toEqual(['10人普通洛阳之战', '25人英雄洛阳之战', '25人挑战浮屠寂庐']);
   });
 
   it('赛季上下文缺失时返回空数组', () => {
     expect(listCurrentSeasonRaidColumns([makeRaid(25)], { currentSeasonId: null, currentVersionName: null }))
       .toEqual([]);
+  });
+
+  it('表头「显示列」候选覆盖当前赛季所有副本的所有难度', () => {
+    const raids = [
+      makeRaid(10, '洛阳之战', '普通'),
+      makeRaid(25, '洛阳之战', '普通'),
+      makeRaid(25, '洛阳之战', '英雄'),
+      makeRaid(25, '浮屠寂庐', '挑战'),
+    ];
+
+    // 与菜单共用同一份清单：10 人与 25 人、各难度都在，用户可逐个开关
+    expect(listCurrentSeasonRaidColumns(raids, SEASON_CONTEXT).map(raid => `${raid.playerCount}人${raid.difficulty}${raid.name}`))
+      .toEqual([
+        '10人普通洛阳之战',
+        '25人普通洛阳之战',
+        '25人英雄洛阳之战',
+        '25人挑战浮屠寂庐',
+      ]);
   });
 });
 
@@ -851,12 +875,12 @@ describe('buildRaidCdOverview - 展示周常开关', () => {
       now: NOW,
     });
 
-    // 周常来源的列全部隐藏（含当前赛季的 10 人洛阳之战），只由收藏列展示达摩洞
-    expect(result.columns.map(column => column.key)).toEqual(['10人普通达摩洞']);
-    expect(result.columns.map(column => column.source)).toEqual(['favorite']);
+    // 开关只管历史赛季周常：收藏的达摩洞仍成列，当前赛季的 10 人洛阳之战也照常保留
+    expect(result.columns.map(column => column.key)).toEqual(['10人普通洛阳之战', '10人普通达摩洞']);
+    expect(result.columns.map(column => column.source)).toEqual(['weekly', 'favorite']);
   });
 
-  it('关闭展示周常时，无法判定赛季归属的周常副本列也隐藏', () => {
+  it('关闭展示周常时，无法判定赛季归属的周常副本列仍隐藏', () => {
     const raids = [
       makeRaid(10),
       makeVersionRaid('敖龙岛', '未知版本', 10),
@@ -875,10 +899,11 @@ describe('buildRaidCdOverview - 展示周常开关', () => {
       now: NOW,
     });
 
-    expect(result.columns.map(column => column.key)).toEqual([]);
+    // 当前赛季的 10 人洛阳之战不受开关影响；归属不明的敖龙岛仍按历史周常隐藏
+    expect(result.columns.map(column => column.key)).toEqual(['10人普通洛阳之战']);
   });
 
-  it('关闭展示周常时，当前赛季 25 人本仍以赛季列保留', () => {
+  it('关闭展示周常时，当前赛季 25 人本仍保留', () => {
     const raids = [makeRaid(25)];
     const account = makeAccount({ roles: [makeRole('role-1')] });
 
@@ -894,13 +919,13 @@ describe('buildRaidCdOverview - 展示周常开关', () => {
     });
 
     expect(result.columns.map(column => column.key)).toEqual(['25人普通洛阳之战']);
-    expect(result.columns[0].source).toBe('season');
+    // 当前赛季难度不受开关影响，仍按周常区位置展示
+    expect(result.columns[0].source).toBe('weekly');
   });
 
-  it('关闭展示周常时，当前赛季的 10 人周常难度也一起隐藏', () => {
-    // 「展示周常」的语义是「所有周常来源的列都不展示」，不区分 10 人 / 25 人：
-    // 本周名单里的 10 人洛阳之战同样是周常列，开关关闭后要一起消失；
-    // 25 人本由当前赛季列补回，因此仍能看到 25 人普通 / 英雄。
+  it('关闭展示周常时，当前赛季的 10 人难度仍保留', () => {
+    // 「展示周常」只负责历史赛季周常副本：当前赛季的所有难度（含 10 人）始终成列，
+    // 否则关掉开关会让本赛季副本整批消失。
     const raids = [makeRaid(10), makeRaid(25), makeRaid(25, RAID_NAME, '英雄')];
     const account = makeAccount({ roles: [makeRole('role-1')] });
 
@@ -916,10 +941,11 @@ describe('buildRaidCdOverview - 展示周常开关', () => {
     });
 
     expect(result.columns.map(column => column.key)).toEqual([
+      '10人普通洛阳之战',
       '25人普通洛阳之战',
       '25人英雄洛阳之战',
     ]);
-    expect(result.columns.map(column => column.source)).toEqual(['season', 'season']);
+    expect(result.columns.map(column => column.source)).toEqual(['weekly', 'weekly', 'weekly']);
   });
 
   it('赛季上下文缺失时关闭展示周常不产生过滤，避免整表清空', () => {
@@ -949,8 +975,8 @@ describe('buildRaidCdOverview - 展示周常开关', () => {
 
   it('关闭展示周常时，被禁用的周常难度不再计入「已跳过」数量', () => {
     const raids = [
-      makeRaid(10),
-      { ...makeRaid(25, '达摩洞'), isActive: false },
+      makeVersionRaid('达摩洞', '奉天证道', 10),
+      { ...makeVersionRaid('敖龙岛', '奉天证道', 10), isActive: false },
     ];
     const account = makeAccount({ roles: [makeRole('role-1')] });
 
@@ -958,15 +984,16 @@ describe('buildRaidCdOverview - 展示周常开关', () => {
       raids,
       accounts: [account],
       records: [],
-      weeklyRaidNames: [RAID_NAME, '达摩洞'],
+      weeklyRaidNames: ['达摩洞', '敖龙岛'],
       favoriteRaids: new Set<string>(),
       seasonContext: SEASON_CONTEXT,
+      versionOrder: { '苍生铸世': 0, '奉天证道': 1 },
       now: NOW,
     };
 
     // 开启时：禁用难度属于本周名单，会计入已跳过数量
     expect(buildRaidCdOverview({ ...baseOptions, showWeeklyRaids: true }).disabledColumnCount).toBe(1);
-    // 关闭时：周常列整体不展示，这个禁用难度也不再提示
+    // 关闭时：历史赛季周常列整体不展示，这个禁用难度也不再提示
     expect(buildRaidCdOverview({ ...baseOptions, showWeeklyRaids: false }).disabledColumnCount).toBe(0);
   });
 
@@ -992,6 +1019,146 @@ describe('buildRaidCdOverview - 展示周常开关', () => {
       '25人普通洛阳之战',
       '10人普通达摩洞',
     ]);
+  });
+
+  describe('列为空时的原因统计', () => {
+    it('关闭展示周常且无收藏、当前赛季副本全部禁用时，说明是副本被禁用', () => {
+      const raids = [
+        { ...makeRaid(10), isActive: false },
+        { ...makeRaid(25), isActive: false },
+      ];
+      const account = makeAccount({ roles: [makeRole('role-1')] });
+
+      const result = buildRaidCdOverview({
+        raids,
+        accounts: [account],
+        records: [],
+        weeklyRaidNames: [RAID_NAME],
+        favoriteRaids: new Set<string>(),
+        seasonContext: SEASON_CONTEXT,
+        showWeeklyRaids: false,
+        now: NOW,
+      });
+
+      expect(result.columns).toEqual([]);
+      // 当前赛季没有启用的难度，说明列消失的原因是难度被禁用，而不是开关
+      expect(result.emptyColumnReasons.weeklyHiddenByPreference).toBe(false);
+      expect(result.emptyColumnReasons.seasonDisabled).toBe(2);
+    });
+
+    it('关闭展示周常且有历史赛季周常启用时，说明是被开关隐藏', () => {
+      const raids = [
+        { ...makeRaid(10), isActive: false },
+        { ...makeRaid(25), isActive: false },
+        makeVersionRaid('达摩洞', '奉天证道', 10),
+      ];
+      const account = makeAccount({ roles: [makeRole('role-1')] });
+
+      const result = buildRaidCdOverview({
+        raids,
+        accounts: [account],
+        records: [],
+        weeklyRaidNames: ['达摩洞'],
+        favoriteRaids: new Set<string>(),
+        seasonContext: SEASON_CONTEXT,
+        versionOrder: { '苍生铸世': 0, '奉天证道': 1 },
+        showWeeklyRaids: false,
+        now: NOW,
+      });
+
+      expect(result.columns).toEqual([]);
+      expect(result.emptyColumnReasons.weeklyHiddenByPreference).toBe(true);
+      expect(result.emptyColumnReasons.seasonDisabled).toBe(2);
+    });
+
+    it('展示周常开启但历史赛季周常难度全部禁用时，统计被禁用的周常难度', () => {
+      const raids = [{ ...makeVersionRaid('达摩洞', '奉天证道', 10), isActive: false }];
+      const account = makeAccount({ roles: [makeRole('role-1')] });
+
+      const result = buildRaidCdOverview({
+        raids,
+        accounts: [account],
+        records: [],
+        weeklyRaidNames: ['达摩洞'],
+        favoriteRaids: new Set<string>(),
+        seasonContext: SEASON_CONTEXT,
+        versionOrder: { '苍生铸世': 0, '奉天证道': 1 },
+        showWeeklyRaids: true,
+        now: NOW,
+      });
+
+      expect(result.columns).toEqual([]);
+      expect(result.emptyColumnReasons.weeklyDisabled).toBe(1);
+      expect(result.emptyColumnReasons.weeklyHiddenByPreference).toBe(false);
+    });
+
+    it('收藏副本难度全部被禁用时计入收藏来源', () => {
+      const raids = [
+        { ...makeVersionRaid('达摩洞', '奉天证道', 10), isActive: false },
+        makeRaid(25),
+      ];
+      const account = makeAccount({ roles: [makeRole('role-1')] });
+
+      const result = buildRaidCdOverview({
+        raids,
+        accounts: [account],
+        records: [],
+        weeklyRaidNames: [RAID_NAME],
+        favoriteRaids: new Set<string>(['达摩洞']),
+        seasonContext: SEASON_CONTEXT,
+        versionOrder: { '苍生铸世': 0, '奉天证道': 1 },
+        showWeeklyRaids: false,
+        now: NOW,
+      });
+
+      expect(result.columns.map(column => column.key)).toEqual(['25人普通洛阳之战']);
+      expect(result.emptyColumnReasons.favoriteDisabled).toBe(1);
+    });
+
+    it('赛季 25 人本被「显示列」全部关掉时标记为偏好隐藏', () => {
+      const raids = [makeRaid(25)];
+      const account = makeAccount({ roles: [makeRole('role-1')] });
+
+      const result = buildRaidCdOverview({
+        raids,
+        accounts: [account],
+        records: [],
+        weeklyRaidNames: [RAID_NAME],
+        favoriteRaids: new Set<string>(),
+        seasonContext: SEASON_CONTEXT,
+        showWeeklyRaids: false,
+        hiddenColumnKeys: ['25人普通洛阳之战'],
+        now: NOW,
+      });
+
+      expect(result.columns).toEqual([]);
+      expect(result.emptyColumnReasons.seasonHiddenByPreference).toBe(true);
+    });
+
+    it('列正常展示时不标记任何偏好隐藏', () => {
+      const raids = [makeRaid(25)];
+      const account = makeAccount({ roles: [makeRole('role-1')] });
+
+      const result = buildRaidCdOverview({
+        raids,
+        accounts: [account],
+        records: [],
+        weeklyRaidNames: [RAID_NAME],
+        favoriteRaids: new Set<string>(),
+        seasonContext: SEASON_CONTEXT,
+        showWeeklyRaids: true,
+        now: NOW,
+      });
+
+      expect(result.columns.length).toBeGreaterThan(0);
+      expect(result.emptyColumnReasons).toEqual({
+        weeklyDisabled: 0,
+        favoriteDisabled: 0,
+        seasonDisabled: 0,
+        weeklyHiddenByPreference: false,
+        seasonHiddenByPreference: false,
+      });
+    });
   });
 });
 

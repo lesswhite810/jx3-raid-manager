@@ -283,12 +283,30 @@ describe('RaidCdOverview', () => {
   it('本周侠行已满时显示 0 并用成功色', () => {
     const weekStartMs = getWeeklyResetStart();
     const markup = renderOverview({
-      roleSnapshots: [makeSnapshot({ justiceRemain: 0, justice: 9000, snapshotTime: Math.floor(weekStartMs / 1000) + 3600 })],
+      roleSnapshots: [makeSnapshot({ justiceRemain: 0, justice: 0, snapshotTime: Math.floor(weekStartMs / 1000) + 3600 })],
     });
 
     expect(markup).toContain('text-ds-success-strong');
     expect(markup).not.toContain('已拿满');
     expect(markup).not.toContain('4,900');
+  });
+
+  it('余额不为 0 却记录周剩余为 0 时按满额显示，不误报已拿满', () => {
+    // 实测 50 级小号：侠行余额 20,330，茗伊落盘的 justice_remain 却是 0。
+    // 概览不能据此显示 0，否则用户会以为本周侠行已经拿满。
+    const weekStartMs = getWeeklyResetStart();
+    const markup = renderOverview({
+      roleSnapshots: [makeSnapshot({
+        justiceRemain: 0,
+        justice: 20330,
+        snapshotTime: Math.floor(weekStartMs / 1000) + 3600,
+      })],
+    });
+
+    expect(markup).toContain('9,000');
+    expect(markup).toContain('本周剩余额度未取到，按满额估算');
+    // 只有「已拿满」才标成功色：这里应保持普通弱化色，不能误标成已拿满
+    expect(markup).toContain('font-mono whitespace-nowrap text-muted" title="侠行值 20,330');
   });
 
   it('过期快照（本周未登录）按满额 9,000 显示，不沿用旧值', () => {
@@ -329,7 +347,7 @@ describe('RaidCdOverview', () => {
     }
   });
 
-  it('当前赛季 25 人本未进本周名单时也补成列', () => {
+  it('当前赛季副本未进本周名单时也补成列', () => {
     const futu = injectDefaultBosses({
       name: '浮屠寂庐',
       version: '苍生铸世',
@@ -343,6 +361,22 @@ describe('RaidCdOverview', () => {
     expect(markup).toContain('洛阳之战');
     expect(markup).toContain('浮屠寂庐');
     expect(markup).toContain('25人挑战');
+  });
+
+  it('当前赛季的 10 人难度也补成列', () => {
+    const tenPlayer = injectDefaultBosses({
+      name: '浮屠寂庐',
+      version: '苍生铸世',
+      seasonId: 1,
+      playerCount: 10,
+      difficulty: '普通',
+      isActive: true,
+    });
+    const markup = renderOverview({ raids: [RAID, tenPlayer] });
+
+    // 10 人难度成列，不再只补 25 人
+    expect(markup).toContain('10人普通');
+    expect(markup).toContain('浮屠寂庐');
   });
 
   it('被关闭的赛季列不渲染，并在表格底部说明', () => {
@@ -363,7 +397,7 @@ describe('RaidCdOverview', () => {
       const markup = renderOverview({ raids: [RAID, futu] });
       expect(markup).toContain('洛阳之战');
       expect(markup).not.toContain('浮屠寂庐');
-      expect(markup).toContain('已隐藏 1 个当前赛季 25 人副本难度');
+      expect(markup).toContain('已隐藏 1 个当前赛季副本难度');
     } finally {
       vi.unstubAllGlobals();
     }
@@ -379,7 +413,10 @@ describe('RaidCdOverview', () => {
     });
     try {
       const markup = renderOverview();
-      expect(markup).toContain('当前赛季 25 人副本列已全部隐藏');
+      // 角色列仍保留，只在表格底部说明列被关光并给出恢复入口
+      expect(markup).toContain('<table');
+      expect(markup).toContain('张三');
+      expect(markup).toContain('当前赛季副本列已在「显示列」里全部关闭');
       expect(markup).toContain('恢复默认显示');
     } finally {
       vi.unstubAllGlobals();
@@ -575,7 +612,7 @@ describe('RaidCdOverview', () => {
       expect(markup).not.toContain('试炼之地');
     });
 
-    it('该版本没有已启用副本时展示占位文案，而不是整块消失', () => {
+    it('该版本没有已启用副本时保留角色列，并在表格底部说明原因', () => {
       const markup = renderOverview({
         versionFilter: '苍生铸世',
         title: '苍生铸世 CD 概览',
@@ -584,13 +621,21 @@ describe('RaidCdOverview', () => {
       });
 
       expect(markup).toContain('苍生铸世 CD 概览');
-      expect(markup).toContain('该版本下没有已启用的副本');
+      // 角色列是表格骨架：副本列没了也要留住角色行，不能整块变空白
+      expect(markup).toContain('<table');
+      expect(markup).toContain('张三');
+      expect(markup).toContain('该版本下没有已启用的副本难度');
     });
 
-    it('不传 emptyLabel 时保持原行为：没有可展示内容就整块不渲染', () => {
-      const markup = renderOverview({ raids: [{ ...RAID, isActive: false }] });
+    it('不传 emptyLabel 时：有角色仍渲染表格，没有角色才整块不渲染', () => {
+      // 副本列全空但有角色 → 保留表格骨架
+      const withRole = renderOverview({ raids: [{ ...RAID, isActive: false }] });
+      expect(withRole).toContain('<table');
+      expect(withRole).toContain('张三');
 
-      expect(markup).toBe('');
+      // 连角色都没有 → 整块不渲染
+      const withoutRole = renderOverview({ account: null, raids: [{ ...RAID, isActive: false }] });
+      expect(withoutRole).toBe('');
     });
   });
 

@@ -44,7 +44,7 @@ export interface CdOverviewColumn {
    * 列的来源：
    * - weekly：本周团队秘境
    * - favorite：收藏副本
-   * - season：当前赛季 25 人副本（未在本周名单或收藏里时也补上，可在表头菜单里关闭）
+   * - season：当前赛季副本（未在本周名单或收藏里时也补上，可在表头菜单里关闭）
    * - version：按版本过滤时的该版本副本（此时只统计这一个版本的副本）
    */
   source: 'weekly' | 'favorite' | 'season' | 'version';
@@ -114,6 +114,27 @@ export interface CdOverviewResult {
   hasTrialParticipants: boolean;
   /** 是否有角色参与百战；为 false 时界面不展示百战列 */
   hasBaizhanParticipants: boolean;
+  /**
+   * 没有任何副本列时，各来源被挤空的原因统计。
+   *
+   * 界面据此说明「为什么没有副本列」，避免把「周常被关闭 / 副本被禁用」
+   * 误报成「没有账号角色」。
+   */
+  emptyColumnReasons: CdEmptyColumnReasons;
+}
+
+/** 副本列全部消失时的来源统计：计数为 0 表示该来源本来就没有候选列 */
+export interface CdEmptyColumnReasons {
+  /** 本周团队秘境名单里有、但难度全部被禁用的数量 */
+  weeklyDisabled: number;
+  /** 收藏副本里难度全部被禁用的数量 */
+  favoriteDisabled: number;
+  /** 当前赛季副本被禁用的数量 */
+  seasonDisabled: number;
+  /** 是否因为「展示周常」开关关闭而隐藏了周常列 */
+  weeklyHiddenByPreference: boolean;
+  /** 是否被用户在「显示列」里关掉了当前赛季副本列 */
+  seasonHiddenByPreference: boolean;
 }
 
 export interface BuildRaidCdOverviewOptions {
@@ -153,7 +174,7 @@ export interface BuildRaidCdOverviewOptions {
   versionOrder?: Record<string, number>;
   /**
    * 是否展示周常副本列（默认 true）。关闭时所有周常来源的列（含当前赛季的
-   * 10 人 / 25 人周常副本）都不再展示；收藏列与当前赛季 25 人本列不受影响。
+   * 10 人 / 25 人周常副本）都不再展示；收藏列与当前赛季副本列不受影响。
    */
   showWeeklyRaids?: boolean;
   /**
@@ -255,7 +276,7 @@ const compareRaidInstance = (a: Raid, b: Raid): number => {
 };
 
 /**
- * 当前赛季的 25 人副本难度（按人数 → 难度排序）。
+ * 当前赛季的全部副本难度（10 人 / 25 人 × 普通 / 英雄 / 挑战，按人数 → 难度排序）。
  *
  * 周常名单只包含本周开放的副本，当前赛季里像「浮屠寂庐」这类没进名单的副本
  * 在概览里完全没有列可看。这里按赛季归属补出这批副本，供概览列与表头
@@ -268,7 +289,7 @@ export const listCurrentSeasonRaidColumns = (
 ): Raid[] => {
   const safeRaids = Array.isArray(raids) ? raids : [];
   return safeRaids
-    .filter(raid => raid.isActive && raid.playerCount === 25 && isCurrentSeasonRaid(raid, seasonContext) === true)
+    .filter(raid => raid.isActive && isCurrentSeasonRaid(raid, seasonContext) === true)
     .sort(compareRaidInstance);
 };
 
@@ -418,6 +439,15 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
 
   let uniqueColumnRaids: { raid: Raid; source: 'weekly' | 'favorite' | 'season' | 'version' }[];
   let disabledColumnCount: number;
+  let emptyColumnReasons: CdEmptyColumnReasons = {
+    weeklyDisabled: 0,
+    favoriteDisabled: 0,
+    seasonDisabled: 0,
+    weeklyHiddenByPreference: false,
+    seasonHiddenByPreference: false,
+  };
+  /** 当前赛季副本候选（在「显示列」过滤前），用于判断是否被偏好关光 */
+  let seasonColumnCandidates: Raid[] = [];
 
   if (versionFilter) {
     // 该版本下所有副本（含禁用），用于统计被跳过的禁用难度数量
@@ -428,38 +458,71 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
       .map(raid => ({ raid, source: 'version' as const }));
     disabledColumnCount = versionRaids.filter(raid => !raid.isActive).length;
   } else {
-    // 1. 列：本周团队秘境 → 收藏副本 → 当前赛季 25 人副本。
+    // 1. 列：本周团队秘境 → 收藏副本 → 当前赛季副本。
     //    周常副本按赛季新旧排序（离现在最近的赛季在前），同赛季内按人数、难度排序；
     //    收藏副本排在周常之后，同样按人数、难度排序；
-    //    当前赛季 25 人副本补在最后，让没进本周名单的赛季副本（如浮屠寂庐）也有列可看。
-    // 关闭「展示周常」时不再生成任何周常列（含当前赛季的 10 人 / 25 人周常副本），
-    // 只保留收藏列与当前赛季 25 人本列。
+    //    当前赛季副本补在最后，覆盖该赛季所有副本的所有难度（10 人 / 25 人 × 普通 / 英雄 / 挑战），
+    //    让没进本周名单的赛季副本（如浮屠寂庐）也有列可看。
+    // 关闭「展示周常」时只隐藏历史赛季的周常列；当前赛季副本始终由赛季来源成列，
+    // 不受该开关影响（10 人难度同样常驻），因此不会因为关开关而少掉当前赛季的副本。
     // 例外：赛季上下文缺失（currentSeasonId 与 currentVersionName 均为空）时当前赛季列
     // 本身就是空的，此时若再隐藏周常列会让整表清空，因此保留周常列兜底。
     const showWeeklyRaids = options.showWeeklyRaids ?? true;
     const hasSeasonContext =
       Number.isInteger(seasonContext.currentSeasonId) || Boolean(seasonContext.currentVersionName);
     const showWeeklyColumns = showWeeklyRaids || !hasSeasonContext;
-    const weeklyRaidList: Raid[] = showWeeklyColumns
-      ? buildWeeklyRaidGroups(safeRaids, weeklyRaidNames, favoriteRaids, seasonContext)
-          .flatMap(group => group.raids)
-      : [];
+    // 无论开关是否关闭都先算出候选，便于在列为空时说明「是被开关隐藏的」
+    const weeklyCandidateRaids: Raid[] = buildWeeklyRaidGroups(
+      safeRaids,
+      weeklyRaidNames,
+      favoriteRaids,
+      seasonContext,
+    ).flatMap(group => group.raids);
+    const weeklyRaidList: Raid[] = showWeeklyColumns ? weeklyCandidateRaids : [];
+    /** 判断某个难度是否属于当前赛季：这类列不受「展示周常」开关影响 */
+    const isCurrentSeasonColumn = (raid: Raid): boolean =>
+      isCurrentSeasonRaid(raid, seasonContext) === true;
+    // 当前赛季的周常难度不受「展示周常」开关影响：开关只负责历史赛季周常副本。
+    // 这样当前赛季的 10 人 / 25 人难度始终有列，同时保留它在周常区的位置与排序。
+    const weeklyColumnsForDisplay = showWeeklyColumns
+      ? weeklyRaidList
+      : weeklyCandidateRaids.filter(raid => isCurrentSeasonColumn(raid));
 
     // 收藏列排除项：以实际展示的周常难度为准，按「人数 + 难度 + 副本名」逐个排除。
     // 不能用副本名整体排除：周常区对历史赛季副本只展示 10 人难度，
     // 若按名字排除，收藏的该副本 25 人难度会被一起吞掉，只剩 10 人列。
     // 关闭展示周常时周常名单为空，被收藏的副本全部由收藏列展示（收藏列不受开关影响）。
-    const weeklyKeys = new Set(weeklyRaidList.map(raid => getRaidKey(raid)));
+    const weeklyKeys = new Set(weeklyColumnsForDisplay.map(raid => getRaidKey(raid)));
     const favoriteRaidList = activeRaids
       .filter(raid => favoriteRaids.has(raid.name) && !weeklyKeys.has(getRaidKey(raid)))
       .sort(compareRaidInstance);
 
-    // 当前赛季 25 人副本：与表头「显示列」菜单共用同一份候选清单。
+    // 当前赛季副本：与表头「显示列」菜单共用同一份候选清单。
     // 赛季上下文缺失时该清单为空，此时只保留周常 / 收藏列，不影响原有行为。
     const seasonRaidList = listCurrentSeasonRaidColumns(safeRaids, seasonContext);
+    seasonColumnCandidates = seasonRaidList;
+
+    // 列被挤空的原因统计：只统计「本来会成列」的来源，与 disabledColumnCount 口径一致
+    emptyColumnReasons = {
+      // 开关关闭时周常列本就不展示，此时「难度被禁用」不是列消失的原因，
+      // 由 weeklyHiddenByPreference 单独表达，避免同一件事说两遍。
+      weeklyDisabled: showWeeklyColumns
+        ? weeklyCandidateRaids.filter(raid => !raid.isActive && !isCurrentSeasonColumn(raid)).length
+        : 0,
+      favoriteDisabled: safeRaids.filter(raid => favoriteRaids.has(raid.name) && !raid.isActive).length,
+      seasonDisabled: safeRaids.filter(raid => (
+        !raid.isActive
+        && isCurrentSeasonColumn(raid)
+      )).length,
+      // 只要周常名单里还有启用的历史赛季副本，关闭开关就确实隐藏了本该出现的列；
+      // 当前赛季副本由赛季来源常驻，不算被开关隐藏；名单为空（如本周秘境拉取失败）也不算。
+      weeklyHiddenByPreference: !showWeeklyColumns
+        && weeklyCandidateRaids.some(raid => raid.isActive && !isCurrentSeasonColumn(raid)),
+      seasonHiddenByPreference: false,
+    };
 
     const columnRaids: { raid: Raid; source: 'weekly' | 'favorite' | 'season' }[] = [
-      ...weeklyRaidList.filter(raid => raid.isActive).sort(compareWeeklyRaid).map(raid => ({ raid, source: 'weekly' as const })),
+      ...weeklyColumnsForDisplay.filter(raid => raid.isActive).sort(compareWeeklyRaid).map(raid => ({ raid, source: 'weekly' as const })),
       ...favoriteRaidList.map(raid => ({ raid, source: 'favorite' as const })),
       ...seasonRaidList.map(raid => ({ raid, source: 'season' as const })),
     ];
@@ -478,6 +541,7 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
     disabledColumnCount = safeRaids.filter(raid => {
       if (raid.isActive) return false;
       if (favoriteRaids.has(raid.name)) return true;
+      if (isCurrentSeasonColumn(raid)) return true;
       return showWeeklyColumns && weeklyRaidNames.includes(raid.name);
     }).length;
   }
@@ -491,6 +555,9 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
   if (hiddenKeys.size > 0) {
     uniqueColumnRaids = uniqueColumnRaids.filter(item => !hiddenKeys.has(getRaidKey(item.raid)));
   }
+  // 当前赛季副本列是否被「显示列」偏好全部关掉
+  emptyColumnReasons.seasonHiddenByPreference = seasonColumnCandidates.length > 0
+    && seasonColumnCandidates.every(raid => hiddenKeys.has(getRaidKey(raid)));
 
   // 2. 时间窗：与详情页保持一致，先按周窗口收集本周记录
   const periodStart = getLastMonday(now).getTime();
@@ -728,6 +795,7 @@ export function buildRaidCdOverview(options: BuildRaidCdOverviewOptions): CdOver
     hiddenColumnCount,
     hasTrialParticipants,
     hasBaizhanParticipants,
+    emptyColumnReasons,
   };
 }
 

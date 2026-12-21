@@ -502,7 +502,7 @@ export const ConfigGameAppPanel: React.FC<ConfigGameAppPanelProps> = ({
                             label="展示周常"
                             description={appConfig?.showWeeklyRaids ?? true
                                 ? 'CD 概览展示全部周常副本（含历史赛季与 10 人难度）'
-                                : 'CD 概览隐藏所有周常副本列（含 10 人洛阳之战），收藏副本与当前赛季 25 人本不受影响'}
+                                : 'CD 概览隐藏所有周常副本列（含 10 人洛阳之战），收藏副本与当前赛季副本不受影响'}
                             checked={appConfig?.showWeeklyRaids ?? true}
                             onChange={handleShowWeeklyRaidsToggle}
                             busy={savingShowWeeklyRaids}
