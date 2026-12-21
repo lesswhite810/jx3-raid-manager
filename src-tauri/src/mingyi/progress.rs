@@ -1392,17 +1392,22 @@ mod tests {
         LedgerRow::scope_id(ROLE, &entry.canonical_raid_key, window_start)
     }
 
-    /// 取当前周期中点（毫秒），避免测试在周期边界（周一/周五 07:00）附近抖动
-    fn current_window_midpoint_ms(entry_map_id: i64) -> i64 {
+    /// 取「当前周期已过去部分」的中点（毫秒）。
+    ///
+    /// 不能用整个周期的中点：25 人本周期是整周，周一 ~ 周四期间整周中点还落在未来，
+    /// 而 `scan_progress_with_conn` 会把超前当前时间超过容差的快照判为时间异常直接跳过，
+    /// 导致测试在上半周必然失败。取已过去部分的中点既能保证落在当前周期内，
+    /// 又能保证不晚于当前时间，同时仍远离周一 / 周五 07:00 的周期边界。
+    fn current_window_elapsed_midpoint_ms(entry_map_id: i64) -> i64 {
+        let now_ms = chrono::Local::now().timestamp_millis();
         let entry = load_map_catalog()
             .into_iter()
             .find(|item| item.map_id == entry_map_id)
             .expect("目录应包含该 mapId");
-        let (start, end) = crate::mingyi::drop_scanner::calculate_cd_window(
-            chrono::Local::now().timestamp_millis(),
-            entry.is_ten_person(),
-        );
-        start + (end - start) / 2
+        let (start, end) =
+            crate::mingyi::drop_scanner::calculate_cd_window(now_ms, entry.is_ten_person());
+        let elapsed_end = now_ms.min(end);
+        start + (elapsed_end - start) / 2
     }
 
     /// 茗伊全清、本机无记录 → 生成一条包含全部 BOSS 的活动候选
@@ -1829,7 +1834,7 @@ mod tests {
         seed_role(&conn);
 
         // 锚定在当前周期中点，保证两条快照都落在同一窗口内
-        let midpoint_sec = current_window_midpoint_ms(MAP_25H) / 1000;
+        let midpoint_sec = current_window_elapsed_midpoint_ms(MAP_25H) / 1000;
         let mut older = snapshot(MAP_25H, vec![true; 5]);
         older.observed_at_sec = midpoint_sec;
         let mut newer = snapshot(MAP_25H, vec![true, true, false, false, false]);

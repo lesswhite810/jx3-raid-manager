@@ -497,6 +497,19 @@ fn maybe_migrate_app_data(
     target_dir: &Path,
     config: &mut DataDirBootstrapConfig,
 ) -> Result<(), String> {
+    maybe_migrate_app_data_with_options(target_dir, config, true)
+}
+
+/// `discover_previous_dir = false` 时跳过「按安装器状态文件自动发现历史数据目录」这一步。
+///
+/// 单元测试必须关掉它：安装器状态文件是真实用户级状态（`%LOCALAPPDATA%` 下的
+/// `data-dir-<mode>.ini`），测试里读取会把本机真实数据目录当成迁移源，
+/// 既造成跨用户状态污染，也会因为真实库文件被占用而让删除源文件失败。
+fn maybe_migrate_app_data_with_options(
+    target_dir: &Path,
+    config: &mut DataDirBootstrapConfig,
+    discover_previous_dir: bool,
+) -> Result<(), String> {
     let mut migration_sources: Vec<PathBuf> = Vec::new();
 
     if let Some(source) = config.pending_migration_from.as_ref() {
@@ -512,10 +525,12 @@ fn maybe_migrate_app_data(
     // 同一 mode 内的目录变更通过 pending_migration_from 和 mode-specific .ini
     // 的 effectiveDataDir 记录，足以覆盖自定义目录切换场景。
 
-    if let Some(previous_dir) = read_previous_effective_data_dir()? {
-        if previous_dir != *target_dir && !migration_sources.contains(&previous_dir) {
-            log::info!("检测到历史数据目录 {:?}，加入迁移源", previous_dir);
-            migration_sources.push(previous_dir);
+    if discover_previous_dir {
+        if let Some(previous_dir) = read_previous_effective_data_dir()? {
+            if previous_dir != *target_dir && !migration_sources.contains(&previous_dir) {
+                log::info!("检测到历史数据目录 {:?}，加入迁移源", previous_dir);
+                migration_sources.push(previous_dir);
+            }
         }
     }
 
@@ -927,7 +942,7 @@ fn list_pre_upgrade_backups(db_path: &Path) -> Vec<PathBuf> {
         })
         .collect();
 
-    candidates.sort_by(|left, right| right.0.cmp(&left.0));
+    candidates.sort_by_key(|(version, _)| std::cmp::Reverse(*version));
     candidates.into_iter().map(|(_, path)| path).collect()
 }
 
@@ -8049,7 +8064,11 @@ mod tests {
             force_overwrite_target: false,
         };
 
-        maybe_migrate_app_data(&target_dir, &mut config).expect("migration should succeed");
+        // 测试必须关闭「自动发现历史数据目录」：否则会读到本机真实安装器状态文件
+        // （`%LOCALAPPDATA%\jx3-raid-manager\data-dir-<mode>.ini`）里记录的真实数据目录，
+        // 把用户正在使用的库当成迁移源，既污染真实数据，也会因文件被占用而失败。
+        maybe_migrate_app_data_with_options(&target_dir, &mut config, false)
+            .expect("migration should succeed");
 
         assert!(
             target_dir.join(DATABASE_NAME).exists(),
