@@ -478,11 +478,11 @@ fn parse_equipment_desc(desc: &str) -> ParsedDesc {
                 || trimmed.starts_with('<')
             {
                 parsed.in_temporary_enchant_zone = false;
-            } else if parsed.temporary_enchant_text.is_none() {
-                if ATTRIBUTE_REGEX.captures(trimmed).is_some() {
-                    parsed.temporary_enchant_text = Some(trimmed.to_string());
-                    continue;
-                }
+            } else if parsed.temporary_enchant_text.is_none()
+                && ATTRIBUTE_REGEX.captures(trimmed).is_some()
+            {
+                parsed.temporary_enchant_text = Some(trimmed.to_string());
+                continue;
             }
         }
 
@@ -728,7 +728,7 @@ fn merge_attributes(items: impl Iterator<Item = EquipmentAttribute>) -> Vec<Equi
             None => merged.push(attr),
         }
     }
-    merged.sort_by(|a, b| (b.base + b.bonus).cmp(&(a.base + a.bonus)));
+    merged.sort_by_key(|attr| std::cmp::Reverse(attr.base + attr.bonus));
     merged
 }
 
@@ -1178,12 +1178,10 @@ pub fn read_role_equipment(
             use_interval_text: parsed.use_interval_text.or(extra.use_interval_text),
             // 大附魔对应 temporary_enchant_item_id；自身说明缺行时回退物品库说明，
             // 没有大附魔 ID 的装备（自带词条）不借用物品库里的触发说明。
-            big_enchant_text: parsed.big_enchant_text.or_else(|| {
-                if row.temporary_enchant != 0 {
-                    extra.big_enchant_text
-                } else {
-                    None
-                }
+            big_enchant_text: parsed.big_enchant_text.or(if row.temporary_enchant != 0 {
+                extra.big_enchant_text
+            } else {
+                None
             }),
             not_strengthened: parsed.not_strengthened,
             diamond_count: parse_diamond_count(&row.diamond_enchant),

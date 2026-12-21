@@ -848,6 +848,10 @@ pub struct AddIngestedDifficultyArgs {
     pub player_count: i64,
 }
 
+/// 新增难度时从 raids 表读出的副本基础字段：
+/// (名称, 版本, 赛季 id, 是否预制, 备注, 是否启用)
+type RaidRowForDifficulty = (String, Option<String>, Option<i64>, i64, String, i64);
+
 /// 新增一个难度行：复制该副本的副本名 / 版本 / 赛季 / 备注 / 启用状态，
 /// 并沿用同组已有的公告来源记录。成功返回新难度行的 id。
 pub fn add_difficulty_with_conn(
@@ -856,7 +860,7 @@ pub fn add_difficulty_with_conn(
 ) -> Result<String, String> {
     validate_difficulty_args(&args.difficulty, args.player_count)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    let row: Option<(String, Option<String>, Option<i64>, i64, String, i64)> = tx
+    let row: Option<RaidRowForDifficulty> = tx
         .query_row(
             "SELECT name, version, season_id, COALESCE(is_static, 0), COALESCE(notes, ''), COALESCE(is_active, 1)
                FROM raids WHERE id = ?1",

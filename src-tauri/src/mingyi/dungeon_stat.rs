@@ -519,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn 超出BOSS位数上限拒绝() {
+    fn 超出boss位数上限拒绝() {
         let bits = vec!["true"; 33].join(",");
         let e = parse_progress_info(&format!("{{[1]={{{bits}}}}}")).expect_err("超过 32 位应拒绝");
         assert!(e.message.contains("上限"));

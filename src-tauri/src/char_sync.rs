@@ -354,14 +354,12 @@ pub fn sync_character_settings(
         let src = source_uid_dir.join(MINGYI_TARGET_MON_REL);
         let dst = target_uid_dir.join(MINGYI_TARGET_MON_REL);
 
-        if !src.is_file() {
-            skipped.push(MINGYI_TARGET_MON_LABEL.to_string());
-        } else if dst.exists() && !options.overwrite {
+        if !src.is_file() || (dst.exists() && !options.overwrite) {
             skipped.push(MINGYI_TARGET_MON_LABEL.to_string());
         } else {
             let copy_result = dst
                 .parent()
-                .map(|parent| fs::create_dir_all(parent))
+                .map(fs::create_dir_all)
                 .unwrap_or(Ok(()))
                 .and_then(|_| fs::copy(&src, &dst));
             match copy_result {

@@ -862,7 +862,7 @@ fn resolve_db_role_identity(
             if let Err(error) = sync_registered_role_identity(
                 conn,
                 &identity.uid,
-                &normalized_name,
+                normalized_name,
                 &identity.server,
                 &db::get_local_timestamp(),
             ) {
@@ -874,7 +874,7 @@ fn resolve_db_role_identity(
             }
             (Some(row), true)
         }
-        None => find_registered_role_row(conn, &normalized_name, &identity.server, &account_name),
+        None => find_registered_role_row(conn, normalized_name, &identity.server, &account_name),
     };
 
     if !matched_by_account && resolved.is_some() {
@@ -4441,6 +4441,7 @@ fn collect_income_candidates(
 /// - 有底薪公告但没有任何 ≥ 底薪的整金入账：收入回退填入公告底薪值；
 /// - 无底薪公告且战后没有任何整金入账（工资以带零头方式到账或聊天记录缺失）：
 ///   收入预填按拍卖成交汇总估算的平均工资。
+///
 /// 两种场景都以伪候选（`salary-announce-` / `salary-estimate-` 前缀）注入确认弹窗，
 /// 强制用户核对后再入账——推算值不能静默当成真实到账。
 #[derive(Debug, PartialEq)]
@@ -5195,7 +5196,7 @@ fn resolve_auction_extended_end_ms(
                         strip_matching_server_suffix(p, bidder_server)
                             == strip_matching_server_suffix(bidder, bidder_server)
                     });
-                if is_jcl_member && last_bid_sec.map_or(true, |t| r.time_sec >= t) {
+                if is_jcl_member && last_bid_sec.is_none_or(|t| r.time_sec >= t) {
                     last_bid_sec = Some(r.time_sec);
                 }
             }
@@ -5295,9 +5296,7 @@ fn filter_and_resolve_income(
     salary_estimate: Option<SalaryEstimate>,
     subsidized_salary: Option<i64>,
 ) -> (Vec<IncomeCandidate>, IncomeResolution) {
-    let threshold = base_salary
-        .map(|salary| salary)
-        .or_else(|| salary_estimate.map(|estimate| estimate.average_gold));
+    let threshold = base_salary.or_else(|| salary_estimate.map(|estimate| estimate.average_gold));
     let filtered: Vec<IncomeCandidate> = match threshold {
         Some(threshold) => income_candidates
             .iter()
@@ -5651,6 +5650,10 @@ fn manual_record_boss_coverage(
 /// 第 1 条是为了与 `upsert_raid_drop_record` 的窗口基准对齐：那边用
 /// `instance.start_time`（本组最早 JCL）计算窗口，若本轮 JCL 跨了 CD 边界，
 /// 用任意单个 JCL 时间推出的窗口可能与写入时不同，此时宁可放弃优化。
+///
+/// anchors 的值为 (最早 JCL 时间, 最晚 JCL 时间, 配置 BOSS 列表)。
+type RaidCoverageAnchor = (i64, i64, Vec<(String, String)>);
+
 fn covered_raid_bosses(
     conn: &Connection,
     account_id: &str,
@@ -5659,7 +5662,7 @@ fn covered_raid_bosses(
     role_filter: &str,
 ) -> HashMap<String, RaidBossCoverage> {
     // 副本名 → (最早 JCL 时间, 最晚 JCL 时间, 配置 BOSS 列表)
-    let mut anchors: HashMap<String, (i64, i64, Vec<(String, String)>)> = HashMap::new();
+    let mut anchors: HashMap<String, RaidCoverageAnchor> = HashMap::new();
     for jcl in jcl_files {
         let Some(raid) = match_raid_name(&jcl.raid_display_name, raids) else {
             continue;
@@ -6986,7 +6989,7 @@ fn upsert_raid_drop_record(
         // 避免同一条 JCL 同时挂在两条记录上；若插入前就返回（例如被手工记录覆盖），
         // 不能提前剥离，否则旧记录会丢失覆盖证据。
         for candidate in &settled_overlaps {
-            detach_jcl_files_from_record(conn, &candidate.id, &filtered_jcl_files, &now)?;
+            detach_jcl_files_from_record(conn, &candidate.id, filtered_jcl_files, &now)?;
         }
         // 插入新记录
         conn.execute(
@@ -14172,11 +14175,11 @@ mod tests {
 
         let mtime = get_file_mtime(&path);
         let cache_key = jcl_cache_key(&path);
-        let uncached = extract_jcl_player_names(&[path.clone()]);
+        let uncached = extract_jcl_player_names(std::slice::from_ref(&path));
         assert_eq!(uncached.max_single_file_players, 10);
 
         // 场景 1：缓存行不存在 → 返回真实名单，但跳写（名单路径不建行）
-        let parsed = extract_jcl_player_names_cached(&conn, &[path.clone()]);
+        let parsed = extract_jcl_player_names_cached(&conn, std::slice::from_ref(&path));
         assert_eq!(parsed.players, uncached.players, "行缺失应回源解析");
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM jcl_cache", [], |r| r.get(0))
@@ -14196,7 +14199,7 @@ mod tests {
                 is_kill: true,
             },
         );
-        let first = extract_jcl_player_names_cached(&conn, &[path.clone()]);
+        let first = extract_jcl_player_names_cached(&conn, std::slice::from_ref(&path));
         assert_eq!(first.players, uncached.players, "名单列 NULL 应补解析");
         assert_eq!(
             first.confirmed_owners, uncached.confirmed_owners,
@@ -14222,7 +14225,7 @@ mod tests {
             early_dead_owners: Vec::new(),
         };
         set_jcl_cache_roster(&conn, &cache_key, mtime, &fake);
-        let hit = extract_jcl_player_names_cached(&conn, &[path.clone()]);
+        let hit = extract_jcl_player_names_cached(&conn, std::slice::from_ref(&path));
         let expected_fake: std::collections::HashSet<String> =
             ["FakeA".to_string(), "FakeB".to_string()]
                 .into_iter()
@@ -14241,7 +14244,7 @@ mod tests {
                 is_kill: true,
             },
         );
-        let hit_again = extract_jcl_player_names_cached(&conn, &[path.clone()]);
+        let hit_again = extract_jcl_player_names_cached(&conn, std::slice::from_ref(&path));
         assert_eq!(
             hit_again.players, expected_fake,
             "解析写入应保留已缓存的名单列"
@@ -14253,7 +14256,7 @@ mod tests {
             params![cache_key, mtime + 1000],
         )
         .unwrap();
-        let refreshed = extract_jcl_player_names_cached(&conn, &[path.clone()]);
+        let refreshed = extract_jcl_player_names_cached(&conn, std::slice::from_ref(&path));
         assert_eq!(
             refreshed.players, uncached.players,
             "mtime 变化后名单缓存失效，应回源得到真实名单"
@@ -19768,6 +19771,7 @@ mod tests {
     }
 
     /// 插入一条带 jcl_files 覆盖证据的 confirmed 手工记录（模拟从自动记录确认而来的记录）。
+    #[allow(clippy::too_many_arguments)]
     fn insert_confirmed_manual_record_with_jcl(
         conn: &rusqlite::Connection,
         account_id: &str,
@@ -19809,6 +19813,7 @@ mod tests {
     }
 
     /// 手工新增风格的确认记录（无 jclFiles，可指定 created_at）：用于手工记录跳过回归测试。
+    #[allow(clippy::too_many_arguments)]
     fn insert_confirmed_manual_record_with_created_at(
         conn: &rusqlite::Connection,
         account_id: &str,
@@ -19883,6 +19888,7 @@ mod tests {
     }
 
     /// 带 incomeTime（工资发放时间，秒）的确认记录：用于「工资终结点」回归测试。
+    #[allow(clippy::too_many_arguments)]
     fn insert_confirmed_manual_record_with_income_time(
         conn: &rusqlite::Connection,
         account_id: &str,
@@ -20012,6 +20018,7 @@ mod tests {
     }
 
     /// 插入一条 pending 自动记录（模拟历史扫描写入的结果）。
+    #[allow(clippy::too_many_arguments)]
     fn insert_pending_auto_record(
         conn: &rusqlite::Connection,
         account_id: &str,
@@ -21261,7 +21268,7 @@ mod tests {
             &conn,
             &instance1,
             &role_id,
-            &[jcl3.clone()],
+            std::slice::from_ref(&jcl3),
             500,
             Some(base_ms / 1000 + 900),
             &["伊曼·寂夜".to_string()],
@@ -21275,7 +21282,7 @@ mod tests {
             &conn,
             &instance2,
             &role_id,
-            &[jcl1.clone()],
+            std::slice::from_ref(&jcl1),
             800,
             Some(base_ms / 1000 + 2_700),
             &["突利和顺".to_string()],
@@ -21311,7 +21318,7 @@ mod tests {
             &conn,
             &instance1,
             &role_id,
-            &[jcl3.clone()],
+            std::slice::from_ref(&jcl3),
             500,
             None,
             &["伊曼·寂夜".to_string()],
@@ -21323,7 +21330,7 @@ mod tests {
             &conn,
             &instance2,
             &role_id,
-            &[jcl1.clone()],
+            std::slice::from_ref(&jcl1),
             800,
             None,
             &["突利和顺".to_string()],
@@ -21356,7 +21363,7 @@ mod tests {
                 &conn,
                 &instance1,
                 &role_id,
-                &[jcl3.clone()],
+                std::slice::from_ref(&jcl3),
                 500,
                 Some(base_ms / 1000 + 900),
                 &["伊曼·寂夜".to_string()],
@@ -21365,7 +21372,7 @@ mod tests {
                 &conn,
                 &instance2,
                 &role_id,
-                &[jcl1.clone()],
+                std::slice::from_ref(&jcl1),
                 800,
                 Some(base_ms / 1000 + 2_700),
                 &["突利和顺".to_string()],

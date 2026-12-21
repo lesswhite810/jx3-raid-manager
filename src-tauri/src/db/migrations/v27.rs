@@ -95,6 +95,7 @@ fn version_id_by_name(conn: &Connection, name: &str) -> Option<i64> {
 /// - 丝路风语 1713999600 → 1730329200（应为 1730329200 → 1745449200）
 /// - 太极秘录 1730329200 → 1745449200（应为 1745449200 → 1761778800）
 /// - 山海源流 / 暗影千机 / 苍生铸世 日期正确，只差排序
+///
 /// 只有日期仍等于旧预置值时才会修正，避免覆盖用户手工修改。
 fn fix_static_seasons(conn: &Connection) -> Result<(), String> {
     let fixes: [(&str, i64, i64, i64, i64, i64); 2] = [
