@@ -10,12 +10,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { Account, AccountType, BaizhanRecord, Raid, RaidRecord, TrialPlaceRecord } from '../types';
 import { injectDefaultBosses } from '../data/raidBosses';
 import { RaidCdOverview, SEASON_COLUMN_PREF_KEY } from './RaidCdOverview';
-import { RoleSnapshot, getWeeklyResetStart } from '../services/roleSnapshot';
 import { TrialProgressPeriod } from '../utils/trialProgress';
 import { buildRaidRoleVisibilityMap, RaidRoleVisibilityMap } from '../utils/raidRoleUtils';
 
-// 组件内部通过 useAppConfig 取游戏目录并拉取快照；静态渲染不跑 effect，
-// 这里 mock 成未配置目录的空上下文，侠行周列的数据用 roleSnapshots prop 注入
+// 组件内部通过 useAppConfig 读取「展示周常」开关状态；静态渲染不跑 effect，
+// 这里 mock 成未配置目录的空上下文
 vi.mock('../contexts/AppConfigContext', () => ({
   useAppConfig: () => ({
     appConfig: { gameDirectory: null },
@@ -99,23 +98,6 @@ function makeBaizhanRecord(overrides: Partial<BaizhanRecord> = {}): BaizhanRecor
 const noop = () => undefined;
 const noopConfirmRaid = (_scope: { roleId: string; raid: Raid }) => undefined;
 
-const makeSnapshot = (overrides: Partial<RoleSnapshot> = {}): RoleSnapshot => ({
-  guid: '0x1234',
-  name: '张三',
-  server: '天鹅坪',
-  region: '电信区',
-  account: '大号',
-  gold: 0,
-  silver: 0,
-  copper: 0,
-  justice: 6150,
-  justiceRemain: 4900,
-  equipScore: 20903,
-  // 默认落在当前游戏周内，避免快照被判定为过期（过期快照按满额 9,000 显示）
-  snapshotTime: Math.floor(getWeeklyResetStart() / 1000) + 3600,
-  ...overrides,
-});
-
 interface RenderOptions {
   records?: RaidRecord[];
   trialRecords?: TrialPlaceRecord[];
@@ -135,8 +117,6 @@ interface RenderOptions {
   loading?: boolean;
   /** 覆盖默认的副本列表，用于需要多个版本的场景 */
   raids?: Raid[];
-  /** 茗伊角色统计快照（侠行周列数据源） */
-  roleSnapshots?: RoleSnapshot[];
   /** 点击角色名称进入角色详情页 */
   onOpenRoleDetail?: (row: { roleId: string; accountId: string }) => void;
 }
@@ -154,7 +134,6 @@ const renderOverview = ({
   emptyLabel,
   loading,
   raids = [RAID],
-  roleSnapshots,
   onOpenRoleDetail,
 }: RenderOptions = {}): string => {
   // 注意：解构默认值会把显式传入的 undefined 也替换掉，所以「加载中」用哨兵值区分
@@ -173,7 +152,6 @@ const renderOverview = ({
       title={title}
       emptyLabel={emptyLabel}
       loading={loading}
-      roleSnapshots={roleSnapshots}
       weeklyRaidNames={['洛阳之战']}
       favoriteRaids={new Set<string>()}
       seasonContext={SEASON_CONTEXT}
@@ -260,91 +238,18 @@ describe('RaidCdOverview', () => {
     expect(unscored).toContain('—');
   });
 
-  it('没有快照数据时不显示侠行周列，不占位置', () => {
+  it('不显示侠行周列，装分旁直接接副本列', () => {
     const markup = renderOverview();
 
-    // 表头与恢复按钮都不出现（没有快照数据时列与入口都无意义）
     expect(markup).not.toContain('侠行周');
+    expect(markup).not.toContain('侠行值');
     expect(markup).toContain('装分');
   });
 
-  it('角色匹配到快照时侠行周列展示本周还可获得的侠行值', () => {
-    const markup = renderOverview({
-      roleSnapshots: [makeSnapshot({ justiceRemain: 4900 })],
-    });
+  it('操作列头带显示列配置入口', () => {
+    const markup = renderOverview();
 
-    expect(markup).toContain('侠行周');
-    expect(markup).toContain('4,900');
-    // 悬停提示带侠行余额与快照时间
-    expect(markup).toContain('侠行值 6,150');
-    expect(markup).toContain('本周还可获得');
-  });
-
-  it('本周侠行已满时显示 0 并用成功色', () => {
-    const weekStartMs = getWeeklyResetStart();
-    const markup = renderOverview({
-      roleSnapshots: [makeSnapshot({ justiceRemain: 0, justice: 0, snapshotTime: Math.floor(weekStartMs / 1000) + 3600 })],
-    });
-
-    expect(markup).toContain('text-ds-success-strong');
-    expect(markup).not.toContain('已拿满');
-    expect(markup).not.toContain('4,900');
-  });
-
-  it('余额不为 0 却记录周剩余为 0 时按满额显示，不误报已拿满', () => {
-    // 实测 50 级小号：侠行余额 20,330，茗伊落盘的 justice_remain 却是 0。
-    // 概览不能据此显示 0，否则用户会以为本周侠行已经拿满。
-    const weekStartMs = getWeeklyResetStart();
-    const markup = renderOverview({
-      roleSnapshots: [makeSnapshot({
-        justiceRemain: 0,
-        justice: 20330,
-        snapshotTime: Math.floor(weekStartMs / 1000) + 3600,
-      })],
-    });
-
-    expect(markup).toContain('9,000');
-    expect(markup).toContain('本周剩余额度未取到，按满额估算');
-    // 只有「已拿满」才标成功色：这里应保持普通弱化色，不能误标成已拿满
-    expect(markup).toContain('font-mono whitespace-nowrap text-muted" title="侠行值 20,330');
-  });
-
-  it('过期快照（本周未登录）按满额 9,000 显示，不沿用旧值', () => {
-    const weekStartMs = getWeeklyResetStart();
-    const markup = renderOverview({
-      roleSnapshots: [makeSnapshot({ justiceRemain: 1560, snapshotTime: Math.floor(weekStartMs / 1000) - 3600 })],
-    });
-
-    expect(markup).toContain('9,000');
-    expect(markup).not.toContain('1,560');
-  });
-
-  it('默认显示侠行周列，操作列头带显示列配置入口', () => {
-    const markup = renderOverview({
-      roleSnapshots: [makeSnapshot({ justiceRemain: 4900 })],
-    });
-
-    expect(markup).toContain('侠行周</th>');
     expect(markup).toContain('配置显示列');
-  });
-
-  it('隐藏偏好生效时列隐藏（配置菜单中可重新勾选）', () => {
-    vi.stubGlobal('localStorage', {
-      getItem: vi.fn(() => '0'),
-      setItem: vi.fn(),
-      removeItem: vi.fn(),
-    });
-    try {
-      const markup = renderOverview({
-        roleSnapshots: [makeSnapshot({ justiceRemain: 4900 })],
-      });
-      expect(markup).not.toContain('侠行周</th>');
-      expect(markup).not.toContain('4,900');
-      // 配置入口常驻，菜单打开后可重新勾选显示
-      expect(markup).toContain('配置显示列');
-    } finally {
-      vi.unstubAllGlobals();
-    }
   });
 
   it('当前赛季副本未进本周名单时也补成列', () => {
@@ -421,25 +326,6 @@ describe('RaidCdOverview', () => {
     } finally {
       vi.unstubAllGlobals();
     }
-  });
-
-  it('快照没覆盖到的角色行显示占位符（至少一个角色匹配时列仍保留）', () => {
-    const markup = renderOverview({
-      accounts: [
-        ACCOUNT,
-        {
-          id: 'account-2',
-          accountName: '小号',
-          type: AccountType.OWN,
-          roles: [{ id: 'role-2', name: '李四', server: '天鹅坪', region: '电信五区' }],
-        },
-      ],
-      roleSnapshots: [makeSnapshot({ name: '张三' })],
-    });
-
-    expect(markup).toContain('侠行周');
-    expect(markup).toContain('4,900');
-    expect(markup).toContain('没有该角色的茗伊统计快照');
   });
 
   it('账号未配置密码时不渲染复制密码按钮', () => {

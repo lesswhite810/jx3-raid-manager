@@ -739,7 +739,7 @@ function App() {
   }, [isInitialized, appConfig, runEquipScoreRefresh]);
 
   // 窗口重新聚焦 / 从托盘恢复时重新执行角色数据同步：角色装分、等级都在登录游戏时更新，
-  // 与侠行周列同理，切回软件后应显示最新数值；12 小时节流，避免频繁切窗口反复扫盘
+  // 切回软件后应显示最新数值；12 小时节流，避免频繁切窗口反复扫盘
   useEffect(() => {
     if (!isInitialized) return;
     if (!appConfig?.setupCompleted || !appConfig?.gameDirectory) return;

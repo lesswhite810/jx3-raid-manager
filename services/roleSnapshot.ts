@@ -90,29 +90,6 @@ export interface WeeklyJustice {
   expired: boolean;
   /** 本周侠行已拿满（剩余额度为 0） */
   full: boolean;
-  /**
-   * 快照里的周剩余额度是否可用。
-   *
-   * 茗伊的 `justice_remain` 取自角色在线时的实时接口，部分角色（小号、
-   * 未解锁侠行的号）落盘值恒为 0，与真实余额无关。这种 0 不能当成
-   * 「本周已拿满」，否则概览会把还有额度的角色显示成 0。
-   */
-  remainTrusted: boolean;
-}
-
-/**
- * 判断快照里的周剩余额度是否可信。
- *
- * 正常角色的周剩余不会超过周上限；余额为 0 时周剩余必然是满额。
- * 余额明显大于 0 却记录周剩余为 0，说明该字段没取到真实值（茗伊接口
- * 对该角色返回 0），此时不能据此判定本周已拿满。
- */
-function isJusticeRemainTrusted(snapshot: RoleSnapshot): boolean {
-  const remain = snapshot.justiceRemain;
-  if (!Number.isFinite(remain) || remain < 0) return false;
-  if (remain > JUSTICE_WEEKLY_CAP) return false;
-  if (remain === 0 && Number.isFinite(snapshot.justice) && snapshot.justice > 0) return false;
-  return true;
 }
 
 /**
@@ -124,10 +101,7 @@ function isJusticeRemainTrusted(snapshot: RoleSnapshot): boolean {
 export function resolveWeeklyJustice(snapshot: RoleSnapshot, now: Date = new Date()): WeeklyJustice {
   // snapshotTime 是秒级时间戳，游戏周起点是毫秒，比较前统一单位
   const expired = snapshot.snapshotTime * 1000 < getWeeklyResetStart(now);
-  const remainTrusted = !expired && isJusticeRemainTrusted(snapshot);
-  // 快照过期或周剩余字段不可用时，无法得知本周已获取多少，按满额展示可获取上限，
-  // 避免把「没采集到」误报成「已拿满」。
-  const remain = expired || !remainTrusted ? JUSTICE_WEEKLY_CAP : snapshot.justiceRemain;
-  const full = remainTrusted && remain <= 0;
-  return { remain, expired, full, remainTrusted };
+  const remain = expired ? JUSTICE_WEEKLY_CAP : snapshot.justiceRemain;
+  const full = !expired && Number.isFinite(remain) && remain <= 0;
+  return { remain, expired, full };
 }

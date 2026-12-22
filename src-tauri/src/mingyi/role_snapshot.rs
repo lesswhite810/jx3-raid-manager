@@ -1,8 +1,11 @@
-//! 茗伊角色统计快照读取：侠行值、金币、装分等角色维度统计
+//! 茗伊角色统计快照读取：金币、装分等角色维度统计
 //!
 //! 数据来源：每个账号目录 `<uid>@zhcn_hd\userdata\userdata.db` 的 `data` 表，
 //! key 为 `MY_RoleStatistics_RoleStat.tAlertTodayVal`，value 是茗伊自定义
 //! 序列化的 BLOB。快照仅在角色登录时落盘，非实时数据。
+//!
+//! 目前只被 `char_sync`（目录归属校验）与 `drop_scanner`（按账号消歧）复用，
+//! 不在 Tauri 命令层暴露；「侠行周」列已移除，不再向前端提供侠行值。
 //!
 //! 序列化格式（已用真实数据验证）：
 //! - `t`：表，tag + u16 LE 数量，后跟 count 组 k/v 对（k、v 各自递归带 tag）
@@ -13,19 +16,12 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::LazyLock;
 
-use regex::Regex;
 use rusqlite::OptionalExtension;
 use serde::Serialize;
 
-use crate::game_directory::MINGYI_ACCOUNTS_BASE_PATH;
-
 /// 角色统计快照所在的 key
 const SNAPSHOT_KEY: &str = "MY_RoleStatistics_RoleStat.tAlertTodayVal";
-
-/// 账号目录名形如 `123456789@zhcn_hd`；排除 `!all-users@zhcn_hd`、`#cache` 等非账号目录
-static ACCOUNT_DIR_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+@zhcn_hd$").unwrap());
 
 /// 单个角色的统计快照
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -41,10 +37,6 @@ pub struct RoleSnapshot {
     pub gold: i64,
     pub silver: i64,
     pub copper: i64,
-    /// 侠行值余额
-    pub justice: f64,
-    /// 本周还可获得的侠行值（0 表示本周已拿满）
-    pub justice_remain: f64,
     /// 装备分数
     pub equip_score: f64,
     /// 快照落盘时间（Unix 秒）
@@ -206,8 +198,6 @@ pub fn parse_role_snapshot_blob(blob: &[u8]) -> Result<RoleSnapshot, String> {
         gold: money.0.round() as i64,
         silver: money.1.round() as i64,
         copper: money.2.round() as i64,
-        justice: num_field("justice"),
-        justice_remain: num_field("justice_remain"),
         equip_score: num_field("equip_score"),
         snapshot_time: num_field("nTime") as i64,
     })
@@ -226,49 +216,6 @@ fn read_snapshot_from_db(db_path: &Path) -> Result<Option<RoleSnapshot>, String>
         .map_err(|e| format!("查询角色统计快照失败: {e}"))?;
     blob.map(|bytes| parse_role_snapshot_blob(&bytes))
         .transpose()
-}
-
-/// 遍历游戏运行时目录下的全部账号，读取各自的角色统计快照。
-///
-/// 单个账号解析失败只记录告警并跳过，不影响其余账号。
-pub fn read_all_role_snapshots(runtime_dir: &Path) -> Result<Vec<RoleSnapshot>, String> {
-    let accounts_dir = runtime_dir.join(MINGYI_ACCOUNTS_BASE_PATH);
-    if !accounts_dir.is_dir() {
-        return Err(format!("茗伊数据目录不存在: {}", accounts_dir.display()));
-    }
-
-    let entries = std::fs::read_dir(&accounts_dir)
-        .map_err(|e| format!("读取茗伊账号目录失败: {} ({e})", accounts_dir.display()))?;
-
-    let mut snapshots = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let dir_name = match path.file_name().and_then(|n| n.to_str()) {
-            Some(name) => name,
-            None => continue,
-        };
-        if !ACCOUNT_DIR_REGEX.is_match(dir_name) {
-            continue;
-        }
-        let db_path = path.join("userdata").join("userdata.db");
-        if !db_path.is_file() {
-            continue;
-        }
-        match read_snapshot_from_db(&db_path) {
-            Ok(Some(snapshot)) => snapshots.push(snapshot),
-            Ok(None) => {}
-            Err(error) => {
-                log::warn!(
-                    "解析角色统计快照失败（已跳过）: {} ({error})",
-                    db_path.display()
-                );
-            }
-        }
-    }
-    Ok(snapshots)
 }
 
 /// 读取单个茗伊账号/角色目录（`{uid}@zhcn_hd`）的统计快照
@@ -291,16 +238,6 @@ pub fn read_role_snapshot_from_dir(account_dir: &Path) -> Option<RoleSnapshot> {
             None
         }
     }
-}
-
-/// 读取全部角色的统计快照（Tauri 命令）
-#[tauri::command]
-pub fn get_role_snapshots(game_directory: String) -> Result<Vec<RoleSnapshot>, String> {
-    let runtime_dir = crate::game_directory::resolve_game_runtime_directory(&game_directory);
-    if runtime_dir.is_empty() {
-        return Err("游戏目录未配置，无法读取角色统计快照".to_string());
-    }
-    read_all_role_snapshots(Path::new(&runtime_dir))
 }
 
 #[cfg(test)]
@@ -386,8 +323,6 @@ mod tests {
                     ("nCopper".to_string(), num_val(58.0)),
                 ]),
             ),
-            ("justice", num_val(6150.0)),
-            ("justice_remain", num_val(4900.0)),
             ("equip_score", num_val(20903.0)),
             ("nTime", num_val(1732924800.0)),
         ]
@@ -407,8 +342,6 @@ mod tests {
             (snapshot.gold, snapshot.silver, snapshot.copper),
             (44313, 1, 58)
         );
-        assert!((snapshot.justice - 6150.0).abs() < 1e-9);
-        assert!((snapshot.justice_remain - 4900.0).abs() < 1e-9);
         assert!((snapshot.equip_score - 20903.0).abs() < 1e-9);
         assert_eq!(snapshot.snapshot_time, 1732924800);
     }
@@ -423,7 +356,7 @@ mod tests {
         let snapshot = parse_role_snapshot_blob(&blob).expect("缺字段也应解析成功");
         assert_eq!(snapshot.name, "");
         assert_eq!(snapshot.gold, 0);
-        assert!((snapshot.justice - 0.0).abs() < 1e-9);
+        assert!((snapshot.equip_score - 0.0).abs() < 1e-9);
     }
 
     #[test]
@@ -470,16 +403,12 @@ mod tests {
     }
 
     #[test]
-    fn 端到端_从账号目录读取快照并跳过无关目录() {
+    fn 端到端_从单个账号目录读取快照() {
         let temp_dir = std::env::temp_dir().join(format!(
             "jx3-raid-manager-snapshot-test-{}",
             std::process::id()
         ));
-        let accounts_dir = temp_dir.join(MINGYI_ACCOUNTS_BASE_PATH);
-        std::fs::create_dir_all(&accounts_dir).expect("临时目录应创建成功");
-
-        // 1. 合法账号目录
-        let uid_dir = accounts_dir.join("123456789@zhcn_hd");
+        let uid_dir = temp_dir.join("123456789@zhcn_hd");
         std::fs::create_dir_all(uid_dir.join("userdata")).unwrap();
         let conn =
             rusqlite::Connection::open(uid_dir.join("userdata").join("userdata.db")).unwrap();
@@ -490,43 +419,24 @@ mod tests {
             rusqlite::params![SNAPSHOT_KEY, build_snapshot_blob(sample_data_pairs())],
         )
         .unwrap();
+        drop(conn);
 
-        // 2. 非账号目录（应被正则排除，里面的垃圾数据不应产生快照或告警干扰）
-        let cache_dir = accounts_dir.join("#cache");
-        std::fs::create_dir_all(cache_dir.join("userdata")).unwrap();
-        let conn2 =
-            rusqlite::Connection::open(cache_dir.join("userdata").join("userdata.db")).unwrap();
-        conn2
-            .execute("CREATE TABLE data (key NVARCHAR, value BLOB)", [])
-            .unwrap();
-        conn2
-            .execute(
-                "INSERT INTO data (key, value) VALUES (?1, ?2)",
-                rusqlite::params![SNAPSHOT_KEY, b"garbage"],
-            )
-            .unwrap();
-
-        // 3. 账号目录但没有快照记录（应静默跳过）
-        let empty_dir = accounts_dir.join("987654321@zhcn_hd");
-        std::fs::create_dir_all(empty_dir.join("userdata")).unwrap();
-        let conn3 =
-            rusqlite::Connection::open(empty_dir.join("userdata").join("userdata.db")).unwrap();
-        conn3
-            .execute("CREATE TABLE data (key NVARCHAR, value BLOB)", [])
-            .unwrap();
-
-        let snapshots = read_all_role_snapshots(&temp_dir).expect("读取应成功");
-        assert_eq!(snapshots.len(), 1);
-        assert_eq!(snapshots[0].name, "七星海棠@千古风流");
-        assert_eq!(snapshots[0].guid, "0x1234");
+        let snapshot = read_role_snapshot_from_dir(&uid_dir).expect("应读到快照");
+        assert_eq!(snapshot.name, "七星海棠@千古风流");
+        assert_eq!(snapshot.guid, "0x1234");
+        assert_eq!(snapshot.account, "大老婆");
 
         std::fs::remove_dir_all(&temp_dir).ok();
     }
 
     #[test]
-    fn 茗伊数据目录不存在时返回中文错误() {
-        let result = read_all_role_snapshots(Path::new("Z:\\不存在的目录"));
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("茗伊数据目录不存在"));
+    fn 账号目录缺少数据库时返回空() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "jx3-raid-manager-snapshot-missing-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        assert!(read_role_snapshot_from_dir(&temp_dir).is_none());
+        std::fs::remove_dir_all(&temp_dir).ok();
     }
 }

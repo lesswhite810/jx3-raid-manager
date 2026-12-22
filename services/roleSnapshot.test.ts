@@ -142,8 +142,8 @@ describe('getWeeklyResetStart 游戏周起点', () => {
 
 describe('resolveWeeklyJustice 本周侠行解析', () => {
   const weekStartMs = getWeeklyResetStart();
-  const freshSnapshot = (justiceRemain: number, overrides: Partial<RoleSnapshot> = {}): RoleSnapshot =>
-    makeSnapshot({ snapshotTime: Math.floor(weekStartMs / 1000) + 3600, justiceRemain, ...overrides });
+  const freshSnapshot = (justiceRemain: number): RoleSnapshot =>
+    makeSnapshot({ snapshotTime: Math.floor(weekStartMs / 1000) + 3600, justiceRemain });
 
   it('本周快照：正常剩余额度原样返回', () => {
     const result = resolveWeeklyJustice(freshSnapshot(4900));
@@ -152,33 +152,10 @@ describe('resolveWeeklyJustice 本周侠行解析', () => {
     expect(result.full).toBe(false);
   });
 
-  it('本周快照剩余为 0 且余额为 0：判定为已拿满', () => {
-    const result = resolveWeeklyJustice(freshSnapshot(0, { justice: 0 }));
+  it('本周快照剩余为 0：判定为已拿满', () => {
+    const result = resolveWeeklyJustice(freshSnapshot(0));
     expect(result.remain).toBe(0);
     expect(result.full).toBe(true);
-  });
-
-  it('余额不为 0 却记录周剩余为 0：字段不可信，按满额计而不是已拿满', () => {
-    // 实测：50 级小号「少年白了发」「我的大老婆」justice 分别为 20,330 / 27,930，
-    // 茗伊落盘的 justice_remain 恒为 0，直接当「已拿满」会让概览显示 0。
-    const result = resolveWeeklyJustice(freshSnapshot(0, { justice: 20330 }));
-    expect(result.remain).toBe(JUSTICE_WEEKLY_CAP);
-    expect(result.full).toBe(false);
-    expect(result.remainTrusted).toBe(false);
-  });
-
-  it('余额为 0 且周剩余为 0：仍判定为已拿满', () => {
-    const result = resolveWeeklyJustice(freshSnapshot(0, { justice: 0 }));
-    expect(result.remain).toBe(0);
-    expect(result.full).toBe(true);
-    expect(result.remainTrusted).toBe(true);
-  });
-
-  it('周剩余超出周上限：视为异常值，按满额计', () => {
-    const result = resolveWeeklyJustice(freshSnapshot(JUSTICE_WEEKLY_CAP + 100));
-    expect(result.remain).toBe(JUSTICE_WEEKLY_CAP);
-    expect(result.full).toBe(false);
-    expect(result.remainTrusted).toBe(false);
   });
 
   it('过期快照（上周落盘）：按满额 9,000 计而非沿用旧值', () => {

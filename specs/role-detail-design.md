@@ -73,7 +73,7 @@
 **不做的事**（避免臆造能力）：
 
 - 不展示「在线状态 / 最近活跃」：`RoleActiveState` 类型存在，但 App 层没有按角色持有的状态，需要新增调用链；若后续需要，标注为「待接入」。
-- 不展示「侠行值」：茗伊快照由 `RaidCdOverview` 内部拉取，不在 App 状态里。
+- 不展示「侠行值」：CD 概览的「侠行周」列已移除，应用内不再展示侠行值。
 - 装备区块**不**展示「更新时间」：`RoleEquipmentDetail` 没有时间戳字段，数据是茗伊插件在游戏内登录时写入的快照，只能用固定副标题说明来源（见 §2.2）。
 - 装备区块**不**推算五行石等级：`gemSockets.iconFrame` 是游戏在该孔前显示的图标编号，直接拼成图片地址显示（§7.3），不做等级映射，也不从 `diamond_enchant` 编码反推等级（该编码未破解，`equipment_library.rs:783-796`）。
 - 装备区块**不**在本地推算附魔名称：五彩石、大附魔、小附魔的名称按 ID 向魔盒 `/enchant/primary` 批量查询（§7.1 补记）；离线或查不到时回退显示简化效果短词。
@@ -277,7 +277,7 @@
 
 仓库中**没有**现成的配装功能：`components/`、`services/`、`src-tauri/` 搜索「配装 / 方案」只命中 `RoleEquipmentModal.tsx` 的注释（槽位顺序与品质色「与配装器一致」），没有配装方案组件、服务或后端命令；后端也没有图片生成或相册读写命令。本区块的数据只有 `get_role_equipment`（读取茗伊 `equip_stat.v4.db` 与 `bag_stat.v4.db`）。
 
-先回答「左栏最终属性能否得到」：**不能**。`equipment_library.rs` 对 `equip_stat.v4.db` 只读两张表——`OwnerInfo`（`ownerkey, ownername, servername, ownerforce, ownerlevel, ownerscore, ownersuitindex`，`:887-888`）与 `EquipItems`（`suitindex, boxindex, itemid, strength, tabtype, tabindex, tabsubindex, desc, durability, fea_enchant, permanent_enchant, temporary_enchant, diamond_enchant`，`:971-972`）；没有未暴露的总属性、百分比或心法基础值，`EquipmentItem` / `EquipmentSuit` 的全部字段也都已通过 `get_role_equipment` 返回。角色快照（`role_snapshot.rs` `RoleSnapshot`）同样只有金币 / 侠行值 / 装分 / 快照时间。因此左栏只展示「属性加成」。
+先回答「左栏最终属性能否得到」：**不能**。`equipment_library.rs` 对 `equip_stat.v4.db` 只读两张表——`OwnerInfo`（`ownerkey, ownername, servername, ownerforce, ownerlevel, ownerscore, ownersuitindex`，`:887-888`）与 `EquipItems`（`suitindex, boxindex, itemid, strength, tabtype, tabindex, tabsubindex, desc, durability, fea_enchant, permanent_enchant, temporary_enchant, diamond_enchant`，`:971-972`）；没有未暴露的总属性、百分比或心法基础值，`EquipmentItem` / `EquipmentSuit` 的全部字段也都已通过 `get_role_equipment` 返回。角色快照（`role_snapshot.rs` `RoleSnapshot`）同样只有金币 / 装分 / 快照时间。因此左栏只展示「属性加成」。
 
 | 截图 / 要求元素 | 能否实现 | 数据依据 / 替代方案 |
 |---|---|---|
@@ -523,7 +523,7 @@
 | 需求 | 现状 | 接入方式 |
 |---|---|---|
 | 角色在线 / 活跃状态 | `types.ts` 有 `RoleActiveState` / `BatchActiveResult`；App 层未持有按角色的状态 | 需新增 App 级轮询与状态，**本方案不实现** |
-| 侠行值 | `RaidCdOverview` 内部通过 `roleSnapshots` 拉取 | 需把快照提升到 App 状态，**本方案不实现** |
+| 侠行值 | 已从 CD 概览移除，不在应用内展示 | 不实现 |
 | 按角色查询记录的后端命令 | 不存在 `db_get_records_by_role`；前端全量拿 `records` 后自行过滤 | 不新增命令；若记录量过大再评估 |
 | 装备快照时间 | `RoleEquipmentDetail` 无时间戳字段 | 用固定副标题说明来源，不显示「更新于」 |
 | 五行石等级 | 没有等级数据；`diamondCount` 仅为颗数且编码未破解；`iconFrame` 只是图标编号 | 不显示等级；逐孔直接用 `iconFrame` 显示图标（§7.3） |
