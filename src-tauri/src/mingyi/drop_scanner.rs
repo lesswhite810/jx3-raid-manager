@@ -5133,10 +5133,11 @@ fn estimate_raid_income_from_purchases(
     (total_income_gold, last_purchase_sec)
 }
 
-/// chatlog 窗口尾部余量（毫秒）：副本最后一场 JCL 之后无拍卖活动时的兜底窗长。
-/// 底薪与结算播报通常在副本结束后 30-60 分钟内发送，30 分钟覆盖绝大多数场次；
-/// 有叫价/分配活动的场由 `resolve_auction_extended_end_ms` 按实际活动动态延长。
-const CHATLOG_TAIL_WINDOW_MS: i64 = 30 * 60 * 1000;
+/// chatlog 窗口尾部余量（毫秒）：副本战斗结束（JCL 的 fight_end_ms）之后无拍卖
+/// 活动时的兜底窗长。底薪与结算播报通常在副本结束后 30-60 分钟内发送，45 分钟
+/// 覆盖绝大多数场次；有叫价/分配活动的场由 `resolve_auction_extended_end_ms`
+/// 按实际活动动态延长。
+const CHATLOG_TAIL_WINDOW_MS: i64 = 45 * 60 * 1000;
 /// 叫价延迟窗（毫秒）：末次合格叫价之后出现分配/购买 → 窗口延长到其后 30 分钟。
 const BID_ALLOC_TAIL_WINDOW_MS: i64 = 30 * 60 * 1000;
 /// 叫价延迟硬上限（毫秒）：末次合格叫价之后始终等不到分配/购买时的封顶。
@@ -5150,23 +5151,25 @@ const PRE_RAID_APPEND_LOOKBACK_SECS: i64 = 10 * 60;
 
 /// 按拍卖叫价动态延长 chatlog 窗口上界。
 ///
-/// 基础上界（last_jcl + 30 分钟）只覆盖无拍卖尾场的副本；拍团在副本结束后
+/// 基础上界（max(last_jcl, end_time) + 45 分钟）只覆盖无拍卖尾场的副本；拍团在副本结束后
 /// 仍会继续拍卖，玄晶/大件叫价可能僵持数分钟甚至更久，叫价之后还有分配与
 /// 底薪结算。规则（用户裁决）：
-/// - 只统计**叫价者是 JCL 参战成员**的叫价播报（BID_RE，MSG_ROOM）——
-///   场外转发、闲聊不触发延迟；
+/// - 只统计**叫价者是 JCL 参战成员**的叫价播报（BID_RE，MSG_ROOM 或 MSG_WHISPER）——
+///   聊天记录简略模式下房间频道可能只剩占位符，叫价播报会落在密语频道；场外转发、
+///   闲聊不触发延迟；
 /// - 末次合格叫价之后已出现物品分配或购买（MSG_ITEM「分配给」、MSG_ROOM
 ///   「记录给了」或「花费[..]购买了[..]」）→ 上界 = max(基础, 末次分配/购买 + 30 分钟)；
 /// - 末次合格叫价之后始终没有分配/购买（分配播报缺失或流拍僵持）→
 ///   上界顶到 hard_cap，等价于按 30 分钟持续延迟直到分配出现；
 /// - 所有叫价（不限玄晶）都触发延迟。
 ///
-/// `hard_cap_ms` 由调用方传入 min(下一份 JCL − 1s, last_jcl + 2h)，无下一份
-/// 时为 last_jcl + 2h。聚类保证相邻实例间隔 > 2h，硬上限不会吞进下一副本消息。
+/// `hard_cap_ms` 由调用方传入 min(下一份 JCL − 1s, max(last_jcl, end_time) + 2h)，
+/// 无下一份时为 max(last_jcl, end_time) + 2h。聚类保证相邻实例间隔 > 2h，硬上限
+/// 不会吞进下一副本消息。
 /// 副本仍在进行中（上界 = now）的实例不调用本函数：now 天然覆盖后续分配。
 ///
-/// 调用前提：调用方先用「扫描范围内存在 MSG_ROOM 叫价消息」预判，仅在有叫价
-/// 时才构造 `jcl_players`（extract_jcl_player_names 读 JCL 文件有 IO 开销）。
+/// 调用前提：调用方先用「扫描范围内存在 MSG_ROOM/MSG_WHISPER 叫价消息」预判，
+/// 仅在有叫价时才构造 `jcl_players`（extract_jcl_player_names 读 JCL 文件有 IO 开销）。
 /// 返回值单位毫秒，且不小于 base_end_ms、不超过 hard_cap_ms。
 fn resolve_auction_extended_end_ms(
     records: &[ChatlogRecord],
@@ -5182,7 +5185,7 @@ fn resolve_auction_extended_end_ms(
     let mut last_bid_sec: Option<i64> = None;
     let mut last_alloc_sec: Option<i64> = None;
     for r in &records[lo..hi.max(lo)] {
-        if r.msg_type == "MSG_ROOM" {
+        if r.msg_type == "MSG_ROOM" || r.msg_type == "MSG_WHISPER" {
             if let Some(caps) = BID_RE.captures(&r.text) {
                 let bidder = caps[1].trim();
                 // 叫价者必须是 JCL 参战成员：先按全名精确匹配，再按叫价人自己的
@@ -5200,6 +5203,8 @@ fn resolve_auction_extended_end_ms(
                     last_bid_sec = Some(r.time_sec);
                 }
             }
+        }
+        if r.msg_type == "MSG_ROOM" {
             if EXPENSE_MSG_RE.is_match(&r.text) || r.text.contains("记录给了") {
                 last_alloc_sec = Some(r.time_sec);
             }
@@ -7883,6 +7888,12 @@ pub fn scan_raid_drops_with_raids(
         &effective_jcl_analyses,
         &preloaded_records,
     );
+    // 统一用聚类完成时刻做"副本是否仍在进行"判断，避免窗口计算与
+    // chatlog_end_is_now 各自取 now 在跨毫秒边界上得出相反结果。
+    let scan_now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
     log::info!(
         "[DropScanner] 账号 {} 聚类为 {} 个副本实例",
         account_id,
@@ -7963,7 +7974,10 @@ pub fn scan_raid_drops_with_raids(
         // （底薪通常在副本结束后30-60分钟内发送，2小时窗口足够覆盖）
         // 注意：用 JCL 时间戳而非实例 start_time，避免未通关副本（如白帝江关无 BOSS 配置）
         //       虽然不形成实例但其 JCL 仍能正确截断 chatlog 窗口
-        let chatlog_start = instance.first_gold_time;
+        // 首个通关 JCL 未记录开战时间时 first_gold_time 回退为 start_time（文件名时间戳），
+        // 而 end_time 取 fight_end_ms，两者可能不在同一时间基准上；战斗结束不应早于开始，
+        // 这里保证窗口下界不越过 end_time。
+        let chatlog_start = instance.first_gold_time.min(instance.end_time);
         // 下一个 JCL 时间戳（副本切换信号，条件 6 与 chatlog 窗口截断都依赖它）
         // 详见 resolve_next_jcl_time 的说明：复核路径必须回退到调用方已知的切换点
         let next_jcl_time = resolve_next_jcl_time(
@@ -7972,21 +7986,23 @@ pub fn scan_raid_drops_with_raids(
             known_next_jcl_time,
         );
 
+        // 战斗结束时间：end_time 取最后一个通关 JCL 的 fight_end_ms（战斗真正结束时刻），
+        // 而 last_jcl_time 是整组最后一个 JCL 的**文件名开始时间戳**（含拉托），
+        // 用它做基础上界会把窗口提前到战斗结束之前（实测 12-21 洛阳之战提前 11 分钟，
+        // 工资到账被截掉）。两者取较大值，兼容 end_time 缺失（回退为 last_jcl_time）的情况。
+        let raid_end_time = instance.end_time.max(instance.last_jcl_time);
+        let now_ms = scan_now_ms;
         let chatlog_end = if let Some(next_ts) = next_jcl_time {
-            // 有下一个 JCL → 窗口上界取「副本切换点」与「最后 JCL + 30 分钟」的较小值。
+            // 有下一个 JCL → 窗口上界取「副本切换点」与「战斗结束 + 45 分钟」的较小值。
             // 相邻副本实例的间隔必然 > 2h（聚类按间隔 > 2h 分割），切换点可能远至
             // 数十小时后；仅用切换点会把间隔期内**其他副本**的追加、拍卖、底薪
             // 等消息错误并入当前记录（实测：12-08 黑牢之后隔 28h 才打洛阳之战，
             // 洛阳进本前 4 分钟的 14金砖6000金 追加被并入了黑牢窗口）。兜底窗长
-            // 30 分钟（CHATLOG_TAIL_WINDOW_MS）覆盖无拍卖尾场的副本；有叫价活动
+            // 45 分钟（CHATLOG_TAIL_WINDOW_MS）覆盖无拍卖尾场的副本；有叫价活动
             // 的场由下方叫价延迟扩窗按实际分配进度延长。
-            next_ts.min(instance.last_jcl_time + CHATLOG_TAIL_WINDOW_MS)
+            next_ts.min(raid_end_time + CHATLOG_TAIL_WINDOW_MS)
         } else {
             // 没有后续 JCL：根据副本是否仍在进行中选择结束时间
-            let now_ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
             let raid_stale = instance.last_jcl_time > 0
                 && now_ms - instance.last_jcl_time > RAID_STALE_THRESHOLD_MS;
             if jx3_running && role_online && !raid_stale {
@@ -7994,9 +8010,9 @@ pub fn scan_raid_drops_with_raids(
                 // 使用当前时间以覆盖实时底薪发送
                 now_ms
             } else {
-                // 副本已结束：使用 last_jcl_time + 30 分钟作为结束时间
+                // 副本已结束：使用 战斗结束 + 45 分钟 作为结束时间
                 // 避免使用 SystemTime::now() 导致纳入后续家园活动等无关收入
-                instance.last_jcl_time + CHATLOG_TAIL_WINDOW_MS
+                raid_end_time + CHATLOG_TAIL_WINDOW_MS
             }
         };
         // 副本是否「进行中」（上界 = now）：now 天然覆盖后续分配，无需扩窗。
@@ -8006,16 +8022,11 @@ pub fn scan_raid_drops_with_raids(
             && jx3_running
             && role_online
             && instance.last_jcl_time > 0
-            && SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0)
-                .saturating_sub(instance.last_jcl_time)
-                <= RAID_STALE_THRESHOLD_MS;
+            && now_ms.saturating_sub(instance.last_jcl_time) <= RAID_STALE_THRESHOLD_MS;
         // 叫价延迟扩窗：副本结束后拍团仍会继续拍卖（玄晶/大件叫价可能僵持更久），
         // 叫价之后还有分配与底薪结算。窗口 [chatlog_start, 硬上限) 内存在叫价播报时，
         // 上界延长到末次分配/购买之后 30 分钟；分配迟迟不出现则顶到硬上限持续等待。
-        // 硬上限 = min(下一份 JCL − 1s, last_jcl + 2h)：聚类保证相邻实例间隔 > 2h，
+        // 硬上限 = min(下一份 JCL − 1s, max(last_jcl, end_time) + 2h)：聚类保证相邻实例间隔 > 2h，
         // 不会吞进下一副本的消息。
         let chatlog_end = if chatlog_end_is_now {
             chatlog_end
@@ -8023,15 +8034,16 @@ pub fn scan_raid_drops_with_raids(
             let auction_hard_cap_ms = match next_jcl_time {
                 Some(next_ts) => next_ts
                     .saturating_sub(1000)
-                    .min(instance.last_jcl_time + BID_ALLOC_HARD_CAP_MS),
-                None => instance.last_jcl_time + BID_ALLOC_HARD_CAP_MS,
+                    .min(raid_end_time + BID_ALLOC_HARD_CAP_MS),
+                None => raid_end_time + BID_ALLOC_HARD_CAP_MS,
             };
             let lo = preloaded_records.partition_point(|r| r.time_sec < chatlog_start / 1000);
             let hi =
                 preloaded_records.partition_point(|r| r.time_sec <= auction_hard_cap_ms / 1000);
-            let has_bid = preloaded_records[lo..hi.max(lo)]
-                .iter()
-                .any(|r| r.msg_type == "MSG_ROOM" && BID_RE.is_match(&r.text));
+            let has_bid = preloaded_records[lo..hi.max(lo)].iter().any(|r| {
+                (r.msg_type == "MSG_ROOM" || r.msg_type == "MSG_WHISPER")
+                    && BID_RE.is_match(&r.text)
+            });
             if has_bid {
                 let jcl_paths: Vec<PathBuf> = instance
                     .jcl_files
@@ -13895,6 +13907,111 @@ mod tests {
             resolve_auction_extended_end_ms(&records, start, base_end, hard_cap, &bare_roster),
             (2000 + BID_ALLOC_TAIL_WINDOW_MS / 1000) * 1000
         );
+
+        // MSG_WHISPER 里的叫价同样触发扩窗：聊天记录简略模式下房间频道只剩占位符，
+        // 叫价播报实际落在密语频道（12-21 我的大老婆 25人英雄洛阳之战）。
+        let whisper_bid = ChatlogRecord {
+            msg_type: "MSG_WHISPER".to_string(),
+            ..room_rec(
+                "[房间][麦碗·梦江南]：[麦碗·梦江南]以[1金砖]叫价[《冰心诀·秘卷》]",
+                1500,
+            )
+        };
+        let records = vec![whisper_bid];
+        assert_eq!(
+            resolve_auction_extended_end_ms(&records, start, base_end, hard_cap, &roster),
+            hard_cap
+        );
+
+        // 密语频道里的叫价 + 分配 → 分配时间 + 30min；普通密语闲聊不触发
+        let records = vec![
+            ChatlogRecord {
+                msg_type: "MSG_WHISPER".to_string(),
+                ..room_rec(
+                    "[房间][麦碗·梦江南]：[麦碗·梦江南]以[4金砖]叫价[淬心护腰·尊]",
+                    1500,
+                )
+            },
+            room_rec(
+                "[房间][甲·梦江南]：[甲·梦江南]将[淬心护腰·尊]以[4金砖]记录给了[麦碗·梦江南]",
+                1900,
+            ),
+        ];
+        assert_eq!(
+            resolve_auction_extended_end_ms(&records, start, base_end, hard_cap, &roster),
+            (1900 + BID_ALLOC_TAIL_WINDOW_MS / 1000) * 1000
+        );
+        let chitchat = vec![ChatlogRecord {
+            msg_type: "MSG_WHISPER".to_string(),
+            ..room_rec("麦碗·梦江南：我以[100金]叫价[淬心护腰·尊]吗？", 1500)
+        }];
+        assert_eq!(
+            resolve_auction_extended_end_ms(&chitchat, start, base_end, hard_cap, &roster),
+            base_end
+        );
+    }
+
+    /// 离线扫描窗口：基础上界必须取战斗结束时间（end_time），而不是 JCL 文件名
+    /// 的开始时间戳（last_jcl_time）。回归 12-21 我的大老婆 25人英雄洛阳之战：
+    /// 最后一战 20:44:57 开始、20:55:50 结束，工资 21:15:35 到账；
+    /// 旧的 last_jcl + 30min = 21:14:57 把到账截断，收入为 0。
+    #[test]
+    fn offline_scan_window_uses_fight_end_time_as_base_end() {
+        let fight_start = 1_797_857_097_000i64;
+        let fight_end = 1_797_857_750_000i64;
+        let wage_sec = 1_797_858_935i64;
+        let jcl_files = vec![JclFileInfo {
+            file_name: "2026-12-21-20-44-57-25人英雄洛阳之战(835)-伊曼·逐焰.jcl".to_string(),
+            timestamp: fight_start,
+            raid_display_name: "25人英雄洛阳之战".to_string(),
+            raid_id: 835,
+            boss_name: "伊曼·逐焰".to_string(),
+            boss_id: 1,
+        }];
+        let mut jcl_analyses: HashMap<String, JclAnalysis> = HashMap::new();
+        jcl_analyses.insert(
+            jcl_files[0].file_name.clone(),
+            JclAnalysis {
+                boss_name: Some("伊曼·逐焰".to_string()),
+                fight_start_ms: fight_start,
+                fight_end_ms: fight_end,
+                is_kill: true,
+            },
+        );
+        let instances = cluster_raid_instances("test_account", jcl_files, &jcl_analyses, &[]);
+        assert_eq!(instances.len(), 1);
+        let instance = &instances[0];
+        assert_eq!(instance.last_jcl_time, fight_start);
+        assert_eq!(instance.end_time, fight_end);
+
+        let raid_end_time = instance.end_time.max(instance.last_jcl_time);
+        let base_end = raid_end_time + CHATLOG_TAIL_WINDOW_MS;
+        assert!(base_end >= wage_sec * 1000, "工资到账必须落在基础窗口内");
+        assert!(
+            instance.last_jcl_time + 30 * 60 * 1000 < wage_sec * 1000,
+            "旧口径（last_jcl + 30min）确实截断了本场工资"
+        );
+        // 战斗结束 20:55:50 + 45min = 21:40:50，覆盖 21:15:35 到账。
+        assert_eq!(base_end, 1_797_860_450_000);
+
+        let mut wage = chat_rec("MSG_MONEY", "你获得：23688金", wage_sec);
+        wage.identity_verified = true;
+        wage.msg = r#"<Text text="2" name="Text_GoldB"/><Text text="3688" name="Text_Gold"/><Text text="0" name="Text_Silver"/><Text text="0" name="Text_Copper"/>"#.to_string();
+        let candidates = collect_income_candidates(&[wage], instance.first_gold_time, base_end);
+        assert_eq!(candidates.len(), 1);
+        let (filtered, resolution) = filter_and_resolve_income(
+            &candidates,
+            instance.last_jcl_time / 1000,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(resolution.total_gold, 23688);
+        assert!(resolution.income_matched);
+        assert!(!resolution.income_review_required);
+        assert_eq!(resolution.income_time_sec, Some(wage_sec));
     }
 
     /// 估算购买汇总：买家与分配双方都必须是 JCL 参战角色，物品必须有
