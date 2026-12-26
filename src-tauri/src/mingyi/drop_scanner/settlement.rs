@@ -1,8 +1,9 @@
 //! 结合角色的秘境结算奖励（10 金）或首领专属宝箱证据，补记本轮扫描的首领进度。
 //!
 //! 两条证据通道相互独立、任一成立即判击杀：
-//! - 通道 A：角色 chatlog 在 JCL fight_end 前 15 秒到后 60 秒内出现精确 10 金
-//!   的击杀结算奖励（boss 必定发放，但可能因剧情演出或落盘延迟迟到）；
+//! - 通道 A：角色 chatlog 在 JCL fight_end 前 15 秒到后 60 秒内出现 10 金的
+//!   击杀结算奖励（boss 必定发放，但可能因剧情演出或落盘延迟迟到），严格
+//!   10 金优先，没有整 10 金时认 10 金 41 银 67 铜的换零形式；
 //! - 通道 B：JCL 内出现了该首领的专属宝箱 NPC（茗伊可能漏写死亡事件，但
 //!   击杀后宝箱仍会生成）。
 //!
@@ -17,8 +18,9 @@ use std::path::PathBuf;
 use rusqlite::{params, Connection, OpenFlags};
 
 use super::{
-    analyze_completion_candidate_cached, is_exact_boss_kill_reward_msg, match_raid_name,
-    ChatlogMeta, CompletionProof, EvidenceCache, JclAnalysis, JclFileInfo, RaidEntry,
+    analyze_completion_candidate_cached, is_exact_boss_kill_reward_msg,
+    is_loose_boss_kill_reward_msg, match_raid_name, ChatlogMeta, CompletionProof, EvidenceCache,
+    JclAnalysis, JclFileInfo, RaidEntry,
 };
 
 /// 邻近尝试边界歧义判定的重叠容差（秒）。
@@ -143,7 +145,8 @@ pub(super) fn select_settlement_promotions(
             );
             continue;
         }
-        // 通道 A：窗口内精确 10 金；通道 B：JCL 内本首领专属宝箱。
+        // 通道 A：窗口内 10 金（优先严格 10 金，其次 10 金 41 银 67 铜换零形式）；
+        // 通道 B：JCL 内本首领专属宝箱。
         // 两条证据独立兜底，任一成立即判击杀；都没有才记录拒绝原因。
         if !proof.chest_seen {
             if let Err(reason) = settlement_check(
@@ -264,7 +267,7 @@ fn has_ambiguous_attempt_boundary(
 }
 
 /// 通道 A：检查角色 chatlog 是否在 [fight_end-15s, min(fight_end+60s, 结算上限)]
-/// 内出现精确 10 金的击杀结算奖励。
+/// 内出现击杀结算奖励。严格 10 金优先；没有时接受换零形式（10 金 41 银 67 铜）。
 fn settlement_check(
     chatlogs: &[ChatlogMeta],
     expected_uid: &str,
@@ -294,6 +297,9 @@ fn settlement_check(
         };
         let rows = read_settlement_rows(&conn, window_start, window_end);
         if rows.iter().any(is_exact_ten_gold) {
+            return Ok(());
+        }
+        if rows.iter().any(is_loose_ten_gold) {
             return Ok(());
         }
     }
@@ -332,6 +338,13 @@ fn is_exact_ten_gold(row: &ChatRow) -> bool {
     row.msg_type == "MSG_MONEY"
         && row.text.starts_with("你获得：")
         && is_exact_boss_kill_reward_msg(&row.msg)
+}
+
+/// 10 金 41 银 67 铜的换零结算奖励。只在没有严格 10 金时才被消费。
+fn is_loose_ten_gold(row: &ChatRow) -> bool {
+    row.msg_type == "MSG_MONEY"
+        && row.text.starts_with("你获得：")
+        && is_loose_boss_kill_reward_msg(&row.msg)
 }
 
 #[cfg(test)]
@@ -379,6 +392,104 @@ mod tests {
             );
             fs::remove_file(path).unwrap();
         }
+    }
+
+    /// 25 人普通洛阳之战实测（2026-12-25 那场）：史朝义 JCL 在 00:12:46 结束，
+    /// 00:13:05 收到的是 10 金 41 银 67 铜（104167 铜）而非严格 10 金。
+    /// 换零形式应作为兜底把这场补成击杀。
+    #[test]
+    fn settlement_promotes_on_ten_gold_change_form() {
+        let path = temp_db_path("settlement-change-form");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ChatInfo(key TEXT, value TEXT); \
+         CREATE TABLE ChatLog(type TEXT, text TEXT, msg TEXT, time INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO ChatInfo VALUES ('user_global_id', '123456')",
+            [],
+        )
+        .unwrap();
+        let money = "<text text=\"10\" name=\"Text_Gold\"/><text text=\"41\" name=\"Text_Silver\"/><text text=\"67\" name=\"Text_Copper\"/>";
+        conn.execute(
+            "INSERT INTO ChatLog VALUES ('MSG_MONEY', '你获得：104167。', ?1, 110)",
+            [money],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(
+            settlement_check(&metas_of(std::slice::from_ref(&path)), "123456", 105, 200),
+            Ok(()),
+            "10 金 41 银 67 铜应被换零兜底接受"
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    /// 换零形式只在严格 10 金没有命中时才作为兜底：同一场里若已出现严格 10 金，
+    /// 不应因为又出现换零金额而额外改变判定结果。
+    #[test]
+    fn settlement_prefers_exact_ten_gold_over_change_form() {
+        let path = temp_db_path("settlement-preference");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ChatInfo(key TEXT, value TEXT); \
+         CREATE TABLE ChatLog(type TEXT, text TEXT, msg TEXT, time INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO ChatInfo VALUES ('user_global_id', '123456')",
+            [],
+        )
+        .unwrap();
+        let exact = "<text text=\"10\" name=\"Text_Gold\"/><text text=\"0\" name=\"Text_Silver\"/><text text=\"0\" name=\"Text_Copper\"/>";
+        let change = "<text text=\"10\" name=\"Text_Gold\"/><text text=\"41\" name=\"Text_Silver\"/><text text=\"67\" name=\"Text_Copper\"/>";
+        conn.execute(
+            "INSERT INTO ChatLog VALUES ('MSG_MONEY', '你获得：1000。', ?1, 110)",
+            [exact],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO ChatLog VALUES ('MSG_MONEY', '你获得：104167。', ?1, 111)",
+            [change],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(
+            settlement_check(&metas_of(std::slice::from_ref(&path)), "123456", 105, 200),
+            Ok(())
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    /// 非 10 金 41 银 67 铜的零头（例如 10 金 42 银 67 铜）不能被换零兜底接受。
+    #[test]
+    fn settlement_rejects_other_change_amounts() {
+        let path = temp_db_path("settlement-other-change");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ChatInfo(key TEXT, value TEXT); \
+         CREATE TABLE ChatLog(type TEXT, text TEXT, msg TEXT, time INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO ChatInfo VALUES ('user_global_id', '123456')",
+            [],
+        )
+        .unwrap();
+        let other = "<text text=\"10\" name=\"Text_Gold\"/><text text=\"42\" name=\"Text_Silver\"/><text text=\"67\" name=\"Text_Copper\"/>";
+        conn.execute(
+            "INSERT INTO ChatLog VALUES ('MSG_MONEY', '你获得：104267。', ?1, 110)",
+            [other],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(
+            settlement_check(&metas_of(std::slice::from_ref(&path)), "123456", 105, 200),
+            Err(SettlementRejectReason::NoRewardChain),
+            "只有 10 金 41 银 67 铜这一种零头才是击杀奖励"
+        );
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

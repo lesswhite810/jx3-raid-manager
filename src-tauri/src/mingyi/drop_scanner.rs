@@ -541,7 +541,8 @@ pub(super) struct JclAnalysis {
 /// 两条消费路径：
 /// - 击杀兜底：`ExactDamage` 校验通过（有效伤害打满唯一观测 maxHP，溢出也算）即置
 ///   `is_kill=true`，与 HP=0 / 死亡通知 / 专属宝箱任一成立即可确认击杀；
-/// - 奖励补强：同角色精确 10 金入账把战斗窗口内的奖励并入结算。
+/// - 奖励补强：同角色 10 金入账（严格 10 金优先，其次换零形式）把战斗窗口内的
+///   奖励并入结算。
 ///
 /// 它不写入 SQLite 的 JCL 缓存：缓存里的 `is_kill` 仍只代表 JCL 内的强证据，
 /// 兜底判定每轮扫描基于文件内容重新计算，本结构只在单次扫描的聚类阶段消耗。
@@ -3692,13 +3693,12 @@ const COMPLETION_REWARD_AFTER_SECS: i64 = 60;
 /// 余量，并且窗口为空时会回退到原候选集，不会因此漏记。
 const WAGE_INCOME_WINDOW_SECS: i64 = 10 * 60;
 
-/// 「秘境宝藏碎片」物品：每个首领被击杀后，参战成员都会收到
-/// `你获得：[秘境宝藏碎片·<副本名>]`。
+/// 击杀结算奖励的换零形式：10 金 41 银 67 铜（铜单位 104167）。
 ///
-/// 它与精确 10 金同属击杀结算奖励，但覆盖 10 金缺失的场景：25 人英雄
-/// 史朝义等首领的击杀奖励会被分成/邮件结算合并成非整 10 金入账，
-/// 此时碎片是唯一可靠的击杀旁证（实测 2026-12-11 英雄洛阳之战）。
-const TREASURE_SHARD_ITEM_MARKER: &str = "你获得：[秘境宝藏碎片·";
+/// 25 人普通洛阳之战史朝义等首领的奖励有时不按整 10 金发放，而是混入银/铜零头。
+/// 它只在奖励补强通道里与严格 10 金并列当作候选，且优先级低于 10 金；
+/// 财务统计（排除击杀奖励）仍只认严格 10 金，避免把普通收入当成击杀奖励。
+const BOSS_KILL_REWARD_COPPER_NOISE: i64 = 104_167;
 
 /// 从已核实角色身份的聊天库读取精确 10 金首领击杀奖励的时间。
 ///
@@ -3727,7 +3727,10 @@ fn read_role_verified_completion_reward_times(
         .unwrap_or(0)
         .saturating_add(COMPLETION_REWARD_AFTER_SECS);
 
-    let mut reward_times = Vec::new();
+    // 严格 10 金优先：先尝试用严格 10 金命中；换零形式（10 金 41 银 67 铜）只在
+    // 严格 10 金没有命中任何候选时兜底。
+    let mut exact_ten_gold_times: Vec<i64> = Vec::new();
+    let mut loose_ten_gold_times: Vec<i64> = Vec::new();
     for meta in chatlogs {
         let path = &meta.path;
         // 先用元数据排除时间范围不覆盖与角色不匹配的库，避免无谓开库
@@ -3773,47 +3776,25 @@ fn read_role_verified_completion_reward_times(
             }
         };
         let rows = statement.query_map(params![first_sec, last_sec], |row| {
-            let qualifies = row
+            let tier = row
                 .get::<_, Option<String>>(2)?
                 .as_deref()
-                .is_some_and(is_exact_boss_kill_reward_msg);
-            Ok((qualifies, row.get::<_, i64>(3)?))
+                .and_then(boss_kill_reward_tier);
+            Ok((tier, row.get::<_, i64>(3)?))
         });
         if let Ok(rows) = rows {
-            for (qualifies, time) in rows.flatten() {
-                if qualifies {
-                    reward_times.push(time);
+            for (tier, time) in rows.flatten() {
+                match tier {
+                    Some(BossKillRewardTier::ExactTenGold) => exact_ten_gold_times.push(time),
+                    Some(BossKillRewardTier::LooseTenGold) => loose_ten_gold_times.push(time),
+                    None => {}
                 }
             }
         }
-
-        // 秘境宝藏碎片：首领击杀后发给全体参战成员的物品，与精确 10 金并列作为
-        // 结算奖励时间点。名字含副本名（如「秘境宝藏碎片·英雄洛阳之战」），
-        // 同一账号同一时刻只会打一个副本，且唯一归属校验会排除相邻尝试，
-        // 因此不再额外按副本名过滤。
-        let mut shard_statement = match conn.prepare(
-            "SELECT time FROM ChatLog \
-             WHERE time BETWEEN ?1 AND ?2 \
-             AND type = 'MSG_ITEM' AND text LIKE ?3",
-        ) {
-            Ok(statement) => statement,
-            Err(error) => {
-                log::warn!(
-                    "[DropScanner] 补漏查询秘境宝藏碎片失败: {} - {}",
-                    path.display(),
-                    error
-                );
-                continue;
-            }
-        };
-        let shard_pattern = format!("%{}%", TREASURE_SHARD_ITEM_MARKER);
-        let shard_rows = shard_statement
-            .query_map(params![first_sec, last_sec, shard_pattern], |row| {
-                row.get::<_, i64>(0)
-            });
-        if let Ok(shard_rows) = shard_rows {
-            reward_times.extend(shard_rows.flatten());
-        }
+    }
+    let mut reward_times = exact_ten_gold_times;
+    if reward_times.is_empty() {
+        reward_times = loose_ten_gold_times;
     }
     reward_times.sort_unstable();
     reward_times.dedup();
@@ -3837,6 +3818,54 @@ fn is_exact_boss_kill_reward_msg(msg: &str) -> bool {
         .and_then(|captures| captures[1].parse::<i64>().ok())
         .unwrap_or(0);
     matches!((gold, silver, copper), (Some(gold), Some(0), Some(0)) if gold_brick == 0 && gold == BOSS_KILL_REWARD_GOLD)
+}
+
+/// 击杀奖励的换零形式（10 金 41 银 67 铜）同样要求金/银/铜三项都出现在 XML 中，
+/// 但允许银、铜为非零零头。仅用于奖励补强，优先级低于严格 10 金。
+///
+/// 这里不能用会把缺失字段当 0 的 parse_money_from_msg：缺字段的旧日志一旦被
+/// 当成「10 金 0 银 67 铜」就会误命中换零口径。
+fn is_loose_boss_kill_reward_msg(msg: &str) -> bool {
+    let gold = GOLD_RE
+        .captures(msg)
+        .and_then(|captures| captures[1].parse::<i64>().ok());
+    let silver = SILVER_RE
+        .captures(msg)
+        .and_then(|captures| captures[1].parse::<i64>().ok());
+    let copper = COPPER_RE
+        .captures(msg)
+        .and_then(|captures| captures[1].parse::<i64>().ok());
+    let gold_brick = GOLDB_RE
+        .captures(msg)
+        .and_then(|captures| captures[1].parse::<i64>().ok())
+        .unwrap_or(0);
+    let (Some(gold), Some(silver), Some(copper)) = (gold, silver, copper) else {
+        return false;
+    };
+    gold_brick == 0
+        && gold == BOSS_KILL_REWARD_GOLD
+        && gold
+            .saturating_mul(10_000)
+            .saturating_add(silver.saturating_mul(100))
+            .saturating_add(copper)
+            == BOSS_KILL_REWARD_COPPER_NOISE
+}
+
+/// 奖励补强的候选等级：严格 10 金优先，其次换零形式（10 金 41 银 67 铜）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BossKillRewardTier {
+    ExactTenGold,
+    LooseTenGold,
+}
+
+fn boss_kill_reward_tier(msg: &str) -> Option<BossKillRewardTier> {
+    if is_exact_boss_kill_reward_msg(msg) {
+        Some(BossKillRewardTier::ExactTenGold)
+    } else if is_loose_boss_kill_reward_msg(msg) {
+        Some(BossKillRewardTier::LooseTenGold)
+    } else {
+        None
+    }
 }
 
 /// ChatInfo 的 user_global_id 在不同茗伊版本中可能是裸数字，也可能是 JSON 字符串。
@@ -13593,41 +13622,6 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
-    /// 首领击杀后的「秘境宝藏碎片」物品与精确 10 金同等作为结算奖励证据。
-    /// 回归来源：2026-12-11 25 人英雄洛阳之战，史朝义击杀奖励被分成合并，
-    /// 聊天里没有 10 金整额，只有碎片物品，导致该首领被判未击杀。
-    #[test]
-    fn treasure_shard_item_confirms_damage_candidates() {
-        let path = std::env::temp_dir().join(format!("jx3-shard-{}.db", uuid::Uuid::new_v4()));
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE ChatInfo(key TEXT, value TEXT);
-             INSERT INTO ChatInfo VALUES ('user_global_id', '123456');
-             CREATE TABLE ChatLog(type TEXT, text TEXT, msg TEXT, time INTEGER);
-             INSERT INTO ChatLog VALUES ('MSG_ITEM', '你获得：[秘境宝藏碎片·英雄洛阳之战]。 ', NULL, 1005);
-             INSERT INTO ChatLog VALUES ('MSG_ITEM', '某队友获得：[秘境宝藏碎片·英雄洛阳之战]。 ', NULL, 1006);",
-        )
-        .unwrap();
-        drop(conn);
-        let files = build_chatlog_meta(std::slice::from_ref(&path));
-        let candidate = DamageCompletionCandidate {
-            boss_name: "史朝义".into(),
-            fight_end_ms: 1_000_000,
-            kill_sec: 1_000,
-            chest_seen: false,
-        };
-        let candidates = std::slice::from_ref(&candidate);
-        let rewards = read_role_verified_completion_reward_times(&files, "123456", candidates);
-        assert_eq!(rewards, vec![1005], "只统计本角色获得的碎片，队友的不算");
-        let by_file = HashMap::from([("史朝义.jcl".to_string(), candidate)]);
-        assert_eq!(
-            select_damage_reward_promotions(&by_file, &[1_000_000], &rewards).len(),
-            1,
-            "碎片时间应能确认唯一归属的击杀"
-        );
-        fs::remove_file(path).unwrap();
-    }
-
     #[test]
     fn test_chatlog_user_global_id_normalization_is_strict() {
         assert_eq!(
@@ -15126,6 +15120,53 @@ mod tests {
             "补漏不能把缺省币种当成0"
         );
         assert!(!is_exact_boss_kill_reward_msg(non_zero_silver));
+    }
+
+    /// 25 人普通洛阳之战实测：史朝义的击杀结算奖励被换零成 10 金 41 银 67 铜
+    /// （msg 中 Text_Gold=10、Text_Silver=41、Text_Copper=67），不是严格 10 金。
+    #[test]
+    fn test_loose_boss_reward_accepts_ten_gold_with_silver_copper_change() {
+        let change = r#"<text text="10" name="Text_Gold"/><text text="41" name="Text_Silver"/><text text="67" name="Text_Copper"/>"#;
+        assert!(
+            is_loose_boss_kill_reward_msg(change),
+            "10 金 41 银 67 铜应作为兜底候选"
+        );
+        assert!(
+            !is_exact_boss_kill_reward_msg(change),
+            "换零形式不能挤占严格 10 金的判断"
+        );
+        // 缺省银/铜时不能按 0 处理：这里铜=67 已给出，银缺失即不成立。
+        let missing_silver =
+            r#"<text text="10" name="Text_Gold"/><text text="67" name="Text_Copper"/>"#;
+        assert!(!is_loose_boss_kill_reward_msg(missing_silver));
+        let missing_copper =
+            r#"<text text="10" name="Text_Gold"/><text text="41" name="Text_Silver"/>"#;
+        assert!(!is_loose_boss_kill_reward_msg(missing_copper));
+        // 其他零头不是击杀奖励，不能引入宽松匹配。
+        let other_change = r#"<text text="10" name="Text_Gold"/><text text="42" name="Text_Silver"/><text text="67" name="Text_Copper"/>"#;
+        assert!(!is_loose_boss_kill_reward_msg(other_change));
+        // 金砖出现在消息里同样不算。
+        let brick = r#"<text text="1" name="Text_GoldB"/><text text="10" name="Text_Gold"/><text text="41" name="Text_Silver"/><text text="67" name="Text_Copper"/>"#;
+        assert!(!is_loose_boss_kill_reward_msg(brick));
+    }
+
+    /// 优先级：严格 10 金排在换零形式之前，二者都能命中时只用 10 金。
+    #[test]
+    fn test_boss_reward_tier_prefers_exact_ten_gold() {
+        let exact = r#"<text text="10" name="Text_Gold"/><text text="0" name="Text_Silver"/><text text="0" name="Text_Copper"/>"#;
+        let change = r#"<text text="10" name="Text_Gold"/><text text="41" name="Text_Silver"/><text text="67" name="Text_Copper"/>"#;
+        assert_eq!(
+            boss_kill_reward_tier(exact),
+            Some(BossKillRewardTier::ExactTenGold)
+        );
+        assert_eq!(
+            boss_kill_reward_tier(change),
+            Some(BossKillRewardTier::LooseTenGold)
+        );
+        assert_eq!(
+            boss_kill_reward_tier("<text text=\"1\" name=\"Text_Gold\"/>"),
+            None
+        );
     }
 
     /// 路径 B：仅出现寂夜 NPC_INFO（如出场对话）时，不能归属给寂夜。
