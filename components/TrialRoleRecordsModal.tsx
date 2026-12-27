@@ -10,6 +10,7 @@ import { getLastMonday, getNextMonday } from '../utils/cooldownManager';
 import { getTrialEquipmentLevelRange, getTrialRecordEquipmentEntries, isTrialEquipmentLevelInRange } from '../utils/trialRecordUtils';
 import { getTrialEquipmentSource, isTrialEquipmentFromSource } from '../utils/trialEquipmentSource';
 import { trialRecordNeedsReview } from '../utils/trialReviewState';
+import { describeTrialFlipAdvice, formatTrialFlipAdviceText, getLatestTrialFlipAdviceCandidate } from '../utils/trialFlipAdvice';
 import { classifyTrialRewards } from '../utils/trialRewards';
 import { isTrialRecordInWeek } from '../utils/trialWeeklyDrawProgress';
 import { toTrialProgressTimestamp } from '../utils/trialProgress';
@@ -331,6 +332,10 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
         return roleRecords.slice(0, displayLimit);
     }, [roleRecords, displayLimit]);
 
+    const latestFlipAdvice = useMemo(() => (
+        getLatestTrialFlipAdviceCandidate(records, role.id)
+    ), [records, role.id]);
+
     // 切换时间范围时重置分页
     useEffect(() => {
         setDisplayLimit(20);
@@ -470,6 +475,9 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                 // 已确认但仍有翻牌没选牌位时，这里直接告诉用户还差几笔，
                                 // 不用逐行展开翻牌记录去数。
                                 const missingDrawPositionCount = draws.filter(draw => !(draw.flippedIndex >= 1 && draw.flippedIndex <= 5)).length;
+                                const flipAdvice = latestFlipAdvice?.record.id === record.id
+                                    ? latestFlipAdvice.advice
+                                    : null;
                                 return (
                                 <div
                                     key={record.id}
@@ -552,6 +560,17 @@ export const TrialRoleRecordsModal: React.FC<TrialRoleRecordsModalProps> = ({
                                                     <span className="flex-1 break-words">{bossNames.length > 0 ? bossNames.join(', ') : 'Boss 待确认'}</span>
                                                 </div>
                                             </div>
+
+                                            {flipAdvice && (
+                                                <div
+                                                    className={`mb-2 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${flipAdvice.recommendedPosition
+                                                        ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong'
+                                                        : 'border-base bg-base text-muted'}`}
+                                                    title={describeTrialFlipAdvice(flipAdvice)}
+                                                >
+                                                    <span className="min-w-0">{formatTrialFlipAdviceText(flipAdvice)}</span>
+                                                </div>
+                                            )}
 
                                             {hasDraws && (
                                                 <div className="mb-2 space-y-3">

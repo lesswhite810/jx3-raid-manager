@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TrialPlaceRecord } from '../types';
-import { calculateTrialFlipStats, findTrialBossEquipmentStats } from './trialFlipStats';
+import { calculateTrialFlipStats, filterTrialFlipStatsByBoss, findTrialBossEquipmentStats, formatTrialBossSequence, formatTrialEquipmentRate, getTrialBossFlipAdvice, getTrialBossSequenceKey } from './trialFlipStats';
 
 const createTrialRecord = (overrides: Partial<TrialPlaceRecord> = {}): TrialPlaceRecord => ({
   id: 'record-1',
@@ -209,13 +209,13 @@ describe('calculateTrialFlipStats', () => {
     expect(stats.positions[0]).toMatchObject({ flipCount: 1, flippedEquipmentCount: 1, appearanceCount: 1 });
     expect(stats.positions[1]).toMatchObject({ flipCount: 0, appearanceCount: 0 });
     expect(stats.positions[2]).toMatchObject({ flipCount: 0, appearanceCount: 0 });
-    expect(stats.bossEquipmentStats[0]).toMatchObject({ totalRecords: 1, equipmentCount: 1 });
+    expect(stats.bossEquipmentStats[0]).toMatchObject({ totalRecords: 2, equipmentCount: 1, drawCount: 1 });
   });
 
   it('keeps legacy manual records without equipment as confirmed no-equipment samples', () => {
     const stats = calculateTrialFlipStats([
       createTrialRecord({ id: 'auto', flippedIndex: 2 }),
-      createTrialRecord({ id: 'manual-no-equipment', flippedIndex: 1 }),
+      createTrialRecord({ id: 'manual-no-equipment', source: 'manual', flippedIndex: 1 }),
     ]);
 
     expect(stats.totalRecords).toBe(2);
@@ -229,7 +229,7 @@ describe('calculateTrialFlipStats', () => {
     });
     expect(stats.positions[1]).toMatchObject({
       flipCount: 1,
-      equipmentReviewCount: 1,
+      equipmentReviewCount: 0,
       flipEquipmentRate: 0,
     });
     expect(stats.bestFlipPosition?.position).toBe(1);
@@ -279,13 +279,13 @@ describe('calculateTrialFlipStats', () => {
     });
     expect(stats.positions[3]).toMatchObject({
       flipCount: 1,
-      equipmentReviewCount: 1,
+      equipmentReviewCount: 0,
       flippedEquipmentCount: 0,
       appearanceCount: 0,
     });
     expect(stats.positions[4]).toMatchObject({ appearanceCount: 1 });
     expect(stats.positions[4].appearanceCount).not.toBe(2);
-    expect(stats.bossEquipmentStats[0]).toMatchObject({ totalRecords: 3, equipmentCount: 3 });
+    expect(stats.bossEquipmentStats[0]).toMatchObject({ totalRecords: 1, equipmentCount: 3, drawCount: 3, reviewedOutcomeCount: 2 });
   });
 
   it('does not double-count unassigned manual draws when automatic receipts exist in the same round', () => {
@@ -340,5 +340,196 @@ describe('calculateTrialFlipStats', () => {
     expect(stats.knownPositionDrawCount).toBe(1);
     expect(stats.equipmentReviewedRecords).toBe(1);
     expect(stats.positions[1]).toMatchObject({ flipCount: 1, appearanceCount: 1 });
+  });
+
+  it('uses confirmed no-equipment outcomes but excludes only-identified automatic draws from the flip rate', () => {
+    const stats = calculateTrialFlipStats([
+      { ...createTrialRecord({ id: 'auto-no-evidence', source: 'auto', flippedIndex: 1 }), draws: [
+        { id: 'only-position', sourceKey: 'only-position', sequence: 1, receiptTime: 1, rewardItems: [], flippedIndex: 1, card1: '', card2: '', card3: '', card4: '', card5: '' },
+      ] },
+      createTrialRecord({ id: 'manual-no-equipment', source: 'manual', flippedIndex: 1 }),
+      createTrialRecord({ id: 'auto-hit', source: 'auto', card1: 'equip-1', flippedIndex: 1 }),
+    ]);
+    const boss = stats.bossEquipmentStats[0];
+    expect(stats.positions[0]).toMatchObject({ flipCount: 3, equipmentReviewCount: 2, flippedEquipmentCount: 1, flipEquipmentRate: 0.5, appearanceCount: 1, appearanceRate: 1 / 3 });
+    expect(stats.positions[1]).toMatchObject({ flipCount: 0, equipmentReviewCount: 0, flipEquipmentRate: 0, appearanceCount: 0 });
+    expect(boss).toMatchObject({ totalRecords: 3, drawCount: 3, reviewedOutcomeCount: 2, flippedEquipmentCount: 1 });
+    // 每个牌位用自己的“结果明确”次数作分母，2 号位没有任何明确结果，不能因为 0/0 被当成 0%。
+    expect(boss.positions[0]).toMatchObject({ flipCount: 3, equipmentReviewCount: 2, flippedEquipmentCount: 1, flippedEquipmentRate: 0.5 });
+    expect(boss.positions[1]).toMatchObject({ flipCount: 0, equipmentReviewCount: 0, flippedEquipmentRate: 0 });
+    expect(boss.bestFlipPosition?.position).toBe(1);
+    expect(boss.bestEquipmentPosition?.position).toBe(1);
+  });
+
+  it('does not create a zero-percent opportunity from appearance-only samples', () => {
+    const stats = calculateTrialFlipStats([createTrialRecord({ card5: 'equip-5', flippedIndex: 1 })]);
+    expect(stats.bestFlipPosition).toBeNull();
+    expect(stats.bestAppearancePosition?.position).toBe(5);
+    expect(stats.bossEquipmentStats[0].bestFlipPosition).toBeNull();
+    expect(stats.bossEquipmentStats[0].positions[4]).toMatchObject({ flipCount: 0, flippedEquipmentCount: 0, appearanceCount: 1 });
+  });
+
+  it('ranks by actual outcomes and does not double count multiple draws or accidentally handle unknown bosses', () => {
+    const records = [
+      createTrialRecord({ id: 'multi', bosses: ['甲', '乙', '丙'], source: 'auto', card1: 'parent-card', flippedIndex: 4, draws: [
+        { id: 'd1', sourceKey: 'd1', sequence: 1, receiptTime: 1, rewardItems: [], flippedIndex: 1, card1: 'hit-1', card2: '', card3: '', card4: '', card5: '' },
+        { id: 'd2', sourceKey: 'd2', sequence: 2, receiptTime: 2, rewardItems: [], flippedIndex: 2, card1: '', card2: '', card3: '', card4: '', card5: 'appearance-5' },
+        { id: 'd3', sourceKey: 'd3', sequence: 3, receiptTime: 3, rewardItems: [], flippedIndex: 5, card1: '', card2: '', card3: '', card4: '', card5: 'hit-5' },
+      ] }),
+      createTrialRecord({ id: 'other', bosses: ['乙', '甲', '丙'], card2: 'hit-2', flippedIndex: 2 }),
+      createTrialRecord({ id: 'unknown', bosses: ['', '甲', '丙'], card1: 'hit-1', flippedIndex: 1 }),
+    ];
+    const stats = calculateTrialFlipStats(records);
+    const key = getTrialBossSequenceKey(['甲', '乙', '丙'])!;
+    expect(key).not.toBeNull();
+    expect(stats.totalRecords).toBe(3);
+    expect(stats.positions[1]).toMatchObject({ flipCount: 2, equipmentReviewCount: 1, flippedEquipmentCount: 1, appearanceCount: 1, flipEquipmentRate: 1 });
+    expect(stats.bestFlipPosition?.position).toBe(1);
+    expect(stats.bossEquipmentStats[0].bosses).toEqual(['甲', '乙', '丙']);
+    expect(filterTrialFlipStatsByBoss(records, key)).toMatchObject({
+      totalRecords: 1, drawCount: 3,
+      positions: [
+        { flipCount: 1, flippedEquipmentCount: 1, appearanceCount: 1 },
+        { flipCount: 1, flippedEquipmentCount: 0, appearanceCount: 0 },
+        { flipCount: 0, appearanceCount: 0 },
+        { flipCount: 0, appearanceCount: 0 },
+        { flipCount: 1, flippedEquipmentCount: 1, appearanceCount: 2 },
+      ],
+    });
+    expect(filterTrialFlipStatsByBoss(records, null).totalRecords).toBe(3);
+    // 缺少 Boss 的记录不会按顺序被猜进任何组合。
+    expect(getTrialBossSequenceKey(['', '甲', '丙'])).toBeNull();
+    expect(stats.bossEquipmentStats).toHaveLength(2);
+    expect(stats.bossEquipmentStats.every(item => item.bosses.every(Boolean))).toBe(true);
+    expect(filterTrialFlipStatsByBoss(records, '甲\u001f乙\u001f丙').bossEquipmentStats).toHaveLength(1);
+  });
+
+  it('keeps per-position reviewed outcomes separate from their observation counts', () => {
+    const stats = calculateTrialFlipStats([
+      createTrialRecord({ id: 'hit-1', card1: 'equip-1', flippedIndex: 1 }),
+      createTrialRecord({ id: 'hit-2', card2: 'equip-2', flippedIndex: 2 }),
+      { ...createTrialRecord({ id: 'empty-draw', source: 'auto', card1: '', flippedIndex: 1 }), draws: [
+        { id: 'd1', sourceKey: 'd1', sequence: 1, receiptTime: 1, rewardItems: [], card1: '', card2: '', card3: '', card4: '', card5: '', source: 'auto', flippedIndex: 1 },
+        { id: 'd2', sourceKey: 'd2', sequence: 2, receiptTime: 2, rewardItems: [], card1: '', card2: '', card3: '', card4: '', card5: '', source: 'auto', flippedIndex: 1 },
+      ] },
+    ]);
+    expect(stats.positions[0]).toMatchObject({ flipCount: 3, equipmentReviewCount: 1, flippedEquipmentCount: 1, flipEquipmentRate: 1, appearanceCount: 1, appearanceRate: 1 / 4 });
+    expect(stats.positions[1]).toMatchObject({ flipCount: 1, equipmentReviewCount: 1, flippedEquipmentCount: 1, flipEquipmentRate: 1 });
+    expect(stats.bestFlipPosition?.position).toBe(1);
+    const boss = stats.bossEquipmentStats[0];
+    expect(boss.positions[0]).toMatchObject({ flipCount: 3, equipmentReviewCount: 1, flippedEquipmentCount: 1, flippedEquipmentRate: 1 });
+    expect(boss.positions[1]).toMatchObject({ flipCount: 1, equipmentReviewCount: 1, flippedEquipmentCount: 1, flippedEquipmentRate: 1 });
+    expect(boss.positions[2]).toMatchObject({ flipCount: 0, equipmentReviewCount: 0, flippedEquipmentRate: 0 });
+    expect(boss.bestFlipPosition?.position).toBe(1);
+  });
+
+  it('lists groups without equipment and groups with only identified draws for filtering', () => {
+    const records = [
+      createTrialRecord({ id: 'miss', bosses: ['甲', '乙', '丙'], flippedIndex: 1, source: 'manual' }),
+      createTrialRecord({ id: 'hit', bosses: ['甲', '丙', '乙'], card3: 'equip-3', flippedIndex: 3 }),
+      createTrialRecord({ id: 'unobserved', bosses: ['丙', '乙', '甲'], flippedIndex: 4 }),
+    ];
+    const stats = calculateTrialFlipStats(records);
+    expect(stats.bossEquipmentStats).toHaveLength(3);
+    const noEquipment = stats.bossEquipmentStats.find(item => item.bosses[0] === '甲' && item.bosses[2] === '丙');
+    expect(noEquipment).toMatchObject({ totalRecords: 1, drawCount: 1, reviewedOutcomeCount: 1, flippedEquipmentCount: 0, equipmentCount: 0 });
+    expect(noEquipment?.bestFlipPosition?.position).toBe(1);
+    expect(noEquipment?.bestEquipmentPosition).toBeNull();
+    const unobserved = stats.bossEquipmentStats.find(item => item.bosses[0] === '丙');
+    expect(unobserved?.bestFlipPosition).toBeNull();
+    const noDataKey = getTrialBossSequenceKey(['乙', '甲', '丙'])!;
+    expect(filterTrialFlipStatsByBoss(records, noDataKey)).toMatchObject({ totalRecords: 0, drawCount: 0, bossEquipmentStats: [] });
+    expect(filterTrialFlipStatsByBoss(records, unobserved!.bossKey)).toMatchObject({ totalRecords: 1, knownPositionDrawCount: 1 });
+  });
+
+  it('prefers reviewed misses over positions with no reviewed outcome, and formats rates accurately', () => {
+    const stats = calculateTrialFlipStats([
+      createTrialRecord({ id: 'miss-1', flippedIndex: 1, source: 'manual' }),
+      createTrialRecord({ id: 'unreviewed-2', flippedIndex: 2, source: 'auto' }),
+      createTrialRecord({ id: 'miss-3', flippedIndex: 3, source: 'manual' }),
+      createTrialRecord({ id: 'auto-hit-unrecorded', card1: 'equip-1', flippedIndex: 1, source: 'auto' }),
+    ]);
+    expect(stats.bestFlipPosition?.position).toBe(1);
+    expect(stats.bossEquipmentStats[0].bestFlipPosition?.position).toBe(1);
+    expect(formatTrialEquipmentRate(0, 0)).toBe('—');
+    expect(formatTrialEquipmentRate(1 / 3, 3)).toBe('33.3%');
+    expect(formatTrialBossSequence(['寅', '叶冬辰', '韦柔丝'])).toBe('1.寅  2.叶冬辰  3.韦柔丝');
+  });
+
+  it('counts manually cleared and automatic positive positions only when no manual draws preempt them', () => {
+    const stats = calculateTrialFlipStats([
+      { ...createTrialRecord({ id: 'cleared', source: 'auto', card1: '', flippedIndex: 1 }), draws: [
+        { id: 'cleared-draw', sourceKey: 'cleared-draw', sequence: 1, receiptTime: 1, rewardItems: [], card1: '', card2: '', card3: '', card4: '', card5: '', flippedIndex: 1, source: 'auto', manualEquipmentCardIndexes: [1] },
+        { id: 'positive-draw', sourceKey: 'positive-draw', sequence: 2, receiptTime: 2, rewardItems: [], card1: '', card2: 'equip-2', card3: '', card4: '', card5: '', flippedIndex: 2, source: 'auto', manualEquipmentCardIndexes: [2] },
+      ] },
+      { ...createTrialRecord({ id: 'mixed-source', source: 'auto', card3: 'parent-card', flippedIndex: 3 }), draws: [
+        { id: 'manual-source', sourceKey: 'manual-source', sequence: 1, receiptTime: 1, rewardItems: [], card1: '', card2: '', card3: 'manual-card', card4: '', card5: '', flippedIndex: 3, source: 'manual' },
+        { id: 'automatic-source', sourceKey: 'automatic-source', sequence: 2, receiptTime: 2, rewardItems: [], card1: '', card2: '', card3: 'auto-card', card4: '', card5: '', flippedIndex: 3, source: 'auto' },
+      ] },
+    ]);
+    expect(stats.positions[0]).toMatchObject({ flipCount: 1, equipmentReviewCount: 1, flippedEquipmentCount: 0 });
+    expect(stats.positions[1]).toMatchObject({ flipCount: 1, equipmentReviewCount: 1, flippedEquipmentCount: 1 });
+    expect(stats.positions[2]).toMatchObject({ flipCount: 1, equipmentReviewCount: 1, flippedEquipmentCount: 1 });
+    expect(stats.totalRecords).toBe(2);
+    expect(stats.equipmentReviewedRecords).toBe(3);
+    expect(stats.bossEquipmentStats[0]).toMatchObject({ totalRecords: 2, drawCount: 3, reviewedOutcomeCount: 3, flippedEquipmentCount: 2 });
+  });
+
+  it('recommends the position where equipment appears most often for the same boss order', () => {
+    const records = [
+      createTrialRecord({ id: 'history-1', card1: 'equip-1', card3: 'equip-3', flippedIndex: 1 }),
+      createTrialRecord({ id: 'history-2', card3: 'equip-3b', card1: 'equip-1', flippedIndex: 2 }),
+      createTrialRecord({ id: 'history-3', card3: 'equip-3c', flippedIndex: 4 }),
+      createTrialRecord({ id: 'other-boss', bosses: ['丙', '乙', '甲'], card5: 'equip-5', flippedIndex: 5 }),
+    ];
+
+    const advice = getTrialBossFlipAdvice(records, ['一号', '二号', '三号']);
+    expect(advice).not.toBeNull();
+    expect(advice?.recommendedPosition).toBe(3);
+    expect(advice?.bestEquipmentPosition).toMatchObject({
+      position: 3,
+      appearanceCount: 3,
+      appearanceRate: 1,
+    });
+    expect(advice?.sampleRecordCount).toBe(3);
+    // 翻中率最高的位置单独保留，供界面同时解释两个口径。
+    expect(advice?.bestFlipPosition).toBeTruthy();
+  });
+
+  it('excludes the current run from its own advice', () => {
+    const records = [
+      createTrialRecord({ id: 'history-1', card2: 'equip-2', flippedIndex: 2 }),
+      createTrialRecord({ id: 'history-2', card2: 'equip-2b', flippedIndex: 3 }),
+      createTrialRecord({ id: 'current', card1: 'equip-1', flippedIndex: 1 }),
+    ];
+
+    expect(getTrialBossFlipAdvice(records, ['一号', '二号', '三号'])?.recommendedPosition).toBe(2);
+    expect(getTrialBossFlipAdvice(records, ['一号', '二号', '三号'], ['current'])?.recommendedPosition).toBe(2);
+    expect(getTrialBossFlipAdvice(records, ['一号', '二号', '三号'], ['history-1', 'history-2'])?.recommendedPosition).toBe(1);
+    expect(getTrialBossFlipAdvice(records, ['一号', '二号', '三号'], ['history-1', 'history-2', 'current']))
+      .toMatchObject({ drawCount: 0, recommendedPosition: null, bestEquipmentPosition: null, bestFlipPosition: null });
+  });
+
+  it('returns no suggestion when any boss is unknown or there is no sample', () => {
+    const records = [createTrialRecord({ id: 'history', card2: 'equip-2', flippedIndex: 2 })];
+
+    expect(getTrialBossFlipAdvice(records, ['一号', '二号', ''])).toBeNull();
+    expect(getTrialBossFlipAdvice(records, ['一号', '二号', '三号', '四号'])).toBeNull();
+    expect(getTrialBossFlipAdvice(records, ['戊', '己', '庚'])).toMatchObject({
+      recommendedPosition: null,
+      sampleRecordCount: 0,
+      drawCount: 0,
+    });
+  });
+
+  it('does not treat unconfirmed records as advice samples', () => {
+    const records = [
+      createTrialRecord({ id: 'pending', status: 'pending', card1: 'equip-1', flippedIndex: 1 }),
+      createTrialRecord({ id: 'confirmed', card4: 'equip-4', flippedIndex: 4 }),
+    ];
+
+    const advice = getTrialBossFlipAdvice(records, ['一号', '二号', '三号']);
+    expect(advice?.sampleRecordCount).toBe(1);
+    expect(advice?.recommendedPosition).toBe(4);
   });
 });

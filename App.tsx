@@ -55,6 +55,10 @@ import { isSameRaidList, readWeeklyRaidCache, saveWeeklyRaidCache } from './serv
 import { hydrateJx3boxCache } from './services/jx3boxCache';
 import { warn } from '@tauri-apps/plugin-log';
 import { toast } from './utils/toastManager';
+import { getTrialBossFlipAdvice, getTrialBossSequenceKey } from './utils/trialFlipStats';
+import { formatTrialFlipAdviceText } from './utils/trialFlipAdvice';
+import { isConfirmedTrialRecord } from './utils/trialRecordUtils';
+import { trialRecordNeedsReview } from './utils/trialReviewState';
 
 const ConfigManagerModal = lazy(async () => import('./components/ConfigManagerModal').then(module => ({ default: module.ConfigManagerModal })));
 
@@ -335,6 +339,36 @@ function App() {
       toast.error('重新加载试炼记录失败');
     }
   }, []);
+
+  // 自动扫描写入新的通关记录后，如果三个 Boss 都已识别且这一轮还需要翻牌，
+  // 在应用内提示一次建议先翻的牌位。历史记录在首次加载时只登记、不提醒。
+  const seenTrialRecordIdsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!isInitialized) return;
+    const currentRecords = trialRecords;
+    if (seenTrialRecordIdsRef.current === null) {
+      seenTrialRecordIdsRef.current = new Set(currentRecords.map(record => record.id));
+      return;
+    }
+
+    const seenIds = seenTrialRecordIdsRef.current;
+    const newRecords = currentRecords.filter(record => !seenIds.has(record.id));
+    newRecords.forEach(record => seenIds.add(record.id));
+
+    newRecords.forEach(record => {
+      if (!isConfirmedTrialRecord(record)) return;
+      if (!getTrialBossSequenceKey(record.bosses)) return;
+      if (!trialRecordNeedsReview(record)) return;
+      const roleRecords = currentRecords.filter(item => item.roleId === record.roleId);
+      const advice = getTrialBossFlipAdvice(roleRecords, record.bosses, [record.id]);
+      if (!advice) return;
+      const bossNames = record.bosses.map(boss => boss.trim()).join('、');
+      toast.info(
+        `${record.roleName} 新一轮试炼已识别（${bossNames}）：${formatTrialFlipAdviceText(advice)}`,
+        advice.recommendedPosition ? 15000 : 8000,
+      );
+    });
+  }, [isInitialized, trialRecords]);
 
   const {
     trialInProgressList,

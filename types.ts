@@ -229,6 +229,11 @@ export interface TrialFlipPositionStats {
 
 export interface TrialBossEquipmentPositionStats {
   position: number;
+  flipCount: number;
+  /** 该位置已明确装备结果的翻牌样本数，用作翻中率分母。 */
+  equipmentReviewCount: number;
+  flippedEquipmentCount: number;
+  flippedEquipmentRate: number;
   appearanceCount: number;
   appearanceRate: number;
 }
@@ -237,9 +242,29 @@ export interface TrialBossEquipmentStats {
   bossKey: string;
   bosses: [string, string, string];
   totalRecords: number;
+  drawCount: number;
+  /** 有明确无装备证据或翻中装备的翻牌结果数。 */
+  reviewedOutcomeCount: number;
+  /** 翻中装备的次数；可能与同一牌面的外观出现次数不同。 */
+  flippedEquipmentCount: number;
   equipmentCount: number;
   positions: TrialBossEquipmentPositionStats[];
   bestEquipmentPosition: TrialBossEquipmentPositionStats | null;
+  bestFlipPosition: TrialBossEquipmentPositionStats | null;
+}
+
+/** 针对某组三关 Boss 的下一张翻牌位建议。 */
+export interface TrialBossFlipAdvice {
+  bossKey: string;
+  bosses: [string, string, string];
+  /** 参与建议计算的已确认轮次数。 */
+  sampleRecordCount: number;
+  /** 该组合下已知牌位的翻牌样本数，用作牌面出现率分母。 */
+  drawCount: number;
+  /** 牌面出现率最高的牌位；没有牌面样本时为 null。 */
+  recommendedPosition: number | null;
+  bestEquipmentPosition: TrialBossEquipmentPositionStats | null;
+  bestFlipPosition: TrialBossEquipmentPositionStats | null;
 }
 
 export interface TrialFlipStatsSummary {
@@ -248,7 +273,7 @@ export interface TrialFlipStatsSummary {
   drawCount: number;
   /** 已确认翻牌位的明细数。 */
   knownPositionDrawCount: number;
-  /** 已确认牌位的样本数，用作装备出现率和 Boss 统计的分母。 */
+  /** 已确认牌位的翻牌样本数，用作位置露出率和 Boss 位置露出率的分母。 */
   equipmentReviewedRecords: number;
   positions: TrialFlipPositionStats[];
   bestFlipPosition: TrialFlipPositionStats | null;

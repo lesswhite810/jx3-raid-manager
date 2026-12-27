@@ -99,6 +99,7 @@ export interface TrialFlipSample {
    * 缺失来源的历史子项沿用自动收据兼容行为。
    */
   source?: 'manual' | 'auto';
+  manualEquipmentCardIndexes?: number[];
 }
 
 type TrialRecordWithDraws = TrialRecordLike & {
@@ -208,6 +209,14 @@ export const isTrialEquipmentAppearanceReviewed = (record: TrialRecordLike): boo
 /** 只有已确认牌位的单次翻牌才可进入概率统计。 */
 export const isTrialFlipSampleEquipmentAppearanceReviewed = (sample: TrialFlipSample): boolean => {
   return hasRecordedTrialFlipSample(sample);
+};
+/** 只有人工录入/清空或翻中实物的明确记录才可作为无装备样本。 */
+export const isTrialFlipSampleEquipmentOutcomeReviewed = (sample: TrialFlipSample): boolean => {
+  return hasRecordedTrialFlipSample(sample) && (
+    Boolean(getTrialCardEquipmentId(sample, sample.flippedIndex))
+    || (Array.isArray(sample.manualEquipmentCardIndexes)
+      && sample.manualEquipmentCardIndexes.includes(sample.flippedIndex))
+  );
 };
 
 export const getTrialRecordEquipmentEntries = (record: TrialCardRecordLike): TrialRecordEquipmentEntry[] => {

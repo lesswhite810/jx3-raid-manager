@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Account, TrialDraw, TrialPlaceRecord } from '../types';
-import { Package, Check, X, AlertCircle, Layers, Trophy, Save, HelpCircle } from 'lucide-react';
+import { Package, Check, X, AlertCircle, Layers, Trophy, Save, HelpCircle, Sparkles } from 'lucide-react';
 import { TrialEquipmentCatalogState, TrialEquipmentPicker } from './TrialEquipmentPicker';
 import { generateUUID } from '../utils/uuid';
 import { toast } from '../utils/toastManager';
@@ -10,7 +10,8 @@ import { getTrialEquipments, JX3Equip, JX3EquipMagicType } from '../services/jx3
 import { db } from '../services/db';
 import { DateTimePicker } from './DateTimePicker';
 import { getBaseServerName } from '../utils/serverUtils';
-import { findTrialBossEquipmentStats } from '../utils/trialFlipStats';
+import { findTrialBossEquipmentStats, getTrialBossFlipAdvice } from '../utils/trialFlipStats';
+import { describeTrialFlipAdvice, formatTrialFlipAdviceText } from '../utils/trialFlipAdvice';
 import {
     deriveTrialEquipmentLevelRange,
     getTrialEquipmentLevelRange,
@@ -778,7 +779,7 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
 
         return findTrialBossEquipmentStats(records, [boss1, boss2, boss3]);
     }, [records, boss1, boss2, boss3]);
-    const suggestedEquipmentPosition = selectedBossEquipmentStats?.bestEquipmentPosition?.position ?? null;
+    const suggestedFlipPosition = selectedBossEquipmentStats?.bestFlipPosition?.position ?? null;
 
     const roleRecords = useMemo(() => {
         const roleId = initialRole?.id || selectedRoleId;
@@ -792,7 +793,18 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
         return findTrialBossEquipmentStats(roleRecords, [boss1, boss2, boss3]);
     }, [roleRecords, boss1, boss2, boss3, initialRole?.id, selectedRoleId]);
 
-    const suggestedEquipmentPositionForRole = selectedBossEquipmentStatsForRole?.bestEquipmentPosition?.position ?? null;
+    const suggestedFlipPositionForRole = selectedBossEquipmentStatsForRole?.bestFlipPosition?.position ?? null;
+
+    // 确认自动记录时，弹窗里不展示牌面（翻牌明细受保护），所以把“哪个位置
+    // 出现装备概率最高”直接写在 Boss 选择下方。计算时排除当前这一轮自身。
+    const bossFlipAdvice = useMemo(() => {
+        if (!boss1 || !boss2 || !boss3) return null;
+        return getTrialBossFlipAdvice(
+            records,
+            [boss1, boss2, boss3],
+            initialRecord ? [initialRecord.id] : [],
+        );
+    }, [records, boss1, boss2, boss3, initialRecord]);
 
     if (!isOpen) return null;
 
@@ -931,6 +943,19 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                         </div>
                     </div>
 
+                    {bossFlipAdvice && (
+                        <div
+                            role="status"
+                            className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 text-sm ${bossFlipAdvice.recommendedPosition
+                                ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong'
+                                : 'border-base bg-base/40 text-muted'}`}
+                            title={describeTrialFlipAdvice(bossFlipAdvice)}
+                        >
+                            <Sparkles className="mt-0.5 h-4 w-4 flex-shrink-0" />
+                            <span className="min-w-0">{formatTrialFlipAdviceText(bossFlipAdvice)}</span>
+                        </div>
+                    )}
+
                     {/* Cards Section */}
                     {hasProtectedDraws ? (
                         <div className="rounded-lg border border-ds-success-soft bg-ds-success-soft px-3 py-3 text-sm text-ds-success-strong">
@@ -995,21 +1020,14 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                                 点卡牌补录装备，点卡下方按钮选牌位
                             </div>
                         </div>
-                        {canEditManualDraws && flipIndex === 0 && (
-                            <div className="flex items-start gap-2 rounded-lg border border-ds-warning-soft bg-ds-warning-soft px-3 py-2 text-xs text-ds-warning-strong" role="status">
-                                <HelpCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                                <span>还没选「这次翻开的是第几张牌」。点任意一张卡下方的「标记翻开」即可，补录装备时点卡也会自动选中。</span>
-                            </div>
-                        )}
-
                         <div className="grid grid-cols-5 gap-3">
                             {[1, 2, 3, 4, 5].map(idx => {
                                 const itemId = cardItems[idx];
                                 const isFlipped = flipIndex === idx;
                                 const hasItem = itemId && itemId.trim().length > 0;
                                 const equipData = hasItem ? getEquipForCard(itemId) : null;
-                                const isSuggestedEquipmentPosition = suggestedEquipmentPosition === idx;
-                                const isSuggestedEquipmentPositionForRole = suggestedEquipmentPositionForRole === idx;
+                                const isSuggestedFlipPosition = suggestedFlipPosition === idx;
+                                const isSuggestedFlipPositionForRole = suggestedFlipPositionForRole === idx;
 
                                 return (
                                     <div key={idx} className="flex flex-col gap-2 group/card">
@@ -1018,20 +1036,20 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                                             type="button"
                                             onClick={() => handleCardClick(idx)}
                                             title={
-                                                isSuggestedEquipmentPosition && isSuggestedEquipmentPositionForRole
-                                                    ? `全部记录与当前角色该 Boss 顺序出装备最多：${idx}号位`
-                                                    : isSuggestedEquipmentPosition
-                                                        ? `全部记录中该 Boss 顺序出装备最多：${idx}号位`
-                                                        : isSuggestedEquipmentPositionForRole
-                                                            ? `当前角色该 Boss 顺序出装备最多：${idx}号位`
+                                                isSuggestedFlipPosition && isSuggestedFlipPositionForRole
+                                                    ? `全部记录与当前角色该 Boss 顺序翻中率最高：${idx}号位`
+                                                    : isSuggestedFlipPosition
+                                                        ? `全部记录中该 Boss 顺序翻中率最高：${idx}号位`
+                                                        : isSuggestedFlipPositionForRole
+                                                            ? `当前角色该 Boss 顺序翻中率最高：${idx}号位`
                                                             : undefined
                                             }
                                             className={`
                                                 relative w-full aspect-[3/4] rounded-card border-2 p-0 flex flex-col items-center justify-start overflow-hidden
                                                 transition-colors duration-200
-                                                ${isSuggestedEquipmentPosition
+                                                ${isSuggestedFlipPosition
                                                     ? 'bg-ds-success-soft/80 dark:bg-ds-success-soft/20 border-ds-success dark:border-ds-success border-solid'
-                                                    : isSuggestedEquipmentPositionForRole
+                                                    : isSuggestedFlipPositionForRole
                                                         ? 'bg-ds-info-soft/80 border-ds-info border-solid'
                                                         : hasItem
                                                             ? 'bg-surface border-ds-border'
@@ -1048,13 +1066,13 @@ export const AddTrialRecordModal: React.FC<AddTrialRecordModalProps> = ({
                                                 {idx}
                                             </div>
 
-                                            {isSuggestedEquipmentPosition && (
+                                            {isSuggestedFlipPosition && (
                                                 <div className="absolute left-1.5 top-1.5 z-30 rounded border border-ds-success/40 bg-ds-success-soft px-1.5 py-0.5 text-ds-xs font-bold text-ds-success-strong dark:border-ds-success dark:bg-ds-success-soft/70 dark:text-ds-success-strong">
-                                                    高发
+                                                    高翻中
                                                 </div>
                                             )}
-                                            {isSuggestedEquipmentPositionForRole && (
-                                                <div className={`absolute z-30 rounded border border-ds-info bg-ds-info-soft px-1.5 py-0.5 text-ds-xs font-bold text-ds-info-strong ${isSuggestedEquipmentPosition ? 'left-1.5 top-6' : 'left-1.5 top-1.5'}`}>
+                                            {isSuggestedFlipPositionForRole && (
+                                                <div className={`absolute z-30 rounded border border-ds-info bg-ds-info-soft px-1.5 py-0.5 text-ds-xs font-bold text-ds-info-strong ${isSuggestedFlipPosition ? 'left-1.5 top-6' : 'left-1.5 top-1.5'}`}>
                                                     角色
                                                 </div>
                                             )}

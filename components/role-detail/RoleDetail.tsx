@@ -395,6 +395,7 @@ const RoleDetailContent: React.FC<RoleDetailContentProps> = ({
         onClose={() => setShowFlipStats(false)}
         roleName={displayName}
         server={displayServer}
+        records={allRoleTrialRecords}
         stats={trialFlipStats}
       />
     </div>

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { TrialPlaceRecord, Account, Config, Season } from '../types';
-import { Trophy, Check, Target, Search, X, BarChart3, Clock } from 'lucide-react';
+import { Trophy, Check, Target, Search, X, BarChart3, Clock, Sparkles } from 'lucide-react';
 import { AddTrialRecordModal } from './AddTrialRecordModal';
 import { TrialRoleRecordsModal } from './TrialRoleRecordsModal';
 import { TrialFlipStatsModal } from './TrialFlipStatsModal';
@@ -11,6 +11,7 @@ import { filterRaidRoles, getClientAccountNote } from '../utils/raidRoleUtils';
 import { SectIcon } from './SectIcon';
 import { calculateTrialFlipStats } from '../utils/trialFlipStats';
 import { isConfirmedTrialRecord } from '../utils/trialRecordUtils';
+import { describeTrialFlipAdvice, formatTrialFlipAdviceText, getLatestTrialFlipAdviceCandidate } from '../utils/trialFlipAdvice';
 import {
     getTrialWeeklyDrawProgress,
     TRIAL_WEEKLY_DRAW_TARGET,
@@ -206,6 +207,14 @@ export const TrialPlaceManager: React.FC<TrialPlaceManagerProps> = ({
         return stats;
     }, [allRoles, records]);
 
+    const roleFlipAdvice = useMemo(() => {
+        const advice = new Map<string, ReturnType<typeof getLatestTrialFlipAdviceCandidate>>();
+        allRoles.forEach(role => {
+            advice.set(role.id, getLatestTrialFlipAdviceCandidate(records, role.id));
+        });
+        return advice;
+    }, [allRoles, records]);
+
     const sortedRoles = useMemo(() => {
         const sorted = [...allRoles];
         sorted.sort((a, b) => {
@@ -398,6 +407,7 @@ export const TrialPlaceManager: React.FC<TrialPlaceManagerProps> = ({
                             const pendingReviewDescription = pendingCount > 0
                                 ? `本周存在 ${pendingCount} 条待确认试炼记录`
                                 : undefined;
+                            const flipAdviceCandidate = roleFlipAdvice.get(role.id) ?? null;
 
                             // 卡片 / 按钮样式统一由 utils/cardStatusStyles.ts 提供，
                             // 与团队副本、百战共用同一份映射。
@@ -505,6 +515,18 @@ export const TrialPlaceManager: React.FC<TrialPlaceManagerProps> = ({
                                         accountNote={role.accountNote}
                                     />
 
+                                    {flipAdviceCandidate && (
+                                        <div
+                                            className={`mt-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${flipAdviceCandidate.advice.recommendedPosition
+                                                ? 'border-ds-success-soft bg-ds-success-soft text-ds-success-strong'
+                                                : 'border-base bg-base text-muted'}`}
+                                            title={describeTrialFlipAdvice(flipAdviceCandidate.advice)}
+                                        >
+                                            <Sparkles className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
+                                            <span className="min-w-0">{formatTrialFlipAdviceText(flipAdviceCandidate.advice)}</span>
+                                        </div>
+                                    )}
+
                                     {/* Action Buttons */}
                                     <div className="mt-3 grid grid-cols-3 gap-2">
                                         <button
@@ -574,6 +596,7 @@ export const TrialPlaceManager: React.FC<TrialPlaceManagerProps> = ({
                         onClose={() => setViewFlipStatsRole(null)}
                         roleName={viewFlipStatsRole.name}
                         server={viewFlipStatsRole.server}
+                        records={records.filter(record => record.roleId === viewFlipStatsRole.id)}
                         stats={roleFlipStats.get(viewFlipStatsRole.id) || calculateTrialFlipStats([])}
                     />
                 )
