@@ -1,7 +1,8 @@
 # JX3 Raid Manager 项目上下文
 
 > 给 AI 编码代理 / 新成员 / 跨项目协作者 看的业务背景
-> 最后整理：2026-09-11 · 反映 v2.2.2 发布后、v2.2.3 开发中的仓库现状
+> 最后整理：2026-12-28 · 反映 v2.2.16 发布后的仓库现状
+> 易变信息（组件 / 脚本数量、文件行数、当前版本号）已不再逐条列出，需要时以仓库实际为准。
 
 ## 📚 上手必读（先看这几份）
 
@@ -79,7 +80,7 @@ JX3 Raid Manager (剑网三副本管家) 是一个专为《剑网三》玩家设
 11. **跨角色设置同步（v2.2.2 起）** —— `components/CharSyncModal.tsx` + `services/charSync.ts`
     - 把一个角色的界面布局 / 快捷键 / 聊天自定义 / 插件设置复制到其他角色
     - 同步前自动备份原角色设置，可一键回滚
-    - 回滚标记存于 SQLite `char_sync_rollback_marks` 表（V18），前端不读 localStorage
+    - 回滚标记存于 SQLite `char_sync_rollback_marks` 表，前端不读 localStorage
 
 ## 技术栈
 
@@ -89,12 +90,12 @@ JX3 Raid Manager (剑网三副本管家) 是一个专为《剑网三》玩家设
 - **图标**: Lucide React
 - **图表**: Recharts
 - **桌面端**: **Tauri 2**（Rust 后端）—— `src-tauri/`
-- **数据存储**: **SQLite**（`rusqlite` bundled，schema **V18**，v1 → v18 完整迁移链）
+- **数据存储**: **SQLite**（`rusqlite` bundled，schema 版本见 `src-tauri/src/db.rs` 的 `CURRENT_SCHEMA_VERSION`，当前 V28，含 v1 → v28 完整迁移链）
   - localStorage 仅保留两类用途：主题偏好、旧版（v2.1.x 之前）数据迁移的读取来源与迁移标记
   - **IndexedDB 已完全移除**（全仓库 0 处引用），不要再按 IndexedDB 设计新功能
 - **数据源**: JX3Box API（试炼之地翻牌装备 + 材料成交聚合估价）+ 茗伊插件 chatlog（副本自动扫描）+ 游戏安装目录（账号 / 角色 / 装分）
 
-## 目录结构（截至 2026-09-11）
+## 目录结构
 
 ```
 jx3-raid-manager/
@@ -105,9 +106,9 @@ jx3-raid-manager/
 ├── constants.ts                 # 全局常量
 ├── types.ts                     # TypeScript 类型定义（共享）
 │
-├── components/                  # 40 个 React 组件 + config-panels/ 7 个
+├── components/                  # React 组件（含 config-panels/ 子目录）
 │   ├── Dashboard.tsx
-│   ├── AccountManager.tsx       # 1852 行 · 全仓最大组件
+│   ├── AccountManager.tsx       # 全仓最大组件
 │   ├── AddAccountModal.tsx
 │   ├── AddRoleModal.tsx
 │   ├── AddRecordModal.tsx       # 添加副本记录
@@ -156,10 +157,15 @@ jx3-raid-manager/
 │   └── ThemeContext.tsx         # 主题管理
 │
 ├── hooks/                       # 自定义 Hooks
-│   └── useDropScanner.ts
+│   ├── useDropScanner.ts        # 自动扫描轮询
+│   ├── useCancellableEffect.ts
+│   ├── useRoleDetailData.ts
+│   ├── useRoleEquipment.ts
+│   └── useTrialSeasonProgress.ts
 │
-├── services/                    # 业务逻辑（15 个 + 1 个测试）
+├── services/                    # 业务逻辑 + 数据访问
 │   ├── db.ts                    # 数据访问层（IPC 经 services/invoke.ts）
+│   ├── invoke.ts                # IPC 唯一出口（invokeCommand / isTauriRuntime）
 │   ├── charSync.ts              # 跨角色设置同步
 │   ├── migration.ts             # localStorage 旧数据 → SQLite 迁移
 │   ├── dropScanner.ts           # 自动扫描核心
@@ -174,7 +180,7 @@ jx3-raid-manager/
 │   ├── mockInvoke.ts            # 测试 mock
 │   └── accountDirectoryCleanup.test.ts
 │
-├── utils/                       # 工具函数（20 个 + 12 个测试）
+├── utils/                       # 纯工具函数（多数配有同名 .test.ts）
 │   ├── cooldownManager.ts       # 副本 CD
 │   ├── bossCooldownManager.ts   # BOSS CD
 │   ├── goldFormat.ts            # 金额「砖 / 金」格式化
@@ -204,20 +210,20 @@ jx3-raid-manager/
 │   │   └── kungfuData.ts        # ⚠️ 自动生成（vite-plugin-kungfu-data），勿手改
 │   └── tauri.d.ts               # Tauri 命令类型
 │
-├── scripts/                     # 构建 / 发版 / 一次性维护脚本（36 个）
+├── scripts/                     # 构建 / 发版 / 维护脚本
 │   ├── run-tauri.mjs            # npm run tauri 入口（快速本地 release 配置）
 │   ├── update-release-notes.mjs # npm run release:notes
 │   ├── prepare-next-version.mjs # npm run version:prepare
 │   └── …                        # 其余为设计系统统一、数据迁移等一次性脚本
 │
-├── specs/                       # 设计规范（5 份，入库）
+├── specs/                       # 设计规范（入库）
 │   ├── README.md
 │   ├── design-tokens.md         # 唯一 token 真值源（v2.2.0 沉香褐）
 │   ├── scraps-boss-design.md    # 散件老板业务规则
 │   ├── scraps-boss-ui-optimization.md
 │   └── season_design.md         # 赛季系统
 │
-├── release-notes/               # 版本说明（53 个 + README 索引）
+├── release-notes/               # 版本说明 + README 索引
 │   ├── README.md                # 索引
 │   └── vX.Y.Z.md
 │
@@ -226,11 +232,11 @@ jx3-raid-manager/
 │   ├── tauri.conf.json
 │   ├── nsis/                    # 安装器定制（hooks.nsh / SimpChinese.nsh）
 │   └── src/
-│       ├── main.rs              # 317 行 · 只做插件装配与命令注册
-│       ├── db.rs                # ⭐ 5523 行 · 约 80 个 db_* 命令 + schema V18
+│       ├── main.rs              # 只做插件装配与命令注册
+│       ├── db.rs                # ⭐ 约 80 个 db_* 命令 + CURRENT_SCHEMA_VERSION
 │       ├── db/
 │       │   ├── migration.rs     # 迁移调度
-│       │   ├── migrations/      # v1.rs … v18.rs
+│       │   ├── migrations/      # v1.rs … v28.rs
 │       │   ├── upgrade_tests.rs # 升级测试（依赖 APPDATA 环境变量）
 │       │   └── static_*.json    # 预制副本 / 赛季 / 版本数据
 │       ├── mingyi/              # 茗伊插件 chatlog 解析（自动扫描核心）
@@ -251,7 +257,7 @@ jx3-raid-manager/
 ├── postcss.config.js
 ├── tailwind.config.js           # 含 ds-* 主题扩展
 ├── vite.config.ts               # 含 vite-plugin-kungfu-data
-├── package.json                 # 当前开发版 2.2.3
+├── package.json                 # 版本需与 Cargo.toml / tauri.conf.json 同步
 └── AGENTS.md                    # AI 编码代理红线
 ```
 

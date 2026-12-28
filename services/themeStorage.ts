@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invokeCommand, isTauriRuntime } from './invoke';
 
 /**
  * 主题类型
@@ -28,7 +28,7 @@ const BROWSER_THEME_KEY = 'jx3_theme_config';
 const THEME_CACHE_KEY = 'jx3_theme_cache';
 const DEFAULT_CONFIG: ThemeConfig = { theme: DEFAULT_THEME };
 
-const isTauriEnv = (): boolean => typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
+const isTauriEnv = isTauriRuntime;
 
 /**
  * 兼容旧版主题值（minimal → original；任何非法值 → DEFAULT_THEME）
@@ -78,7 +78,7 @@ export const loadThemeConfig = async (): Promise<ThemeConfig> => {
             return { theme: normalizeTheme(parsed.theme) };
         }
 
-        const stored = await invoke<string | null>('get_theme');
+        const stored = await invokeCommand<string | null>('get_theme');
         if (!stored) return DEFAULT_CONFIG;
         return { theme: normalizeTheme(stored) };
     } catch (error) {
@@ -100,7 +100,7 @@ export const saveThemeConfig = async (config: ThemeConfig): Promise<void> => {
             return;
         }
 
-        await invoke<void>('set_theme', { theme: config.theme });
+        await invokeCommand<void>('set_theme', { theme: config.theme });
     } catch (error) {
         console.error('Failed to save theme config:', error);
         // 不抛出错误，避免阻塞 UI 切换；下次启动会自动回退到默认

@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invokeCommand, isTauriRuntime } from './invoke';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-shell';
 import { UpdateCheckResult, UpdateProgressPayload, UpdateRuntimeInfo } from '../types';
@@ -11,7 +11,7 @@ const normalizeCheckResult = (result: UpdateCheckResult): UpdateCheckResult => (
   body: normalizeReleaseNotes(result.body)
 });
 
-const isTauriEnv = (): boolean => typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
+const isTauriEnv = isTauriRuntime;
 
 const browserRuntimeInfo = (): UpdateRuntimeInfo => ({
   currentVersion: 'dev',
@@ -29,7 +29,7 @@ class UpdaterService {
       return browserRuntimeInfo();
     }
 
-    return invoke<UpdateRuntimeInfo>('updater_get_runtime_info');
+    return invokeCommand<UpdateRuntimeInfo>('updater_get_runtime_info');
   }
 
   async check(): Promise<UpdateCheckResult> {
@@ -44,7 +44,7 @@ class UpdaterService {
       };
     }
 
-    const result = await invoke<UpdateCheckResult>('updater_check');
+    const result = await invokeCommand<UpdateCheckResult>('updater_check');
     return normalizeCheckResult(result);
   }
 
@@ -60,7 +60,7 @@ class UpdaterService {
     });
 
     try {
-      await invoke('updater_download_and_install');
+      await invokeCommand('updater_download_and_install');
     } finally {
       await unlisten();
     }
