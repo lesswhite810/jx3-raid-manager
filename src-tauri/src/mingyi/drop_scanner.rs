@@ -4437,6 +4437,10 @@ fn collect_income_candidates(
                 return None;
             }
             let (gold, silver, copper) = parse_money_from_msg(&record.msg)?;
+            // 低于 10 金的小额到账不作为工资候选，避免零钱导致整场收入待核对。
+            if gold < 10 {
+                return None;
+            }
             // 首领击杀奖励固定 10 金，不是可分配收入。
             if gold == BOSS_KILL_REWARD_GOLD && silver == 0 && copper == 0 {
                 return None;
@@ -13663,6 +13667,38 @@ mod tests {
         foreign.identity_verified = false;
         let filtered = collect_income_candidates(&[foreign], 0, 200_000);
         assert!(filtered.is_empty());
+    }
+
+    #[test]
+    fn income_candidates_exclude_small_receipts_before_salary_resolution() {
+        let records: Vec<ChatlogRecord> = [0, 1, 9, 10, 11, 12565]
+            .into_iter()
+            .enumerate()
+            .map(|(index, gold)| {
+                let mut record = chat_rec("MSG_MONEY", "", 100 + index as i64);
+                record.msg = format!(
+                    r#"<Text text="{}" name="Text_Gold"/><Text text="0" name="Text_Silver"/><Text text="0" name="Text_Copper"/>"#,
+                    gold
+                );
+                record
+            })
+            .collect();
+        let candidates = collect_income_candidates(&records, 0, 200_000);
+        assert_eq!(
+            candidates.iter().map(|candidate| candidate.gold).collect::<Vec<_>>(),
+            vec![11, 12565]
+        );
+        // 糖闪场景：工资之后又到账 1 金，仍应自动识别唯一一笔工资。
+        let mut small_receipt = records[1].clone();
+        small_receipt.time_sec = 110;
+        let salary_and_small_receipt = vec![records[5].clone(), small_receipt];
+        let candidates = collect_income_candidates(&salary_and_small_receipt, 0, 200_000);
+        let resolution = resolve_income_amount(&candidates, 90, None, None, None);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(resolution.total_gold, 12565);
+        assert!(resolution.income_matched);
+        assert!(!resolution.income_review_required);
+        assert!(collect_income_candidates(&records[..4], 0, 200_000).is_empty());
     }
 
     #[test]
