@@ -13685,7 +13685,10 @@ mod tests {
             .collect();
         let candidates = collect_income_candidates(&records, 0, 200_000);
         assert_eq!(
-            candidates.iter().map(|candidate| candidate.gold).collect::<Vec<_>>(),
+            candidates
+                .iter()
+                .map(|candidate| candidate.gold)
+                .collect::<Vec<_>>(),
             vec![11, 12565]
         );
         // 糖闪场景：工资之后又到账 1 金，仍应自动识别唯一一笔工资。
